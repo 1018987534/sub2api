@@ -135,3 +135,9 @@ test("a node removed from the authoritative runtime does not break the remaining
   assert.equal((await worker.fetch(request("/admin/settings", "CN"), env)).status, 200);
   assert.equal(calls[0].url, ordinary + "/admin/settings");
 });
+
+test("asynchronous cold-start readiness does not disable an otherwise eligible relay", async (t) => {
+  const calls = setup(t, () => new Response("ok"), nodes.map((node) => ({ ...node, origin_ready: undefined })));
+  assert.equal((await worker.fetch(request("/admin/settings", "CN"), env)).status, 200);
+  assert.equal(calls[0].url, ordinary + "/admin/settings");
+});

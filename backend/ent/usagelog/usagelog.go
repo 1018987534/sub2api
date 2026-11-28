@@ -92,6 +92,8 @@ const (
 	FieldIPAddress = "ip_address"
 	// FieldInstanceID holds the string denoting the instance_id field in the database.
 	FieldInstanceID = "instance_id"
+	// FieldIngressNodeID holds the string denoting the ingress_node_id field in the database.
+	FieldIngressNodeID = "ingress_node_id"
 	// FieldImageCount holds the string denoting the image_count field in the database.
 	FieldImageCount = "image_count"
 	// FieldImageSize holds the string denoting the image_size field in the database.
@@ -205,6 +207,7 @@ var Columns = []string{
 	FieldUserAgent,
 	FieldIPAddress,
 	FieldInstanceID,
+	FieldIngressNodeID,
 	FieldImageCount,
 	FieldImageSize,
 	FieldImageInputSize,
@@ -287,6 +290,8 @@ var (
 	IPAddressValidator func(string) error
 	// InstanceIDValidator is a validator for the "instance_id" field. It is called by the builders before save.
 	InstanceIDValidator func(string) error
+	// IngressNodeIDValidator is a validator for the "ingress_node_id" field. It is called by the builders before save.
+	IngressNodeIDValidator func(string) error
 	// DefaultImageCount holds the default value on creation for the "image_count" field.
 	DefaultImageCount int
 	// ImageSizeValidator is a validator for the "image_size" field. It is called by the builders before save.
@@ -508,6 +513,11 @@ func ByIPAddress(opts ...sql.OrderTermOption) OrderOption {
 // ByInstanceID orders the results by the instance_id field.
 func ByInstanceID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldInstanceID, opts...).ToFunc()
+}
+
+// ByIngressNodeID orders the results by the ingress_node_id field.
+func ByIngressNodeID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIngressNodeID, opts...).ToFunc()
 }
 
 // ByImageCount orders the results by the image_count field.

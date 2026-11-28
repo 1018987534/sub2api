@@ -1,6 +1,6 @@
 # 小红豆：DMIT → OVH 整站迁移执行包
 
-目标是 OVH 保留一套 Sub2API（含前端）、PostgreSQL、Redis。Cloudflare 对 `xiaohondou.com/*` 使用统一选路；CN 和地区未知按有效权重走 VMISS-01、VMISS-02、DMIT，再由节点转发到 OVH。海外保留独立 OVH 比例。保留节点 ID、套量保护、登录、主站域名和同域回调。Komari、Vaultwarden 和 QQ 机器人等独立服务不在停服清单内。
+目标是 OVH 保留一套 Sub2API（含前端）、PostgreSQL、Redis。Cloudflare 对 `xiaohondou.com/*` 使用统一选路，同一规则覆盖页面、静态资源回源、后台、所有 API 和同域回调；CN 和地区未知按有效权重走 VMISS-01、VMISS-02、DMIT，再由节点转发到 OVH。海外保留独立 OVH 比例。保留节点 ID、套量保护、登录、主站域名和同域回调。Komari、Vaultwarden 和 QQ 机器人等独立服务不在停服清单内。
 
 本执行包不授权生产发布。`wrangler.toml`、现网五条路由和四节点日常发布脚本均未改动。候选 Worker 位于 `deploy/multi-node/worker/wrangler.whole-site.toml`，不带活动路由。数据迁移是独立操作；日常应用发布仍不自动创建数据库 dump。
 
@@ -11,10 +11,18 @@
 ```bash
 python3 -B ops/dmit-ovh-migration/migrate.py plan
 python3 -B ops/dmit-ovh-migration/migrate.py preflight
+python3 -B ops/dmit-ovh-migration/migrate.py prepare-site --layout ops/dmit-ovh-migration/site-layout.example.json --output "$HOME/ovh-candidates-20261129"
 python3 -B -m unittest discover -s ops/dmit-ovh-migration -v
 node --test deploy/multi-node/worker/{responses-dispatcher,whole-site-dispatcher}.test.mjs
 PG_BIN="$(pg_config --bindir)" bash ops/dmit-ovh-migration/rehearse-local.sh
+python3 -B ops/dmit-ovh-migration/rehearse-ingress.py
 ```
+
+`prepare-site` 只读取非密拓扑清单，并在一个**必须不存在的新目录**中生成 WireGuard、Nginx 片段、OVH 专属 Compose JSON 和哈希清单；它不 SSH、不安装、不触碰 Docker/生产配置。`site-layout.example.json` 的地址是文档网段 `192.0.2.0/24`、密钥是占位值，只能用于本机 rehearsal。先分配正式私网/公网地址、检查路由及端口冲突，再把用户的 WireGuard 公钥填入私有拓扑清单。生成物不是直接覆盖用的整份 Nginx 配置：TLS server、Cloudflare 官方 IP 白名单、仅本次源站密钥、证书和防火墙仍须现场审查/接入。
+
+应用镜像以非 root `sub2api`（UID/GID 1000）运行。site hook 创建的应用入口 token 文件须匹配容器组且为私有权限（例如 `root:1000`、`0640`），以只读绑定挂载到配置路径；Nginx 使用的同一 token 单独注入 root-only include。两者经安全流程生成/注入，不写入拓扑 JSON、Git、Compose 展开输出或回执。
+
+`rehearse-ingress.py` 启动临时 loopback 应用和隔离 Nginx 两跳，只发送合成数据，并验证后台页面/新旧 API/回调路径、原始 URI/查询串/请求体、Cookie/Authorization、伪造头清洗、入口身份、受限遗留路径、SSE、WebSocket、维护开关与恢复。不会连到生产、Cloudflare 或任何真实账号。
 
 `preflight --check-edge` 另外读取 Cloudflare zone、部署版本、五条旧路由和主站／控制源站的实际 DNS。要使用 Vaultwarden 中与该账户和 zone 精确匹配的 Cloudflare token，经授权环境注入 `CLOUDFLARE_API_TOKEN`。脚本不启动登录、不输出 token。发现同站点或源站有重叠规则、同名多记录、AAAA/CNAME、未知 IP 或版本流量拆分时，先停下来核对，不能靠改脚本跳过。
 
@@ -24,14 +32,18 @@ PG_BIN="$(pg_config --bindir)" bash ops/dmit-ovh-migration/rehearse-local.sh
 
 | 站点项目 | 放行条件 |
 | --- | --- |
-| OVH 应用候选 | `linux/amd64` 的 embedded control；校验版本、二进制和 resources 哈希。保留现有签名／加密材料、应用数据、Logo、插件和初始化锁。候选使用受信跳板身份保持入口维度的并发记录及用量归因，主控识别共享 OVH 故障，不把它记成三个独立冷却。上述 Go 应用适配不由本执行包实现，必须先完成和验证。 |
-| 三条转发路径 | 只给 VMISS 两台和 DMIT 开到 OVH 私有 HTTP 监听的访问。为新链路使用独立 WireGuard 地址／端口，验证 MTU 和持续传输；保留旧 DMIT 数据通路到数据切换结束。在现有 TLS vhost 基础上按 `nginx/relay.location.conf.example` 合并整站反代，使用站点专属认证、可信 Cloudflare 来源和独立健康 ACL，不能将模板直接覆盖线上文件。 |
+| OVH 应用候选 | `linux/amd64` 的 embedded control；校验版本、二进制和 resources 哈希。保留现有签名／加密材料、应用数据、Logo、插件和初始化锁。单一应用之前增加可关闭的受信入口模式：只接受指定 Docker/Nginx TCP peer 加私有 token，并由只允许 Cloudflare origin-auth 的 OVH Nginx 按 WireGuard peer 固定入口 ID；不信任客户端节点头。模型 API 并发租约按该 ID 计；后台/页面不吃模型并发配额。`usage_logs.instance_id` 仍记实际写库应用 `ovh-us-01`，新建可空 `ingress_node_id` 只记认证入口，历史行不回填；用户用量 DTO 不展示入口，管理员可核对。SSE/WebSocket 后台落用量的异步 context 和 Live 会话 Redis 记录均保留入口身份。 |
+| 三条转发路径 | 只给 VMISS 两台和 DMIT 开到 OVH 私有 HTTP 监听的访问。为新链路使用独立 WireGuard 地址／端口，验证 MTU 和持续传输；保留旧 DMIT 数据通路到数据切换结束。`prepare-site` 生成待合并片段；在现有 TLS vhost 基础上逐台接入整站反代，使用站点专属 origin-auth、可信 Cloudflare 来源和独立健康 ACL，不能将片段直接覆盖线上文件。 |
 | OVH 旧入口兼容 | 在专属源站到 OVH 私有反代中保留 `$host` 的正确校验、业务 Host `xiaohondou.com`、请求方法／原始 URI、Cookie、Authorization、真实 IP、SSE、WebSocket 和下载。旧 Worker 在过渡及边缘回滚期仍必须能访问原五类接口；对旧 Worker 的兼容仅限原受信接入面和原路径，不能免认证开放整站。 |
 | PostgreSQL 副本 | 用 DMIT 当前 `sub2api` 物理集群和同版本镜像直接向 OVH 执行 `pg_basebackup` 并持续回放 WAL，不能使用旧归档初始化。OVH 容器名 `sub2api-ovh-postgres`。源端只为认证过的复制账号和私网 peer 开放；DMIT 盘没有额外全库 dump 余量，复制节流、磁盘报警，并给本次复制槽限制 WAL 保留。验证扩展、版本、系统 ID、追平和恢复演练。 |
 | Redis 副本 | OVH 容器名 `sub2api-ovh-redis`，与 DMIT 同镜像、启用 AOF，通过认证私网复制，初始只读。验证复制 ID、偏移、持久化和 TTL；提前演练提升后持久化运行配置，确保重启不会重新跟随 DMIT。核对暂停、余额保留、幂等、限流和会话中的关键键。 |
 | Cloudflare 候选 | 已获准 `stage` 后，使用 `versions upload` 上传候选并记录 UUID，不要用 `wrangler deploy` 或改活动 secrets。以项目 Vault 按作用域注入 `ROUTING_CONFIG_TOKEN`、`ORIGIN_AUTH_TOKEN`，分别匹配 OVH control 和私有源站入口；`--secrets-file` 仅使用 Vault 注入的临时受保护文件，退出即清除。不要提交 secrets 或打印 Wrangler 原始输出。校验两个 DNS A 记录、运行态来源、源站 WAF/TLS/健康和权限，并保留回滚前的 Worker 版本。 |
 
 站点 hook 的契约如下。标准输出只返回 `{ "ok": true, "phase": "本次动作", "run_id": "本次 run ID" }`；`stage` 还需要 `worker_version` 并核对为候选 UUID。上下文由 `SUB2API_MIGRATION_RUN_ID`、`SUB2API_MIGRATION_COMMIT`、`SUB2API_MIGRATION_STATE` 提供。另从授权 Vault 取站点凭据，不把日志、密码、token 或业务行写到回执。每个动作须能按 run ID 确认前次执行结果，禁止看到超时就重复有副作用的请求。
+
+仓库已有的本地候选生成、Go trusted-ingress／用量归因、共享探测保护和整站 Worker 目前仍是**待提交验证的候选代码**。它们尚未包含在之前已推送的 `cdy/main`，所以当前正式版 `migrate.py` 不能指向该候选 SHA。当前站点 hook 仍未实现；数据库复制账号/Redis 认证、OVH TLS/防火墙接入参数及 Cloudflare 最小权限令牌也仍需按正式凭据逐一绑定。完成本轮代码交付和 main 回读后，仍要把站点值补齐并在隔离环境走通全流程，才可以将执行包标为可执行的生产迁移方案。不得把示例布局或本机 rehearsal 当生产验收。
+
+2026-11-29 只读预检：四个实例、Nginx、DMIT PostgreSQL/Redis 与监控通过；`sub2api` 库约 7.15 GiB、OVH 根盘约 1.69 TiB 可用。运行态普通目标仍是 30/30/40；VMISS-01 因流量保护当前 `effective_weight=0`，VMISS-02 和 DMIT 分别为 30、40。没有调分流。Cloudflare 活动 Worker/DNS 未核验：本次没有可用的匹配授权 token，因此不能开始 `stage` 或更后续步骤。
 
 | hook 动作 | 本机执行器期望的现场工作 |
 | --- | --- |

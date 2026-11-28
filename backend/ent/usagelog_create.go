@@ -533,6 +533,20 @@ func (_c *UsageLogCreate) SetNillableInstanceID(v *string) *UsageLogCreate {
 	return _c
 }
 
+// SetIngressNodeID sets the "ingress_node_id" field.
+func (_c *UsageLogCreate) SetIngressNodeID(v string) *UsageLogCreate {
+	_c.mutation.SetIngressNodeID(v)
+	return _c
+}
+
+// SetNillableIngressNodeID sets the "ingress_node_id" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableIngressNodeID(v *string) *UsageLogCreate {
+	if v != nil {
+		_c.SetIngressNodeID(*v)
+	}
+	return _c
+}
+
 // SetImageCount sets the "image_count" field.
 func (_c *UsageLogCreate) SetImageCount(v int) *UsageLogCreate {
 	_c.mutation.SetImageCount(v)
@@ -955,6 +969,11 @@ func (_c *UsageLogCreate) check() error {
 			return &ValidationError{Name: "instance_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.instance_id": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.IngressNodeID(); ok {
+		if err := usagelog.IngressNodeIDValidator(v); err != nil {
+			return &ValidationError{Name: "ingress_node_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.ingress_node_id": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.ImageCount(); !ok {
 		return &ValidationError{Name: "image_count", err: errors.New(`ent: missing required field "UsageLog.image_count"`)}
 	}
@@ -1163,6 +1182,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.InstanceID(); ok {
 		_spec.SetField(usagelog.FieldInstanceID, field.TypeString, value)
 		_node.InstanceID = &value
+	}
+	if value, ok := _c.mutation.IngressNodeID(); ok {
+		_spec.SetField(usagelog.FieldIngressNodeID, field.TypeString, value)
+		_node.IngressNodeID = &value
 	}
 	if value, ok := _c.mutation.ImageCount(); ok {
 		_spec.SetField(usagelog.FieldImageCount, field.TypeInt, value)
@@ -2026,6 +2049,24 @@ func (u *UsageLogUpsert) UpdateInstanceID() *UsageLogUpsert {
 // ClearInstanceID clears the value of the "instance_id" field.
 func (u *UsageLogUpsert) ClearInstanceID() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldInstanceID)
+	return u
+}
+
+// SetIngressNodeID sets the "ingress_node_id" field.
+func (u *UsageLogUpsert) SetIngressNodeID(v string) *UsageLogUpsert {
+	u.Set(usagelog.FieldIngressNodeID, v)
+	return u
+}
+
+// UpdateIngressNodeID sets the "ingress_node_id" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateIngressNodeID() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldIngressNodeID)
+	return u
+}
+
+// ClearIngressNodeID clears the value of the "ingress_node_id" field.
+func (u *UsageLogUpsert) ClearIngressNodeID() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldIngressNodeID)
 	return u
 }
 
@@ -3049,6 +3090,27 @@ func (u *UsageLogUpsertOne) UpdateInstanceID() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearInstanceID() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearInstanceID()
+	})
+}
+
+// SetIngressNodeID sets the "ingress_node_id" field.
+func (u *UsageLogUpsertOne) SetIngressNodeID(v string) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetIngressNodeID(v)
+	})
+}
+
+// UpdateIngressNodeID sets the "ingress_node_id" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateIngressNodeID() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateIngressNodeID()
+	})
+}
+
+// ClearIngressNodeID clears the value of the "ingress_node_id" field.
+func (u *UsageLogUpsertOne) ClearIngressNodeID() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearIngressNodeID()
 	})
 }
 
@@ -4268,6 +4330,27 @@ func (u *UsageLogUpsertBulk) UpdateInstanceID() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearInstanceID() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearInstanceID()
+	})
+}
+
+// SetIngressNodeID sets the "ingress_node_id" field.
+func (u *UsageLogUpsertBulk) SetIngressNodeID(v string) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetIngressNodeID(v)
+	})
+}
+
+// UpdateIngressNodeID sets the "ingress_node_id" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateIngressNodeID() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateIngressNodeID()
+	})
+}
+
+// ClearIngressNodeID clears the value of the "ingress_node_id" field.
+func (u *UsageLogUpsertBulk) ClearIngressNodeID() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearIngressNodeID()
 	})
 }
 

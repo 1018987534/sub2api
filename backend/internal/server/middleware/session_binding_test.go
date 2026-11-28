@@ -3,6 +3,7 @@
 package middleware
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -87,6 +88,30 @@ func TestSessionBindingContextSnapshotsForwardedModeAndHeaders(t *testing.T) {
 	runtimeSettings := cfg.ForwardedClientIPSettings()
 	require.False(t, runtimeSettings.TrustForwardedIP)
 	require.Equal(t, []string{"X-Changed-IP"}, runtimeSettings.Headers)
+}
+
+func TestSingleControlIngressIgnoresMutableForwardedIPOverrides(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{Server: config.ServerConfig{TrustedIngressPeer: "172.30.0.1"}}
+	cfg.SetForwardedClientIPSettings(true, []string{"X-Client-IP"})
+	r := gin.New()
+	require.NoError(t, r.SetTrustedProxies(nil))
+	r.Use(SessionBindingContext(cfg))
+	r.GET("/t", func(c *gin.Context) {
+		binding := service.SessionBindingFromContext(c.Request.Context())
+		require.NotNil(t, binding)
+		require.Equal(t, "172.30.0.1", binding.IP)
+		require.Equal(t, "172.30.0.1", SecurityClientIP(c))
+		c.Status(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/t", nil)
+	req.RemoteAddr = "172.30.0.1:2345"
+	req.Header.Set("X-Client-IP", "198.51.100.9")
+	req.Header.Set("CF-Connecting-IP", "198.51.100.10")
+	req.Header.Set("X-Forwarded-For", "198.51.100.11")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
 }
 
 func TestSessionBindingContextBoundsPersistedUserAgent(t *testing.T) {

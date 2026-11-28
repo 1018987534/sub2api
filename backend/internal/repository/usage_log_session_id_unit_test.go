@@ -32,7 +32,7 @@ func newSessionIDUsageLog(sessionID *string) *service.UsageLog {
 // arg slice / arg-type table so the five INSERT column lists stay in sync. session_id
 // is immediately before native_compaction_v2; created_at is always last.
 func TestPrepareUsageLogInsert_SessionIDArgWiring(t *testing.T) {
-	require.Len(t, usageLogInsertArgTypes, 65, "arg-type table must include upstream response audit, instance_id, session_id, and both OpenAI cache TTL buckets")
+	require.Len(t, usageLogInsertArgTypes, 66)
 
 	sessionID := "sess-persisted-123"
 	prepared := prepareUsageLogInsert(newSessionIDUsageLog(&sessionID))
@@ -41,15 +41,15 @@ func TestPrepareUsageLogInsert_SessionIDArgWiring(t *testing.T) {
 		"prepared args must match the arg-type table length")
 
 	// created_at is last; native_compaction_v2 precedes both OpenAI cache TTL buckets.
-	sessionArg := prepared.args[len(prepared.args)-5]
+	sessionArg := prepared.args[len(prepared.args)-6]
 	ns, ok := sessionArg.(sql.NullString)
 	require.True(t, ok, "session_id arg should be a sql.NullString, got %T", sessionArg)
 	require.True(t, ns.Valid)
 	require.Equal(t, sessionID, ns.String)
 
-	require.Equal(t, "text", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-5],
+	require.Equal(t, "text", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-6],
 		"session_id arg type must be text")
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-4],
+	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-5],
 		"native_compaction_v2 arg type must be boolean")
 }
 
@@ -84,15 +84,25 @@ func TestUsageLogRepositoryPrepareInsert_PreservesExplicitInstanceID(t *testing.
 // persisted as SQL NULL rather than an empty string.
 func TestPrepareUsageLogInsert_SessionIDNullWhenAbsent(t *testing.T) {
 	prepared := prepareUsageLogInsert(newSessionIDUsageLog(nil))
-	sessionArg := prepared.args[len(prepared.args)-5]
+	sessionArg := prepared.args[len(prepared.args)-6]
 	ns, ok := sessionArg.(sql.NullString)
 	require.True(t, ok, "session_id arg should be a sql.NullString, got %T", sessionArg)
 	require.False(t, ns.Valid, "absent session id must be NULL, not empty string")
 
 	empty := ""
 	preparedEmpty := prepareUsageLogInsert(newSessionIDUsageLog(&empty))
-	nsEmpty := preparedEmpty.args[len(preparedEmpty.args)-5].(sql.NullString)
+	nsEmpty := preparedEmpty.args[len(preparedEmpty.args)-6].(sql.NullString)
 	require.False(t, nsEmpty.Valid, "empty session id must also be NULL")
+}
+
+func TestPrepareUsageLogInsert_SeparatesIngressFromWriter(t *testing.T) {
+	entry := "vmiss-us-02"
+	repo := &usageLogRepository{instanceID: "ovh-us-01"}
+	prepared := repo.prepareUsageLogInsert(&service.UsageLog{IngressNodeID: &entry})
+	require.Equal(t, sql.NullString{Valid: true, String: "ovh-us-01"}, prepared.args[37])
+	require.Equal(t, sql.NullString{Valid: true, String: entry}, prepared.args[len(prepared.args)-1])
+	legacy := repo.prepareUsageLogInsert(&service.UsageLog{})
+	require.Equal(t, sql.NullString{}, legacy.args[len(legacy.args)-1])
 }
 
 func TestPrepareUsageLogInsert_RequestedReasoningEffortArgWiring(t *testing.T) {

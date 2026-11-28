@@ -161,6 +161,7 @@ func (s *SettingService) applyGatewayPacketLossProtection(ctx context.Context, s
 	}
 	defer func() { s.gatewayRoutingProtectedRuntime = cloneGatewayRoutingRuntime(runtime) }()
 	legacy := settings.ICMPPauseMode == gatewayICMPLegacy
+	shared := s.sharedGatewayIngress()
 	for i, configured := range settings.Nodes {
 		node := &runtime.Nodes[i]
 		resetGatewayPacketLossRuntime(node, settings, configured)
@@ -179,19 +180,37 @@ func (s *SettingService) applyGatewayPacketLossProtection(ctx context.Context, s
 			}
 		}
 	}
+	if shared {
+		// Relay HTTP probes all include the same application/database readiness.
+		// Never turn that shared failure into independent persistent cooldowns.
+		defer func() {
+			if !settings.PacketLossProtectionEnabled {
+				return
+			}
+			for i, configured := range settings.Nodes {
+				node := &runtime.Nodes[i]
+				if node.PacketLossPausedUntil == nil && gatewayRoutingNodeCanReceiveRequests(settings, configured) {
+					applyGatewayOVHOriginHealth(node)
+				}
+			}
+		}()
+		if !settings.PacketLossProtectionEnabled || !legacy {
+			return
+		}
+	}
 	base := cloneGatewayRoutingRuntime(runtime)
 	if s.settingRepo == nil {
-		preserveGatewayPacketLossRuntime(settings, runtime, previous)
+		preserveGatewayPacketLossRuntime(settings, runtime, previous, shared)
 		return
 	}
 	states := make(map[string]gatewayPacketLossPause)
 	raw, err := s.settingRepo.GetValue(ctx, gatewayPacketLossStateKey)
 	if err != nil && !errors.Is(err, ErrSettingNotFound) {
-		preserveGatewayPacketLossRuntime(settings, runtime, previous)
+		preserveGatewayPacketLossRuntime(settings, runtime, previous, shared)
 		return
 	}
 	if raw != "" && json.Unmarshal([]byte(raw), &states) != nil {
-		preserveGatewayPacketLossRuntime(settings, runtime, previous)
+		preserveGatewayPacketLossRuntime(settings, runtime, previous, shared)
 		return
 	}
 	stateKey := func(node GatewayRoutingNodeSettings) string {
@@ -204,6 +223,9 @@ func (s *SettingService) applyGatewayPacketLossProtection(ctx context.Context, s
 	for i, configured := range settings.Nodes {
 		signal := signals[configured.ID]
 		pause, stored := states[stateKey(configured)]
+		if shared && pause.OriginProbe {
+			pause, stored = gatewayPacketLossPause{}, false
+		}
 		node := runtime.Nodes[i]
 		if node.AutoDisabled || node.MonitorStale || signal.OriginUnhealthy {
 			continue
@@ -231,6 +253,13 @@ func (s *SettingService) applyGatewayPacketLossProtection(ctx context.Context, s
 		}
 		key := stateKey(configured)
 		pause, paused := states[key]
+		if shared {
+			// Only actual ICMP measurements may establish a timed pause.
+			signal.OriginUnhealthy = false
+			if pause.OriginProbe {
+				pause, paused = gatewayPacketLossPause{}, false
+			}
+		}
 		// OVH follows current readiness instead of retaining a timed origin
 		// pause after a deployment restart. Explicit legacy ICMP pauses remain.
 		if configured.ID == gatewayRoutingOVHNodeID && (!legacy || ((!paused || pause.OriginProbe) && !(signal.Fresh && signal.Severe))) {
@@ -304,7 +333,7 @@ func (s *SettingService) applyGatewayPacketLossProtection(ctx context.Context, s
 		if err := s.settingRepo.Set(ctx, gatewayPacketLossStateKey, string(encoded)); err != nil {
 			// Do not advertise a new decision that would be lost on restart.
 			*runtime = *base
-			preserveGatewayPacketLossRuntime(settings, runtime, previous)
+			preserveGatewayPacketLossRuntime(settings, runtime, previous, shared)
 		}
 	}
 }
@@ -408,7 +437,7 @@ func resetGatewayPacketLossRuntime(node *GatewayRoutingNodeRuntime, settings *Ga
 	}
 }
 
-func preserveGatewayPacketLossRuntime(settings *GatewayRoutingSettings, runtime, previous *GatewayRoutingRuntime) {
+func preserveGatewayPacketLossRuntime(settings *GatewayRoutingSettings, runtime, previous *GatewayRoutingRuntime, shared bool) {
 	for i, configured := range settings.Nodes {
 		node := &runtime.Nodes[i]
 		if !settings.PacketLossProtectionEnabled || !gatewayRoutingNodeCanReceiveRequests(settings, configured) {
@@ -419,7 +448,7 @@ func preserveGatewayPacketLossRuntime(settings *GatewayRoutingSettings, runtime,
 			continue
 		}
 		node.PacketLossState = "state_unavailable"
-		if old := previousGatewayRoutingNode(previous, configured); old != nil && old.PacketLossPausedUntil != nil && settings.PacketLossProtectionEnabled {
+		if old := previousGatewayRoutingNode(previous, configured); old != nil && old.PacketLossPausedUntil != nil && (!shared || old.ProtectionCause == "icmp_packet_loss") {
 			node.PacketLossPausedUntil = old.PacketLossPausedUntil
 			node.ProtectionCause = old.ProtectionCause
 			reason := old.AutoDisabledReason

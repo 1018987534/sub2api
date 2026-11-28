@@ -63,6 +63,7 @@ type LiveCallRecord struct {
 	ExpiresAt       time.Time
 	Controller      string
 	ControllerOwner string
+	IngressNodeID   *string `json:"ingress_node_id,omitempty"`
 	UserAgent       string
 	IPAddress       string
 	InboundEndpoint string

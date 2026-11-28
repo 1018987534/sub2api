@@ -28,6 +28,10 @@ type gatewayOriginProbeSnapshot struct {
 	nodes     map[string]gatewayOriginProbe
 }
 
+func (s *SettingService) sharedGatewayIngress() bool {
+	return s.cfg != nil && s.cfg.Server.SingleControlIngress()
+}
+
 // Connectivity probes run outside customer requests and never call a model endpoint.
 // A single flight covers the entire fleet, including zero-weight standbys.
 func (s *SettingService) gatewayRoutingProbeSignals(settings *GatewayRoutingSettings, icmp map[string]gatewayPacketLossSignal, now time.Time) map[string]gatewayPacketLossSignal {
@@ -35,7 +39,7 @@ func (s *SettingService) gatewayRoutingProbeSignals(settings *GatewayRoutingSett
 	for id, signal := range icmp {
 		signals[id] = signal
 	}
-	if !settings.PacketLossProtectionEnabled {
+	if !settings.PacketLossProtectionEnabled && !s.sharedGatewayIngress() {
 		return signals
 	}
 	var key strings.Builder

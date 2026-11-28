@@ -149,6 +149,10 @@ func (UsageLog) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Comment("写入该 usage log 的应用实例 ID"),
+		field.String("ingress_node_id").
+			MaxLen(64).
+			Optional().
+			Nillable(),
 
 		// 图片生成字段（仅 gemini-3-pro-image 等图片模型使用）
 		field.Int("image_count").

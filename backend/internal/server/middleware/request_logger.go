@@ -40,6 +40,9 @@ func RequestLogger() gin.HandlerFunc {
 			zap.String("path", c.Request.URL.Path),
 			zap.String("method", c.Request.Method),
 		)
+		if node, _ := ctx.Value(ctxkey.IngressNodeID).(string); node != "" {
+			requestLogger = requestLogger.With(zap.String("ingress_node_id", node))
+		}
 
 		ctx = logger.IntoContext(ctx, requestLogger)
 		c.Request = c.Request.WithContext(ctx)

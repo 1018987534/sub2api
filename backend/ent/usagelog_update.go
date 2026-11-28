@@ -814,6 +814,26 @@ func (_u *UsageLogUpdate) ClearInstanceID() *UsageLogUpdate {
 	return _u
 }
 
+// SetIngressNodeID sets the "ingress_node_id" field.
+func (_u *UsageLogUpdate) SetIngressNodeID(v string) *UsageLogUpdate {
+	_u.mutation.SetIngressNodeID(v)
+	return _u
+}
+
+// SetNillableIngressNodeID sets the "ingress_node_id" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableIngressNodeID(v *string) *UsageLogUpdate {
+	if v != nil {
+		_u.SetIngressNodeID(*v)
+	}
+	return _u
+}
+
+// ClearIngressNodeID clears the value of the "ingress_node_id" field.
+func (_u *UsageLogUpdate) ClearIngressNodeID() *UsageLogUpdate {
+	_u.mutation.ClearIngressNodeID()
+	return _u
+}
+
 // SetImageCount sets the "image_count" field.
 func (_u *UsageLogUpdate) SetImageCount(v int) *UsageLogUpdate {
 	_u.mutation.ResetImageCount()
@@ -1153,6 +1173,11 @@ func (_u *UsageLogUpdate) check() error {
 			return &ValidationError{Name: "instance_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.instance_id": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.IngressNodeID(); ok {
+		if err := usagelog.IngressNodeIDValidator(v); err != nil {
+			return &ValidationError{Name: "ingress_node_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.ingress_node_id": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.ImageSize(); ok {
 		if err := usagelog.ImageSizeValidator(v); err != nil {
 			return &ValidationError{Name: "image_size", err: fmt.Errorf(`ent: validator failed for field "UsageLog.image_size": %w`, err)}
@@ -1405,6 +1430,12 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.InstanceIDCleared() {
 		_spec.ClearField(usagelog.FieldInstanceID, field.TypeString)
+	}
+	if value, ok := _u.mutation.IngressNodeID(); ok {
+		_spec.SetField(usagelog.FieldIngressNodeID, field.TypeString, value)
+	}
+	if _u.mutation.IngressNodeIDCleared() {
+		_spec.ClearField(usagelog.FieldIngressNodeID, field.TypeString)
 	}
 	if value, ok := _u.mutation.ImageCount(); ok {
 		_spec.SetField(usagelog.FieldImageCount, field.TypeInt, value)
@@ -2413,6 +2444,26 @@ func (_u *UsageLogUpdateOne) ClearInstanceID() *UsageLogUpdateOne {
 	return _u
 }
 
+// SetIngressNodeID sets the "ingress_node_id" field.
+func (_u *UsageLogUpdateOne) SetIngressNodeID(v string) *UsageLogUpdateOne {
+	_u.mutation.SetIngressNodeID(v)
+	return _u
+}
+
+// SetNillableIngressNodeID sets the "ingress_node_id" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableIngressNodeID(v *string) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetIngressNodeID(*v)
+	}
+	return _u
+}
+
+// ClearIngressNodeID clears the value of the "ingress_node_id" field.
+func (_u *UsageLogUpdateOne) ClearIngressNodeID() *UsageLogUpdateOne {
+	_u.mutation.ClearIngressNodeID()
+	return _u
+}
+
 // SetImageCount sets the "image_count" field.
 func (_u *UsageLogUpdateOne) SetImageCount(v int) *UsageLogUpdateOne {
 	_u.mutation.ResetImageCount()
@@ -2765,6 +2816,11 @@ func (_u *UsageLogUpdateOne) check() error {
 			return &ValidationError{Name: "instance_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.instance_id": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.IngressNodeID(); ok {
+		if err := usagelog.IngressNodeIDValidator(v); err != nil {
+			return &ValidationError{Name: "ingress_node_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.ingress_node_id": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.ImageSize(); ok {
 		if err := usagelog.ImageSizeValidator(v); err != nil {
 			return &ValidationError{Name: "image_size", err: fmt.Errorf(`ent: validator failed for field "UsageLog.image_size": %w`, err)}
@@ -3034,6 +3090,12 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.InstanceIDCleared() {
 		_spec.ClearField(usagelog.FieldInstanceID, field.TypeString)
+	}
+	if value, ok := _u.mutation.IngressNodeID(); ok {
+		_spec.SetField(usagelog.FieldIngressNodeID, field.TypeString, value)
+	}
+	if _u.mutation.IngressNodeIDCleared() {
+		_spec.ClearField(usagelog.FieldIngressNodeID, field.TypeString)
 	}
 	if value, ok := _u.mutation.ImageCount(); ok {
 		_spec.SetField(usagelog.FieldImageCount, field.TypeInt, value)

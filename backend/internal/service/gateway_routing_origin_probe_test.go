@@ -126,6 +126,28 @@ func TestGatewayOriginProbeDoesNotBlockOrMultiplyCustomerPolls(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
+func TestSharedGatewayOriginProbeRunsWhenPacketLossProtectionIsDisabled(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeGatewayReadyResponse(w)
+	}))
+	defer server.Close()
+	settings := packetLossSettings()
+	settings.PacketLossProtectionEnabled = false
+	settings.Nodes = []GatewayRoutingNodeSettings{{ID: "dmit-us-01", Origin: server.URL, TargetWeight: 100}}
+	svc := NewSettingService(newGatewayRoutingRepoStub(), &config.Config{Server: config.ServerConfig{TrustedIngressPeer: "172.30.0.1"}})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		signals := svc.gatewayRoutingProbeSignals(settings, nil, time.Now().UTC())
+		if signals["dmit-us-01"].OriginHealthy {
+			require.False(t, signals["dmit-us-01"].OriginUnhealthy)
+			require.False(t, signals["dmit-us-01"].OriginSampleAt.IsZero())
+			return
+		}
+		require.Less(t, time.Now(), deadline, "shared readiness probe did not finish")
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestGatewayOriginProbeRecoveryFreshnessAndSettings(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeGatewayReadyResponse(w)

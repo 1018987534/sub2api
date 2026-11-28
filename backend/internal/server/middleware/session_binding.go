@@ -18,6 +18,12 @@ import (
 func SessionBindingContext(cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		forwardedIPSettings := cfg.ForwardedClientIPSettings()
+		if cfg.Server.SingleControlIngress() {
+			// The authenticated proxy supplies a canonical X-Forwarded-For.
+			// A user-configured raw header must not override it in this mode.
+			forwardedIPSettings.TrustForwardedIP = false
+			forwardedIPSettings.Headers = nil
+		}
 		ip.SetForwardedIPSettings(c, forwardedIPSettings.TrustForwardedIP, forwardedIPSettings.Headers)
 		userAgent := normalizePersistentText(c.Request.UserAgent(), maxPersistentUserAgentBytes)
 		c.Request.Header.Set("User-Agent", userAgent)

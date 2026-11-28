@@ -10,6 +10,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGatewayRoutingSharedOriginRecoversAllRelaysWithoutCooldown(t *testing.T) {
+	for _, mode := range []string{gatewayICMPObserve, gatewayICMPLegacy} {
+		t.Run(mode, func(t *testing.T) {
+			service := NewSettingService(newGatewayRoutingRepoStub(), &config.Config{Server: config.ServerConfig{TrustedIngressPeer: "172.30.0.1"}})
+			settings := packetLossSettings()
+			settings.ICMPPauseMode = mode
+			settings.Nodes = append(settings.Nodes, GatewayRoutingNodeSettings{ID: gatewayRoutingOVHNodeID, Origin: "https://ovh.example"})
+			settings.OVHGeoPercent = 100
+			now := time.Now().UTC()
+			for _, scenario := range []struct{ fail, protection bool }{{true, true}, {false, true}, {true, false}} {
+				settings.PacketLossProtectionEnabled = scenario.protection
+				runtime := packetLossRuntime(settings)
+				signals := map[string]gatewayPacketLossSignal{}
+				for _, n := range settings.Nodes {
+					signals[n.ID] = gatewayPacketLossSignal{OriginHealthy: !scenario.fail, OriginUnhealthy: scenario.fail, OriginSampleAt: now}
+				}
+				service.applyGatewayPacketLossProtection(context.Background(), settings, runtime, signals, now)
+				for _, n := range runtime.Nodes {
+					require.Nil(t, n.PacketLossPausedUntil)
+					require.NotNil(t, n.OriginReady)
+					require.Equal(t, !scenario.fail, *n.OriginReady)
+					require.Equal(t, scenario.fail && scenario.protection, n.AutoDisabled)
+				}
+				now = now.Add(time.Second)
+			}
+		})
+	}
+}
+
 func TestGatewayRoutingOVHRestartDoesNotLeaveCooldown(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 21, 9, 27, 39, 0, time.UTC)

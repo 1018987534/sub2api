@@ -640,6 +640,11 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 	if repo == nil || usageLog == nil {
 		return
 	}
+	if ctx != nil && usageLog.IngressNodeID == nil {
+		if node, _ := ctx.Value(ctxkey.IngressNodeID).(string); node != "" {
+			usageLog.IngressNodeID = &node
+		}
+	}
 	usageCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
 

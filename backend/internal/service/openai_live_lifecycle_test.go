@@ -266,6 +266,7 @@ func TestRunLiveControllerClosesExpiredSession(t *testing.T) {
 }
 
 func TestFinalizeLiveCallIsIdempotentAndWritesZeroUsage(t *testing.T) {
+	ingressNode := "vmiss-us-02"
 	record := &LiveCallRecord{
 		CallID:          "call_secret",
 		CallHash:        hashLiveCallID("call_secret"),
@@ -279,6 +280,7 @@ func TestFinalizeLiveCallIsIdempotentAndWritesZeroUsage(t *testing.T) {
 		ExpiresAt:       time.Now().Add(time.Hour),
 		Controller:      LiveControllerPending,
 		InboundEndpoint: "/v1/live",
+		IngressNodeID:   &ingressNode,
 	}
 	store := &liveTestStore{}
 	require.NoError(t, store.SaveLiveCall(context.Background(), record, time.Hour))
@@ -300,6 +302,7 @@ func TestFinalizeLiveCallIsIdempotentAndWritesZeroUsage(t *testing.T) {
 	require.Len(t, usageRepo.logs, 1)
 	log := usageRepo.logs[0]
 	usageRepo.mu.Unlock()
+	require.Equal(t, "vmiss-us-02", *log.IngressNodeID)
 	require.Equal(t, RequestTypeLive, log.RequestType)
 	require.Equal(t, record.CallHash, log.RequestID)
 	require.NotEqual(t, record.CallID, log.RequestID)

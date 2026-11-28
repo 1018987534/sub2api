@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pinned-SSH helper. Only projected fields and named actions leave the host."""
 
+from http.client import HTTPConnection
 import json
 import os
 import re
@@ -163,11 +164,24 @@ def main(args):
     if args == ["ready"]:
         return ready()
     if args == ["runtime"]:
-        raw = run("docker", "exec", "sub2api", "sh", "-ec", """
-            test -n "${GATEWAY_ROUTING_RUNTIME_TOKEN:-}"
-            wget -qO- -T 8 --header="X-Gateway-Routing-Token: $GATEWAY_ROUTING_RUNTIME_TOKEN" \
-              http://127.0.0.1:8080/api/v1/gateway-routing/runtime
-        """)
+        single = run("docker", "exec", "sub2api", "printenv", "SERVER_TRUSTED_INGRESS_PEER", ok=(0, 1))
+        if single:
+            token = run("docker", "exec", "sub2api", "printenv", "GATEWAY_ROUTING_RUNTIME_TOKEN")
+            connection = HTTPConnection("127.0.0.1", 18081, timeout=8)
+            try:
+                connection.request("GET", "/api/v1/gateway-routing/runtime", headers={"X-Gateway-Routing-Token": token})
+                response = connection.getresponse()
+                if response.status != 200:
+                    raise Stop("local runtime upstream is not ready")
+                raw = response.read(65536)
+            finally:
+                connection.close()
+        else:
+            raw = run("docker", "exec", "sub2api", "sh", "-ec", """
+                test -n "${GATEWAY_ROUTING_RUNTIME_TOKEN:-}"
+                wget -qO- -T 8 --header="X-Gateway-Routing-Token: $GATEWAY_ROUTING_RUNTIME_TOKEN" \
+                  http://127.0.0.1:8080/api/v1/gateway-routing/runtime
+            """)
         runtime = json.loads(raw)["data"]
         keys = ("id", "origin", "target_weight", "effective_weight", "max_concurrency", "origin_ready", "auto_disabled", "ovh_geo_effective_percent")
         return {"nodes": [{k: node.get(k) for k in keys} for node in runtime["nodes"]], "monitor_stale": runtime["monitor_stale"]}

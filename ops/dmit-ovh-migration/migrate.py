@@ -17,6 +17,7 @@ import time
 import uuid
 
 import cloudflare as cf
+import site_config
 from remote import SOURCE, TARGET
 
 
@@ -35,6 +36,7 @@ NOMINAL_ROLES = dict.fromkeys(NODES, "gateway") | {SOURCE_NODE: "control"}
 WRITES = ("stage", "switch-origins", "publish-edge", "cutover-data", "resume-after-promote",
           "rollback-edge", "rollback-before-promote", "finalize")
 PLAN = """DMIT -> OVH / xiaohondou.com whole-site cutover (no changes in plan)
+  prepare-site    render offline candidate WireGuard/Nginx/Compose using --layout and --output
   preflight       read four nodes, DMIT data/routing; --check-edge also reads Cloudflare
   stage           run reviewed staging profile; prove linked, read-only OVH replicas
   switch-origins  switch the only control to OVH, leave DMIT the data primary; check all origins
@@ -122,14 +124,18 @@ def replica_pair(source, target, *, frozen=False):
 
 
 def verify_runtime(node):
-    payload = ssh(node, "runtime")
-    rows = {row["id"]: row for row in payload["nodes"]}
-    require(len(payload["nodes"]) == len(rows) and set(rows) == set(NODES) and all(
-        rows[n]["origin"] == "https://" + ORIGINS[n] for n in rows), "unexpected runtime origin inventory")
-    require(not payload["monitor_stale"], "runtime monitoring is stale; check Komari/links")
-    require(any(rows[n]["effective_weight"] > 0 and rows[n]["origin_ready"] is True and
-                not rows[n]["auto_disabled"] for n in rows if n != TARGET_NODE), "ordinary pool has no ready origin")
-    return payload
+    until = time.monotonic() + (10 if node == TARGET_NODE else 0)
+    while True:
+        payload = ssh(node, "runtime")
+        rows = {row["id"]: row for row in payload["nodes"]}
+        require(len(payload["nodes"]) == len(rows) and set(rows) == set(NODES) and all(
+            rows[n]["origin"] == "https://" + ORIGINS[n] for n in rows), "unexpected runtime origin inventory")
+        require(not payload["monitor_stale"], "runtime monitoring is stale; check Komari/links")
+        if any(rows[n]["effective_weight"] > 0 and rows[n]["origin_ready"] is True and
+               not rows[n]["auto_disabled"] for n in rows if n != TARGET_NODE):
+            return payload
+        require(time.monotonic() < until, "ordinary pool has no verified ready origin")
+        time.sleep(1)
 
 
 def inventory(check_edge=False):
@@ -458,7 +464,9 @@ class Migration:
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", nargs="?", default="plan", choices=("plan", "preflight", "status", "verify", *WRITES))
+    p.add_argument("action", nargs="?", default="plan", choices=("plan", "prepare-site", "preflight", "status", "verify", *WRITES))
+    p.add_argument("--layout", type=Path, help="reviewed non-secret topology input for prepare-site")
+    p.add_argument("--output", type=Path, help="new private destination for prepare-site")
     p.add_argument("--check-edge", action="store_true", help="include authenticated Cloudflare readback in preflight")
     p.add_argument("--profile", default=os.environ.get("SUB2API_MIGRATION_PROFILE"))
     p.add_argument("--state", default=os.environ.get("SUB2API_MIGRATION_STATE"))
@@ -471,6 +479,10 @@ def main(argv=None):
         require(not args.execute and not args.confirm, "read-only commands do not accept write flags")
     if args.action == "plan":
         print(PLAN, end="")
+        return
+    if args.action == "prepare-site":
+        require(args.layout and args.output, "prepare-site requires --layout and --output")
+        print(json.dumps(site_config.render(args.layout, args.output), indent=2))
         return
     if args.action == "preflight":
         print(json.dumps(inventory(args.check_edge), indent=2))

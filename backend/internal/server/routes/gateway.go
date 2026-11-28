@@ -7,6 +7,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -615,13 +616,25 @@ func gatewayNodeCapacityAdmission(settingService *service.SettingService, cfg *c
 		return func(c *gin.Context) {
 			capacityNonce := strings.TrimSpace(c.GetHeader(gatewayNodeCapacityNonceHeader))
 			c.Request.Header.Del(gatewayNodeCapacityNonceHeader)
-			if settingService == nil || cfg == nil || strings.TrimSpace(cfg.InstanceID) == "" {
+			if settingService == nil || cfg == nil {
 				next(c)
 				return
 			}
-			lease, current, limit, err := settingService.AcquireGatewayRoutingNodeCapacity(c.Request.Context(), cfg.InstanceID)
+			nodeID := cfg.InstanceID
+			if cfg.Server.SingleControlIngress() {
+				nodeID, _ = c.Request.Context().Value(ctxkey.IngressNodeID).(string)
+				if nodeID == "" {
+					c.AbortWithStatus(http.StatusForbidden)
+					return
+				}
+			}
+			if strings.TrimSpace(nodeID) == "" {
+				next(c)
+				return
+			}
+			lease, current, limit, err := settingService.AcquireGatewayRoutingNodeCapacity(c.Request.Context(), nodeID)
 			if err != nil {
-				gatewayNodeCapacityReject(c, cfg.InstanceID, "node_capacity_unavailable", capacityNonce, 0, limit)
+				gatewayNodeCapacityReject(c, nodeID, "node_capacity_unavailable", capacityNonce, 0, limit)
 				return
 			}
 			if limit <= 0 {
@@ -629,7 +642,7 @@ func gatewayNodeCapacityAdmission(settingService *service.SettingService, cfg *c
 				return
 			}
 			if lease == nil {
-				gatewayNodeCapacityReject(c, cfg.InstanceID, "node_capacity", capacityNonce, current, limit)
+				gatewayNodeCapacityReject(c, nodeID, "node_capacity", capacityNonce, current, limit)
 				return
 			}
 			defer lease.Release()

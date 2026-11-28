@@ -26,6 +26,9 @@ const (
 	// RequestStart records the request ingress timestamp before route middleware runs.
 	RequestStart Key = "ctx_request_start"
 
+	// IngressNodeID is set only by authenticated local proxy middleware.
+	IngressNodeID Key = "ctx_ingress_node_id"
+
 	// ClientRequestID 客户端请求的唯一标识，用于追踪请求全生命周期（用于 Ops 监控与排障）。
 	ClientRequestID Key = "ctx_client_request_id"
 

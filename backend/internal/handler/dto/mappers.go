@@ -849,6 +849,7 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 		UpstreamRequestID:       l.UpstreamRequestID,
 		BillingTier:             l.BillingTier,
 		InstanceID:              l.InstanceID,
+		IngressNodeID:           l.IngressNodeID,
 		AccountRateMultiplier:   l.AccountRateMultiplier,
 		AccountStatsCost:        accountStatsCost,
 		IPAddress:               l.IPAddress,

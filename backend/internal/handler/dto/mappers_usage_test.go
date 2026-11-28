@@ -28,6 +28,19 @@ func TestUsageLogFromService_IncludesOpenAIWSMode(t *testing.T) {
 	require.False(t, UsageLogFromServiceAdmin(httpLog).OpenAIWSMode)
 }
 
+func TestUsageLogIngressAttributionIsAdminOnly(t *testing.T) {
+	node := "vmiss-us-01"
+	writer := "ovh-us-01"
+	log := &service.UsageLog{IngressNodeID: &node, InstanceID: &writer}
+	user, err := json.Marshal(UsageLogFromService(log))
+	require.NoError(t, err)
+	require.NotContains(t, string(user), "ingress_node_id")
+	admin, err := json.Marshal(UsageLogFromServiceAdmin(log))
+	require.NoError(t, err)
+	require.Contains(t, string(admin), `"ingress_node_id":"vmiss-us-01"`)
+	require.Contains(t, string(admin), `"instance_id":"ovh-us-01"`)
+}
+
 func TestUsageLogFromService_PreservesNativeCompactionAndStream(t *testing.T) {
 	t.Parallel()
 

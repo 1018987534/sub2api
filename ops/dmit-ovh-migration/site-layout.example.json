@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "wireguard_port": 51829,
+  "relay_http_port": 18080,
+  "wg_network": "10.213.15.0/29",
+  "docker_network": "172.30.189.0/28",
+  "peers": {
+    "vmiss-us-01": {"address": "10.213.15.2", "public_ipv4": "192.0.2.2", "wg_public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="},
+    "vmiss-us-02": {"address": "10.213.15.3", "public_ipv4": "192.0.2.3", "wg_public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI="},
+    "dmit-us-01": {"address": "10.213.15.4", "public_ipv4": "192.0.2.4", "wg_public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM="},
+    "ovh-us-01": {"address": "10.213.15.1", "public_ipv4": "192.0.2.1", "wg_public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ="}
+  }
+}

@@ -250,6 +250,11 @@ func InstanceID(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldInstanceID, v))
 }
 
+// IngressNodeID applies equality check predicate on the "ingress_node_id" field. It's identical to IngressNodeIDEQ.
+func IngressNodeID(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldIngressNodeID, v))
+}
+
 // ImageCount applies equality check predicate on the "image_count" field. It's identical to ImageCountEQ.
 func ImageCount(v int) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldImageCount, v))
@@ -2103,6 +2108,81 @@ func InstanceIDEqualFold(v string) predicate.UsageLog {
 // InstanceIDContainsFold applies the ContainsFold predicate on the "instance_id" field.
 func InstanceIDContainsFold(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldContainsFold(FieldInstanceID, v))
+}
+
+// IngressNodeIDEQ applies the EQ predicate on the "ingress_node_id" field.
+func IngressNodeIDEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDNEQ applies the NEQ predicate on the "ingress_node_id" field.
+func IngressNodeIDNEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDIn applies the In predicate on the "ingress_node_id" field.
+func IngressNodeIDIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldIngressNodeID, vs...))
+}
+
+// IngressNodeIDNotIn applies the NotIn predicate on the "ingress_node_id" field.
+func IngressNodeIDNotIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldIngressNodeID, vs...))
+}
+
+// IngressNodeIDGT applies the GT predicate on the "ingress_node_id" field.
+func IngressNodeIDGT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDGTE applies the GTE predicate on the "ingress_node_id" field.
+func IngressNodeIDGTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDLT applies the LT predicate on the "ingress_node_id" field.
+func IngressNodeIDLT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDLTE applies the LTE predicate on the "ingress_node_id" field.
+func IngressNodeIDLTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDContains applies the Contains predicate on the "ingress_node_id" field.
+func IngressNodeIDContains(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContains(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDHasPrefix applies the HasPrefix predicate on the "ingress_node_id" field.
+func IngressNodeIDHasPrefix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasPrefix(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDHasSuffix applies the HasSuffix predicate on the "ingress_node_id" field.
+func IngressNodeIDHasSuffix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasSuffix(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDIsNil applies the IsNil predicate on the "ingress_node_id" field.
+func IngressNodeIDIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldIngressNodeID))
+}
+
+// IngressNodeIDNotNil applies the NotNil predicate on the "ingress_node_id" field.
+func IngressNodeIDNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldIngressNodeID))
+}
+
+// IngressNodeIDEqualFold applies the EqualFold predicate on the "ingress_node_id" field.
+func IngressNodeIDEqualFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEqualFold(FieldIngressNodeID, v))
+}
+
+// IngressNodeIDContainsFold applies the ContainsFold predicate on the "ingress_node_id" field.
+func IngressNodeIDContainsFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContainsFold(FieldIngressNodeID, v))
 }
 
 // ImageCountEQ applies the EQ predicate on the "image_count" field.

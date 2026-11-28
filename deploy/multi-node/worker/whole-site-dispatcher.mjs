@@ -88,7 +88,9 @@ export default {
     }
     if (!validNodes(nodes)) return unavailable("Unexpected routing inventory");
     const timing = Math.max(0, Date.now() - start);
-    const origins = selectOrigins(env, crypto, nodes.filter((node) => node.origin_ready === true), classifyCountry(request.cf));
+    // The new control probes asynchronously. A missing sample at startup is
+    // not a failure, but a confirmed failed sample must never get traffic.
+    const origins = selectOrigins(env, crypto, nodes.filter((node) => node.origin_ready !== false), classifyCountry(request.cf));
     if (!origins.length) return unavailable("No routing origin is available");
 
     let pending = request;

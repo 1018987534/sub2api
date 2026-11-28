@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,12 +11,52 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGatewayNodeCapacityAdmissionUsesTrustedRelayWithoutCappingAdmin(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	settings := service.NewSettingService(&channelMonitorRouteSettingRepoStub{values: map[string]string{
+		service.SettingKeyGatewayRoutingSettings: `{"nodes":[{"id":"vmiss-us-02","origin":"https://relay.example","target_weight":100,"max_concurrency":1},{"id":"ovh-us-01","origin":"https://ovh.example","target_weight":0,"max_concurrency":0}]}`,
+	}}, &config.Config{})
+	settings.SetGatewayRoutingCapacityStore(service.NewGatewayNodeCapacityStore(rdb))
+	lease, _, _, err := settings.AcquireGatewayRoutingNodeCapacity(context.Background(), "vmiss-us-02")
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	t.Cleanup(lease.Release)
+	cfg := &config.Config{InstanceID: "ovh-us-01", Server: config.ServerConfig{TrustedIngressPeer: "172.30.0.1"}}
+	router := gin.New()
+	serve := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	router.POST("/v1/responses", gatewayNodeCapacityAdmission(settings, cfg)(serve))
+	router.GET("/admin/settings", serve)
+	for _, step := range []struct {
+		method, path, node string
+		status             int
+	}{
+		{http.MethodPost, "/v1/responses", "vmiss-us-02", http.StatusServiceUnavailable},
+		{http.MethodGet, "/admin/settings", "vmiss-us-02", http.StatusNoContent},
+		{http.MethodPost, "/v1/responses", "ovh-us-01", http.StatusNoContent},
+		{http.MethodPost, "/v1/responses", "", http.StatusForbidden},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(step.method, step.path, nil)
+		req = req.WithContext(context.WithValue(req.Context(), ctxkey.IngressNodeID, step.node))
+		req.Header.Set(gatewayNodeCapacityNonceHeader, "candidate-nonce")
+		router.ServeHTTP(w, req)
+		require.Equal(t, step.status, w.Code)
+		if step.status == http.StatusServiceUnavailable {
+			require.Equal(t, step.node, w.Header().Get("X-Sub2API-Node-ID"))
+			require.Equal(t, "candidate-nonce", w.Header().Get(gatewayNodeCapacityNonceHeader))
+		}
+	}
+}
 
 func TestGatewayNodeCapacityAdmissionRejectsBeforeHandlerAndRecovers(t *testing.T) {
 	gin.SetMode(gin.TestMode)

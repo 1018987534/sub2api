@@ -26177,7 +26177,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 69)
+	fields := make([]string, 0, 70)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -45007,6 +45007,7 @@ type UsageLogMutation struct {
 	user_agent                   *string
 	ip_address                   *string
 	instance_id                  *string
+	ingress_node_id              *string
 	image_count                  *int
 	addimage_count               *int
 	image_size                   *string
@@ -47151,6 +47152,55 @@ func (m *UsageLogMutation) ResetInstanceID() {
 	delete(m.clearedFields, usagelog.FieldInstanceID)
 }
 
+// SetIngressNodeID sets the "ingress_node_id" field.
+func (m *UsageLogMutation) SetIngressNodeID(s string) {
+	m.ingress_node_id = &s
+}
+
+// IngressNodeID returns the value of the "ingress_node_id" field in the mutation.
+func (m *UsageLogMutation) IngressNodeID() (r string, exists bool) {
+	v := m.ingress_node_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIngressNodeID returns the old "ingress_node_id" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldIngressNodeID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIngressNodeID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIngressNodeID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIngressNodeID: %w", err)
+	}
+	return oldValue.IngressNodeID, nil
+}
+
+// ClearIngressNodeID clears the value of the "ingress_node_id" field.
+func (m *UsageLogMutation) ClearIngressNodeID() {
+	m.ingress_node_id = nil
+	m.clearedFields[usagelog.FieldIngressNodeID] = struct{}{}
+}
+
+// IngressNodeIDCleared returns if the "ingress_node_id" field was cleared in this mutation.
+func (m *UsageLogMutation) IngressNodeIDCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldIngressNodeID]
+	return ok
+}
+
+// ResetIngressNodeID resets all changes to the "ingress_node_id" field.
+func (m *UsageLogMutation) ResetIngressNodeID() {
+	m.ingress_node_id = nil
+	delete(m.clearedFields, usagelog.FieldIngressNodeID)
+}
+
 // SetImageCount sets the "image_count" field.
 func (m *UsageLogMutation) SetImageCount(i int) {
 	m.image_count = &i
@@ -47868,7 +47918,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 50)
+	fields := make([]string, 0, 51)
 	if m.user != nil {
 		fields = append(fields, usagelog.FieldUserID)
 	}
@@ -47985,6 +48035,9 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.instance_id != nil {
 		fields = append(fields, usagelog.FieldInstanceID)
+	}
+	if m.ingress_node_id != nil {
+		fields = append(fields, usagelog.FieldIngressNodeID)
 	}
 	if m.image_count != nil {
 		fields = append(fields, usagelog.FieldImageCount)
@@ -48105,6 +48158,8 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.IPAddress()
 	case usagelog.FieldInstanceID:
 		return m.InstanceID()
+	case usagelog.FieldIngressNodeID:
+		return m.IngressNodeID()
 	case usagelog.FieldImageCount:
 		return m.ImageCount()
 	case usagelog.FieldImageSize:
@@ -48214,6 +48269,8 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldIPAddress(ctx)
 	case usagelog.FieldInstanceID:
 		return m.OldInstanceID(ctx)
+	case usagelog.FieldIngressNodeID:
+		return m.OldIngressNodeID(ctx)
 	case usagelog.FieldImageCount:
 		return m.OldImageCount(ctx)
 	case usagelog.FieldImageSize:
@@ -48517,6 +48574,13 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetInstanceID(v)
+		return nil
+	case usagelog.FieldIngressNodeID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIngressNodeID(v)
 		return nil
 	case usagelog.FieldImageCount:
 		v, ok := value.(int)
@@ -48952,6 +49016,9 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldInstanceID) {
 		fields = append(fields, usagelog.FieldInstanceID)
 	}
+	if m.FieldCleared(usagelog.FieldIngressNodeID) {
+		fields = append(fields, usagelog.FieldIngressNodeID)
+	}
 	if m.FieldCleared(usagelog.FieldImageSize) {
 		fields = append(fields, usagelog.FieldImageSize)
 	}
@@ -49034,6 +49101,9 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldInstanceID:
 		m.ClearInstanceID()
+		return nil
+	case usagelog.FieldIngressNodeID:
+		m.ClearIngressNodeID()
 		return nil
 	case usagelog.FieldImageSize:
 		m.ClearImageSize()
@@ -49180,6 +49250,9 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldInstanceID:
 		m.ResetInstanceID()
+		return nil
+	case usagelog.FieldIngressNodeID:
+		m.ResetIngressNodeID()
 		return nil
 	case usagelog.FieldImageCount:
 		m.ResetImageCount()
