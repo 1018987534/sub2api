@@ -41,7 +41,7 @@ python3 -B ops/dmit-ovh-migration/rehearse-ingress.py
 
 站点 hook 的契约如下。标准输出只返回 `{ "ok": true, "phase": "本次动作", "run_id": "本次 run ID" }`；`stage` 还需要 `worker_version` 并核对为候选 UUID。上下文由 `SUB2API_MIGRATION_RUN_ID`、`SUB2API_MIGRATION_COMMIT`、`SUB2API_MIGRATION_STATE` 提供。另从授权 Vault 取站点凭据，不把日志、密码、token 或业务行写到回执。每个动作须能按 run ID 确认前次执行结果，禁止看到超时就重复有副作用的请求。
 
-仓库已有的本地候选生成、Go trusted-ingress／用量归因、共享探测保护和整站 Worker 目前仍是**待提交验证的候选代码**。它们尚未包含在之前已推送的 `cdy/main`，所以当前正式版 `migrate.py` 不能指向该候选 SHA。当前站点 hook 仍未实现；数据库复制账号/Redis 认证、OVH TLS/防火墙接入参数及 Cloudflare 最小权限令牌也仍需按正式凭据逐一绑定。完成本轮代码交付和 main 回读后，仍要把站点值补齐并在隔离环境走通全流程，才可以将执行包标为可执行的生产迁移方案。不得把示例布局或本机 rehearsal 当生产验收。
+本次本地候选生成、Go trusted-ingress／用量归因、共享探测保护、整站 Worker 和执行器调整已经验证，并作为 `c2d884e3eef4fc92e2c4bac9fd96ddc2d6059f04` 推送到 `cdy/main`。**这只是代码交付，不是生产发布。** 当前站点 hook 仍未实现；数据库复制账号/Redis 认证、OVH TLS/防火墙接入参数及 Cloudflare 最小权限令牌也仍需按正式凭据逐一绑定。还要把真实站点值补齐并在隔离环境走通全流程，才可将执行包标为可执行的生产迁移方案。不得把示例布局或本机 rehearsal 当生产验收。
 
 2026-11-29 只读预检：四个实例、Nginx、DMIT PostgreSQL/Redis 与监控通过；`sub2api` 库约 7.15 GiB、OVH 根盘约 1.69 TiB 可用。运行态普通目标仍是 30/30/40；VMISS-01 因流量保护当前 `effective_weight=0`，VMISS-02 和 DMIT 分别为 30、40。没有调分流。Cloudflare 活动 Worker/DNS 未核验：本次没有可用的匹配授权 token，因此不能开始 `stage` 或更后续步骤。
 
