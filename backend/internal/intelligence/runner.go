@@ -21,11 +21,19 @@ type Runner struct {
 	closed  bool
 	started bool
 	wg      sync.WaitGroup
+	now     func() time.Time
+
+	// Only the scheduling goroutine accesses these fields. Manual runs keep
+	// their immediate path and share only the existing bounded worker pool.
+	nextRefresh      time.Time
+	lastScheduled    time.Time
+	launchInterval   time.Duration
+	legacyReconciled bool
 }
 
 func NewRunner(store Store, probe Prober, enabled func(context.Context) bool) *Runner {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Runner{Store: store, Probe: probe, Enabled: enabled, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 4)}
+	return &Runner{Store: store, Probe: probe, Enabled: enabled, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 4), now: time.Now}
 }
 func (r *Runner) Start() {
 	r.mu.Lock()
@@ -37,29 +45,18 @@ func (r *Runner) Start() {
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		tick := time.NewTicker(10 * time.Second)
+		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		prune := time.NewTicker(time.Hour)
 		defer prune.Stop()
-		legacyReconciled := false
 		for {
 			select {
 			case <-r.ctx.Done():
 				return
 			case <-tick.C:
 				ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-				if err := r.reconcileGroupEligibility(ctx); err != nil {
-					slog.Warn("intelligence group eligibility reconciliation failed", "error", err)
-				} else if r.Enabled == nil || r.Enabled(ctx) {
-					legacyReconciled = r.reconcileProtection(r.ctx, legacyReconciled)
-					for i := 0; i < cap(r.slots); i++ {
-						if err := r.launch(ctx, ProbeKey{}, false); err != nil {
-							if !errors.Is(err, ErrConflict) && ctx.Err() == nil {
-								slog.Warn("intelligence check scheduling failed", "error", err)
-							}
-							break
-						}
-					}
+				if err := r.tick(ctx); err != nil && !errors.Is(err, ErrConflict) && ctx.Err() == nil {
+					slog.Warn("intelligence check scheduling failed", "error", err)
 				}
 				cancel()
 			case <-prune.C:
@@ -71,6 +68,50 @@ func (r *Runner) Start() {
 			}
 		}
 	}()
+}
+
+func (r *Runner) tick(ctx context.Context) error {
+	now := r.now()
+	if !now.Before(r.nextRefresh) {
+		r.nextRefresh = now.Add(10 * time.Second)
+		r.launchInterval = 0 // A failed refresh must not keep launching stale settings.
+		if err := r.reconcileGroupEligibility(ctx); err != nil {
+			return err
+		}
+		if r.Enabled == nil || r.Enabled(ctx) {
+			r.legacyReconciled = r.reconcileProtection(r.ctx, r.legacyReconciled)
+			configs, err := r.Store.Configs(ctx)
+			if err != nil {
+				return err
+			}
+			r.launchInterval = scheduledLaunchInterval(configs)
+		}
+	}
+	now = r.now()
+	if r.launchInterval == 0 || (!r.lastScheduled.IsZero() && now.Sub(r.lastScheduled) < r.launchInterval) {
+		return nil
+	}
+	if err := r.launch(ctx, ProbeKey{}, false); err != nil {
+		return err
+	}
+	r.lastScheduled = r.now()
+	return nil
+}
+
+// Pace starts across the configured workload rather than filling all four
+// workers at once. Leave 20% spare scheduling capacity for mixed intervals and
+// busy workers; the persisted due times still enforce each probe's interval.
+func scheduledLaunchInterval(configs []Config) time.Duration {
+	var perMinute float64
+	for _, c := range configs {
+		if c.Enabled && c.IntervalMinutes > 0 {
+			perMinute += 1 / float64(c.IntervalMinutes)
+		}
+	}
+	if perMinute == 0 {
+		return 0
+	}
+	return max(time.Second, min(time.Minute, time.Duration(float64(time.Minute)*0.8/perMinute)))
 }
 
 func (r *Runner) reconcileGroupEligibility(ctx context.Context) error {

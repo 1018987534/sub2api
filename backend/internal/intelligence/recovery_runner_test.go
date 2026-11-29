@@ -31,7 +31,9 @@ func (recoveryBlockingProbe) RunIntelligenceRecovery(ctx context.Context, c *Rec
 func TestIntelligenceRecoveryRunnerBoundedAndStops(t *testing.T) {
 	s := &recoveryRunnerStore{}
 	r := NewRecoveryRunner(s, recoveryBlockingProbe{}, func(context.Context) (Config, error) { return DefaultConfig(79), nil })
-	require.NoError(t, r.tick(context.Background()))
+	for range 4 {
+		require.NoError(t, r.tick(context.Background()))
+	}
 	require.ErrorIs(t, r.tick(context.Background()), ErrConflict)
 	require.EqualValues(t, 4, s.claims.Load())
 	r.Stop()

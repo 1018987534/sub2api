@@ -39,7 +39,9 @@ func (r *RecoveryRunner) Start() {
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		tick := time.NewTicker(10 * time.Second)
+		// Offset recovery from the regular scheduler and start one account per
+		// tick, including when many pauses expire together after a restart.
+		tick := time.NewTimer(5 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
@@ -49,6 +51,7 @@ func (r *RecoveryRunner) Start() {
 				ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 				err := r.tick(ctx)
 				cancel()
+				tick.Reset(10 * time.Second)
 				if err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrInvalid) && r.ctx.Err() == nil {
 					slog.Warn("intelligence recovery scheduling failed", "error", err)
 				}
@@ -65,12 +68,7 @@ func (r *RecoveryRunner) tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for i := 0; i < cap(r.slots); i++ {
-		if err = r.launch(ctx, c); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.launch(ctx, c)
 }
 
 func (r *RecoveryRunner) launch(ctx context.Context, c Config) error {
