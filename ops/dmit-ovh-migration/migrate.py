@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 
 import cloudflare as cf
 import site_config
@@ -34,7 +33,7 @@ ORIGINS = dict(zip(("vmiss-us-01", "vmiss-us-02", SOURCE_NODE, TARGET_NODE), cf.
 DATA_NAMES = ("postgres", "redis")
 NOMINAL_ROLES = dict.fromkeys(NODES, "gateway") | {SOURCE_NODE: "control"}
 WRITES = ("stage", "switch-origins", "publish-edge", "cutover-data", "resume-after-promote",
-          "rollback-edge", "rollback-before-promote", "finalize")
+          "rollback-edge", "rollback-origins", "rollback-before-promote", "finalize")
 PLAN = """DMIT -> OVH / xiaohondou.com whole-site cutover (no changes in plan)
   prepare-site    render offline candidate WireGuard/Nginx/Compose using --layout and --output
   preflight       read four nodes, DMIT data/routing; --check-edge also reads Cloudflare
@@ -45,6 +44,7 @@ PLAN = """DMIT -> OVH / xiaohondou.com whole-site cutover (no changes in plan)
   resume-after-promote      verify DMIT is still fenced, then finish an interrupted OVH promotion
   verify          read edge, runtime, origins, and primary/fencing state
   rollback-edge   restore legacy Worker version and routes without changing data authority
+  rollback-origins   restore the original application fleet while DMIT remains primary
   rollback-before-promote   restore DMIT only if target promotion was never attempted
   finalize        read back acceptance and use reviewed cleanup; preserve old data and unrelated services
 Writes require a private profile, stable run state, and --execute --confirm <action>.
@@ -179,22 +179,28 @@ def profile(path):
     require(path, "--profile is required for this phase")
     path = reviewed_file(path)
     options = json.loads(path.read_text())
-    require(set(options) == {"schema", "hook", "release_commit"} and options["schema"] == 1, "invalid reviewed profile")
+    require(set(options) == {"schema", "hook", "release_commit", "candidate"} and options["schema"] == 2, "invalid reviewed profile")
     require(re.fullmatch(r"[0-9a-f]{40}", options["release_commit"]), "profile requires the reviewed full main commit SHA")
     hook = reviewed_file(options["hook"])
     require(os.access(hook, os.X_OK), "approved hook is not executable")
-    return {"hook": str(hook), "sha": options["release_commit"], "hash": file_hash(path), "hook_hash": file_hash(hook)}
+    candidate = reviewed_file(options["candidate"])
+    prepared = json.loads(candidate.read_text())
+    require(isinstance(prepared.get("run_id"), str) and re.fullmatch(r"[0-9a-f]{32}", prepared["run_id"]),
+            "candidate requires a valid run ID")
+    return {"hook": str(hook), "sha": options["release_commit"], "hash": file_hash(path), "hook_hash": file_hash(hook),
+            "candidate": str(candidate), "candidate_hash": file_hash(candidate), "run_id": prepared["run_id"]}
 
 
-def canonical(sha):
+def canonical(sha, *, current_main=True):
     clean = local(["git", "-C", str(REPO), "status", "--porcelain=v1"])
     require(not clean, "migration checkout must be clean")
-    main = local(["git", "-C", str(REPO), "rev-parse", "refs/heads/main"])
-    require(main == sha, "reviewed release commit is not local main HEAD")
-    remote = local(["git", "-C", str(REPO), "ls-remote", "--exit-code", "--heads", "cdy", "main"])
-    require(remote.split() == [sha, "refs/heads/main"], "reviewed release commit is not cdy/main HEAD")
     current = local(["git", "-C", str(REPO), "rev-parse", "HEAD"])
     require(current == sha, "migration tooling must be executed from the reviewed main commit")
+    if current_main:
+        main = local(["git", "-C", str(REPO), "rev-parse", "refs/heads/main"])
+        require(main == sha, "reviewed release commit is not local main HEAD")
+        remote = local(["git", "-C", str(REPO), "ls-remote", "--exit-code", "--heads", "cdy", "main"])
+        require(remote.split() == [sha, "refs/heads/main"], "reviewed release commit is not cdy/main HEAD")
 
 
 class Journal:
@@ -249,14 +255,21 @@ class Migration:
         self.s = journal.state
 
     def hook(self, action, *args):
-        require(self.options and file_hash(self.options["hook"]) == self.options["hook_hash"], "reviewed hook changed")
+        require(self.options and file_hash(self.options["hook"]) == self.options["hook_hash"] and
+                file_hash(self.options["candidate"]) == self.options["candidate_hash"], "reviewed hook or candidate changed")
         env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", "ROUTING_CONFIG_TOKEN", "ORIGIN_AUTH_TOKEN")}
         env.update(SUB2API_MIGRATION_RUN_ID=self.s["run_id"], SUB2API_MIGRATION_COMMIT=self.options["sha"],
-                   SUB2API_MIGRATION_STATE=str(self.j.directory))
+                   SUB2API_MIGRATION_STATE=str(self.j.directory), SUB2API_MIGRATION_CANDIDATE=self.options["candidate"])
         try:
-            result = json.loads(local([self.options["hook"], action, *args], timeout=3600, env=env))
-        except (Stop, ValueError, subprocess.SubprocessError):
-            raise Stop(f"reviewed hook {action!r} did not return a valid receipt; determine live state before retrying") from None
+            p = subprocess.run([self.options["hook"], action, *args], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, timeout=3600, env=env)
+            if p.returncode:
+                message = next((line for line in p.stderr.splitlines() if line.startswith("SITE STOP: ")), "")
+                raise Stop(message or "Read the live state before retrying")
+            result = json.loads(p.stdout)
+        except (Stop, ValueError, subprocess.SubprocessError) as exc:
+            detail = f" ({exc})" if isinstance(exc, Stop) else ""
+            raise Stop(f"reviewed hook {action!r} did not return a valid receipt{detail}") from None
         require(result.get("ok") is True and result.get("phase") == action and result.get("run_id") == self.s["run_id"],
                 f"invalid {action} hook receipt")
         return result
@@ -285,12 +298,23 @@ class Migration:
                           "checks": {"database": "ok", "redis": "ok"}}, "OVH control/database/Redis not ready")
 
     def stage(self):
-        require(not self.s or (self.s.get("phase") == "baseline" and self.s.get("pending") == "stage"),
-                "stage already finished or wrong run; use this run's next phase")
-        if not self.s:
-            baseline = inventory(check_edge=True)
-            self.j.save(run_id=uuid.uuid4().hex, phase="baseline", pending=None, profile=self.options,
-                        source=baseline["data"], edge=baseline["edge"], target_writes_possible=False)
+        require(not self.s or (self.s.get("phase") in ("baseline", "staged") and self.s.get("pending") in (None, "stage")),
+                "production handoff has begun; keep the reviewed candidate pinned")
+        baseline = inventory(check_edge=True)
+        candidate = json.loads(Path(self.options["candidate"]).read_text())
+        target = ssh(TARGET_NODE, "data", "target")
+        replica_pair(baseline["data"], target)
+        require(candidate["commit"] == self.options["sha"] and candidate["edge"] == baseline["edge"] and
+                candidate["source_ids"] == identities(baseline["data"]) and candidate["target_ids"] == identities(target) and
+                candidate["apps"] == {node: result["app"] for node, result in baseline["nodes"].items()},
+                "prepared release, routing or container identities drifted")
+        if self.s:
+            require(self.s["run_id"] == self.options["run_id"] and self.s["edge"] == candidate["edge"] and
+                    identities(self.s["source"]) == candidate["source_ids"] and
+                    self.s.get("target_ids", candidate["target_ids"]) == candidate["target_ids"],
+                    "prepared run identity differs from the original journal")
+        self.j.save(run_id=self.options["run_id"], phase="baseline", pending=None, profile=self.options,
+                    source=baseline["data"], edge=baseline["edge"], target_writes_possible=False)
         self.start("stage", ("baseline",), recover=("stage",))
         receipt = self.hook("stage")
         version = receipt.get("worker_version", "")
@@ -350,8 +374,9 @@ class Migration:
                 break
             require(time.monotonic() < limit, "OVH replicas did not catch up within the allowed window")
             time.sleep(2)
-        self.j.save(frozen={"pg_lsn": source["postgres"]["lsn"], "redis_offset": source["redis"]["offset"],
-                            "redis_id": source["redis"]["replication_id"]})
+        self.j.save(frozen={"pg_lsn": max((source["postgres"]["lsn"], source["postgres"]["insert_lsn"]), key=lsn),
+                            "redis_offset": source["redis"]["offset"], "redis_id": source["redis"]["replication_id"]})
+        self.hook("verify-maintenance")
         # Once both writers are fenced, still verify the replica copies retained the frozen position.
         for name, kind in zip(SOURCE, DATA_NAMES):
             ssh(SOURCE_NODE, "fence", name, source[kind]["id"])
@@ -393,8 +418,9 @@ class Migration:
         self.control()
         self.hook("verify-data")
         self.hook("resume")
-        self.hook("verify-public")
+        # The intake is open. Record the new authority before a public probe can fail.
         self.finish("ovh-data-live")
+        self.hook("verify-public")
 
     def fenced(self):
         require(all(row["status"] == "exited" and row["restart"] == "no" for row in self.source().values()),
@@ -407,7 +433,7 @@ class Migration:
         t = self.target()
         require(t["postgres"].get("recovery") is True and t["redis"].get("role") == "slave" and t["redis"].get("read_only") is True,
                 "target read-only state not proven; refusing to start old data")
-        self.hook("verify-maintenance")
+        self.hook("verify-data-gate")
         for kind, name in zip(DATA_NAMES, SOURCE):
             original = self.s["source"][kind]
             ssh(SOURCE_NODE, "restart", name, original["id"], original["restart"])
@@ -415,8 +441,8 @@ class Migration:
         self.hook("attach-source-data")
         self.control()
         self.hook("resume")
-        self.hook("verify-public")
         self.finish("edge-live", frozen=None)
+        self.hook("verify-public")
 
     def rollback_edge(self):
         if self.s.get("phase") == "origins-ready":
@@ -434,6 +460,25 @@ class Migration:
         edge.deploy(self.s["worker_version"], self.s["edge"]["version"])
         self.hook("verify-legacy-public")
         self.finish("ovh-data-live" if old_phase == "ovh-data-live" else "origins-ready", edge_rolled_back=True)
+
+    def rollback_origins(self):
+        require(self.s.get("target_writes_possible") is False, "OVH may have accepted writes; original fleet rollback prohibited")
+        require(self.s.get("pending") in ("switch-origins", "rollback-origins"), "no in-progress origin handoff to restore")
+        self.hook("check-origin-rollback")
+        self.start("rollback-origins", ("staged",), recover=("switch-origins", "rollback-origins"))
+        replica_pair(self.source(), self.target())
+        edge = cf.Edge()
+        edge.zone_check()
+        baseline = self.s["edge"]
+        require(edge.active_version() in (baseline["version"], self.s["worker_version"]), "unrecognized Worker version")
+        edge.check_dns_ownership(baseline["dns"])
+        self.hook("verify-maintenance-entry")
+        edge.set_routes(cf.LEGACY)
+        edge.deploy(self.s["worker_version"], baseline["version"])
+        edge.restore_dns(baseline["dns"])
+        self.hook("restore-origins")
+        self.hook("verify-legacy-public")
+        self.finish("rolled-back")
 
     def verify(self, *, public_check=True):
         require(self.s.get("pending") is None, "migration interrupted; read status before verification")
@@ -491,12 +536,15 @@ def main(argv=None):
             result = {key: journal.state.get(key) for key in ("run_id", "phase", "pending", "target_writes_possible", "edge_rolled_back", "frozen")}
         else:
             options = profile(args.profile)
-            require(not journal.state or options == journal.state.get("profile"), "profile or hook differs from the recorded run")
+            require(journal.directory == Path(options["candidate"]).parent / "state", "use the reviewed candidate's state directory")
+            require(args.action == "stage" or not journal.state or options == journal.state.get("profile"),
+                    "profile or hook differs from the recorded run")
             migration = Migration(journal, options)
             if args.action == "verify":
-                result = migration.verify(public_check=False)
+                result = migration.verify()
             else:
-                canonical(options["sha"])
+                starting = args.action == "stage" or (args.action == "switch-origins" and not journal.state.get("pending"))
+                canonical(options["sha"], current_main=starting)
                 method = "cutover" if args.action == "cutover-data" else args.action.replace("-", "_")
                 getattr(migration, method)()
                 result = {"run_id": journal.state["run_id"], "phase": journal.state["phase"], "status": "ok"}

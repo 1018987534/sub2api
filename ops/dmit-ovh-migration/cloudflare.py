@@ -139,6 +139,15 @@ class Edge:
         if self.dns() != target:
             raise Stop("new Cloudflare DNS target or proxy status not yet observed")
 
+    def restore_dns(self, baseline):
+        for name, expected in baseline.items():
+            current = self.check_dns_ownership(baseline)[name]
+            if current != expected:
+                self.api("PATCH", self.zone + "/dns_records/" + expected["id"],
+                         {k: expected[k] for k in ("content", "proxied")})
+        if self.dns() != baseline:
+            raise Stop("old Cloudflare DNS target or proxy status not yet observed")
+
     def check_dns_ownership(self, baseline):
         current = self.dns()
         target = migrated_dns(baseline)

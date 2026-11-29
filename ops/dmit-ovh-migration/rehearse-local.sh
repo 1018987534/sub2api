@@ -91,8 +91,16 @@ mkdir "$root/r0" "$root/r1"
 redis-server --bind 127.0.0.1 --protected-mode yes --port "$r0" --dir "$root/r0" --save '' --appendonly yes >"$root/r0/redis.log" 2>&1 &
 rsrc_pid=$!
 until_true inside_redis "$r0" "$rsrc_pid"
-redis-server --bind 127.0.0.1 --protected-mode yes --port "$r1" --dir "$root/r1" --save '' --appendonly yes \
-  --replicaof 127.0.0.1 "$r0" >"$root/r1/redis.log" 2>&1 &
+cat >"$root/r1/redis.conf" <<EOF
+bind 127.0.0.1
+protected-mode yes
+port $r1
+dir $root/r1
+save ""
+appendonly yes
+replicaof 127.0.0.1 $r0
+EOF
+redis-server "$root/r1/redis.conf" >"$root/r1/redis.log" 2>&1 &
 rdst_pid=$!
 until_true inside_redis "$r1" "$rdst_pid"
 replicating() { [[ $(field "$r1" master_link_status) == up ]]; }
@@ -113,4 +121,13 @@ rsrc_pid=''
 [[ $(cache "$r1" GET fixture) == before-promotion ]]
 [[ $(cache "$r1" TTL fixture) -gt 0 ]]
 [[ $(cache "$r1" SET fixture-after-promotion ok) == OK ]]
-printf 'Redis: matched replication ID and offset, fenced source, retained data and TTL, accepted new writes.\n'
+[[ $(cache "$r1" CONFIG SET masterauth '' masteruser '') == OK ]]
+[[ $(cache "$r1" CONFIG REWRITE) == OK ]]
+! rg -q '^\s*(replicaof|slaveof|masterauth|masteruser)\b' "$root/r1/redis.conf"
+kill -TERM "$rdst_pid"
+wait "$rdst_pid"
+redis-server "$root/r1/redis.conf" >>"$root/r1/redis.log" 2>&1 &
+rdst_pid=$!
+until_true inside_redis "$r1" "$rdst_pid"
+[[ $(field "$r1" role) == master && $(cache "$r1" GET fixture-after-promotion) == ok ]]
+printf 'Redis: matched replication ID and offset, retained TTL, and restarted as the sole primary with post-promotion writes.\n'

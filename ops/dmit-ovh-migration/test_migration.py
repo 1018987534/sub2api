@@ -157,6 +157,25 @@ class FakeMigration(unittest.TestCase):
         self.assertEqual(self.events, [])
 
 
+class PreparedRunTests(unittest.TestCase):
+    def test_stage_rejects_container_drift_before_creating_a_journal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            source = data()
+            target = data(recovery=True)
+            candidate = path / "candidate.json"
+            writes = {"commit": "a" * 40, "edge": {"version": "baseline"}, "source_ids": m.identities(source),
+                      "target_ids": m.identities(target), "apps": {m.SOURCE_NODE: {"id": "replaced"}}}
+            candidate.write_text(json.dumps(writes))
+            with m.Journal(str(path)) as journal:
+                migration = m.Migration(journal, {"candidate": str(candidate), "sha": writes["commit"], "run_id": "b" * 32})
+                baseline = {"edge": writes["edge"], "data": source, "nodes": {m.SOURCE_NODE: {"app": {"id": "expected"}}}}
+                with patch.object(m, "inventory", return_value=baseline), patch.object(m, "ssh", return_value=target):
+                    with self.assertRaisesRegex(m.Stop, "container identities drifted"):
+                        migration.stage()
+                self.assertEqual(journal.state, {})
+
+
 class FakeEdge(cf.Edge):
     def __init__(self):
         self.zone = "/zone"
