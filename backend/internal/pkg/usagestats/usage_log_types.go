@@ -207,12 +207,13 @@ type UserBreakdownItem struct {
 
 // UserBreakdownDimension specifies the dimension to filter for user breakdown.
 type UserBreakdownDimension struct {
-	GroupID      int64  // filter by group_id (>0 to enable)
-	Model        string // filter by model name (non-empty to enable)
-	ModelType    string // "requested", "upstream", or "mapping"
-	Endpoint     string // filter by endpoint value (non-empty to enable)
-	EndpointType string // "inbound", "upstream", or "path"
-	InstanceID   string // filter by usage_logs.instance_id (non-empty to enable)
+	GroupID       int64  // filter by group_id (>0 to enable)
+	Model         string // filter by model name (non-empty to enable)
+	ModelType     string // "requested", "upstream", or "mapping"
+	Endpoint      string // filter by endpoint value (non-empty to enable)
+	EndpointType  string // "inbound", "upstream", or "path"
+	InstanceID    string // filter by usage_logs.instance_id (non-empty to enable)
+	IngressNodeID string // filter by the authenticated request entry (non-empty to enable)
 	// Additional filter conditions
 	UserID             int64  // filter by user_id (>0 to enable)
 	APIKeyID           int64  // filter by api_key_id (>0 to enable)
@@ -311,6 +312,7 @@ type UsageLogFilters struct {
 	BillingType           *int8
 	BillingMode           string
 	InstanceID            string
+	IngressNodeID         string
 	UpstreamModelMismatch *bool
 	StartTime             *time.Time
 	EndTime               *time.Time

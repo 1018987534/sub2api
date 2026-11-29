@@ -46,6 +46,7 @@ type dashboardSnapshotV2Filters struct {
 	GroupID               int64
 	Model                 string
 	InstanceID            string
+	IngressNodeID         string
 	RequestType           *int16
 	Stream                *bool
 	NativeCompactionV2    *bool
@@ -67,6 +68,7 @@ type dashboardSnapshotV2CacheKey struct {
 	GroupID                  int64   `json:"group_id"`
 	Model                    string  `json:"model"`
 	InstanceID               string  `json:"instance_id"`
+	IngressNodeID            string  `json:"ingress_node_id,omitempty"`
 	RequestType              *int16  `json:"request_type"`
 	Stream                   *bool   `json:"stream"`
 	NativeCompactionV2       *bool   `json:"native_compaction_v2"`
@@ -134,6 +136,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		GroupID:                  filters.GroupID,
 		Model:                    filters.Model,
 		InstanceID:               filters.InstanceID,
+		IngressNodeID:            filters.IngressNodeID,
 		RequestType:              filters.RequestType,
 		Stream:                   filters.Stream,
 		NativeCompactionV2:       filters.NativeCompactionV2,
@@ -222,6 +225,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.GroupID,
 			filters.Model,
 			filters.InstanceID,
+			filters.IngressNodeID,
 			filters.RequestType,
 			filters.Stream,
 			filters.NativeCompactionV2,
@@ -246,6 +250,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.Model,
 			usagestats.ModelSourceRequested,
 			filters.InstanceID,
+			filters.IngressNodeID,
 			filters.RequestType,
 			filters.Stream,
 			filters.NativeCompactionV2,
@@ -269,6 +274,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.GroupID,
 			filters.Model,
 			filters.InstanceID,
+			filters.IngressNodeID,
 			filters.RequestType,
 			filters.Stream,
 			filters.NativeCompactionV2,
@@ -294,8 +300,9 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 
 func parseDashboardSnapshotV2Filters(c *gin.Context) (*dashboardSnapshotV2Filters, error) {
 	filters := &dashboardSnapshotV2Filters{
-		Model:      strings.TrimSpace(c.Query("model")),
-		InstanceID: strings.TrimSpace(c.Query("instance_id")),
+		Model:         strings.TrimSpace(c.Query("model")),
+		InstanceID:    strings.TrimSpace(c.Query("instance_id")),
+		IngressNodeID: strings.TrimSpace(c.Query("ingress_node_id")),
 	}
 
 	if userIDStr := strings.TrimSpace(c.Query("user_id")); userIDStr != "" {

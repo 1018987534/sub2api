@@ -27,6 +27,7 @@ type dashboardTrendCacheKey struct {
 	GroupID               int64  `json:"group_id"`
 	Model                 string `json:"model"`
 	InstanceID            string `json:"instance_id"`
+	IngressNodeID         string `json:"ingress_node_id,omitempty"`
 	RequestType           *int16 `json:"request_type"`
 	Stream                *bool  `json:"stream"`
 	NativeCompactionV2    *bool  `json:"native_compaction_v2"`
@@ -44,6 +45,7 @@ type dashboardModelGroupCacheKey struct {
 	Model                 string `json:"model,omitempty"`
 	ModelSource           string `json:"model_source,omitempty"`
 	InstanceID            string `json:"instance_id,omitempty"`
+	IngressNodeID         string `json:"ingress_node_id,omitempty"`
 	RequestType           *int16 `json:"request_type"`
 	Stream                *bool  `json:"stream"`
 	NativeCompactionV2    *bool  `json:"native_compaction_v2"`
@@ -89,7 +91,7 @@ func (h *DashboardHandler) getUsageTrendCached(
 	granularity string,
 	userID, apiKeyID, accountID, groupID int64,
 	model string,
-	instanceID string,
+	instanceID, ingressNodeID string,
 	requestType *int16,
 	stream *bool,
 	nativeCompactionV2 *bool,
@@ -106,6 +108,7 @@ func (h *DashboardHandler) getUsageTrendCached(
 		GroupID:               groupID,
 		Model:                 model,
 		InstanceID:            instanceID,
+		IngressNodeID:         ingressNodeID,
 		RequestType:           requestType,
 		Stream:                stream,
 		NativeCompactionV2:    nativeCompactionV2,
@@ -115,7 +118,7 @@ func (h *DashboardHandler) getUsageTrendCached(
 	entry, hit, err := dashboardTrendCache.GetOrLoad(key, func() (any, error) {
 		return h.dashboardService.GetUsageTrendWithUsageFilters(ctx, startTime, endTime, granularity, usagestats.UsageLogFilters{
 			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
-			Model: model, ModelFilterSource: usagestats.ModelSourceRequested, InstanceID: instanceID,
+			Model: model, ModelFilterSource: usagestats.ModelSourceRequested, InstanceID: instanceID, IngressNodeID: ingressNodeID,
 			RequestType: requestType, Stream: stream, NativeCompactionV2: nativeCompactionV2, BillingType: billingType,
 			UpstreamModelMismatch: upstreamModelMismatch,
 		})
@@ -133,7 +136,7 @@ func (h *DashboardHandler) getModelStatsCached(
 	userID, apiKeyID, accountID, groupID int64,
 	model string,
 	modelSource string,
-	instanceID string,
+	instanceID, ingressNodeID string,
 	requestType *int16,
 	stream *bool,
 	nativeCompactionV2 *bool,
@@ -150,6 +153,7 @@ func (h *DashboardHandler) getModelStatsCached(
 		Model:                 model,
 		ModelSource:           usagestats.NormalizeModelSource(modelSource),
 		InstanceID:            instanceID,
+		IngressNodeID:         ingressNodeID,
 		RequestType:           requestType,
 		Stream:                stream,
 		NativeCompactionV2:    nativeCompactionV2,
@@ -159,7 +163,7 @@ func (h *DashboardHandler) getModelStatsCached(
 	entry, hit, err := dashboardModelStatsCache.GetOrLoad(key, func() (any, error) {
 		return h.dashboardService.GetModelStatsWithUsageFiltersBySource(ctx, startTime, endTime, usagestats.UsageLogFilters{
 			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
-			Model: model, ModelFilterSource: usagestats.ModelSourceRequested, InstanceID: instanceID,
+			Model: model, ModelFilterSource: usagestats.ModelSourceRequested, InstanceID: instanceID, IngressNodeID: ingressNodeID,
 			RequestType: requestType, Stream: stream, NativeCompactionV2: nativeCompactionV2, BillingType: billingType,
 			UpstreamModelMismatch: upstreamModelMismatch,
 		}, modelSource)
@@ -176,7 +180,7 @@ func (h *DashboardHandler) getGroupStatsCached(
 	startTime, endTime time.Time,
 	userID, apiKeyID, accountID, groupID int64,
 	model string,
-	instanceID string,
+	instanceID, ingressNodeID string,
 	requestType *int16,
 	stream *bool,
 	nativeCompactionV2 *bool,
@@ -192,6 +196,7 @@ func (h *DashboardHandler) getGroupStatsCached(
 		GroupID:               groupID,
 		Model:                 model,
 		InstanceID:            instanceID,
+		IngressNodeID:         ingressNodeID,
 		RequestType:           requestType,
 		Stream:                stream,
 		NativeCompactionV2:    nativeCompactionV2,
@@ -201,7 +206,7 @@ func (h *DashboardHandler) getGroupStatsCached(
 	entry, hit, err := dashboardGroupStatsCache.GetOrLoad(key, func() (any, error) {
 		return h.dashboardService.GetGroupStatsWithUsageFilters(ctx, startTime, endTime, usagestats.UsageLogFilters{
 			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
-			Model: model, ModelFilterSource: usagestats.ModelSourceRequested, InstanceID: instanceID,
+			Model: model, ModelFilterSource: usagestats.ModelSourceRequested, InstanceID: instanceID, IngressNodeID: ingressNodeID,
 			RequestType: requestType, Stream: stream, NativeCompactionV2: nativeCompactionV2, BillingType: billingType,
 			UpstreamModelMismatch: upstreamModelMismatch,
 		})

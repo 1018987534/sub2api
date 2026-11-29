@@ -35,6 +35,7 @@ const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
 const messages: Record<string, string> = {
   'usage.outputTps': 'Output TPS',
   'admin.usage.userDeletedBadge': 'Deleted',
+  'admin.usage.ingressNotRecorded': 'Not recorded',
   'usage.costDetails': 'Cost Breakdown',
   'admin.usage.inputCost': 'Input Cost',
   'admin.usage.outputCost': 'Output Cost',
@@ -103,6 +104,7 @@ const DataTableStub = {
   template: `
     <div>
       <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
+        <div data-test="ingress-node"><slot name="cell-ingress_node_id" :row="row" /></div>
         <slot name="cell-model" :row="row" :value="row.model" />
         <slot name="cell-reasoning_effort" :row="row" :value="row.reasoning_effort" />
         <slot name="cell-billing_mode" :row="row" />
@@ -143,6 +145,30 @@ const baseImageRow = {
   image_size_source: null,
   image_size_breakdown: null,
 }
+
+describe('admin UsageTable ingress node', () => {
+  it('shows the recorded entry and never substitutes the writer for legacy rows', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...baseImageRow, request_id: 'via-relay', instance_id: 'ovh-us-01', ingress_node_id: 'dmit-us-01' },
+          { ...baseImageRow, request_id: 'direct', instance_id: 'ovh-us-01', ingress_node_id: 'ovh-us-01' },
+          { ...baseImageRow, request_id: 'before-migration', instance_id: 'dmit-us-01' },
+        ],
+        loading: false,
+        columns: [{ key: 'ingress_node_id', label: 'Ingress node' }],
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      expect(wrapper.findAll('[data-test="ingress-node"]').map((cell) => cell.text())).toEqual([
+        'dmit-us-01', 'ovh-us-01', 'Not recorded',
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
 
 describe('admin UsageTable tooltip', () => {
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {

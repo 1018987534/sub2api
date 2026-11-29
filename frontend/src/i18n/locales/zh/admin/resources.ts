@@ -520,7 +520,8 @@ export default {
       user: '用户',
       username: '用户名',
       account: '账户',
-      instance: '服务器',
+      ingressNode: '入口节点',
+      ingressNotRecorded: '未记录',
       group: '分组',
       requestId: '请求ID',
       upstreamRequestId: '上游ID',
@@ -528,7 +529,7 @@ export default {
       upstreamRequestIdCopied: '上游ID已复制',
       allModels: '全部模型',
       allAccounts: '全部账户',
-      allInstances: '全部服务器',
+      allIngressNodes: '全部入口节点',
       allGroups: '全部分组',
       allTypes: '全部类型',
       inputCost: '输入费用',
@@ -577,6 +578,7 @@ export default {
         }
       },
       cleanup: {
+        clearIngressFilter: '清理不支持按入口节点筛选，请先清除入口节点筛选。',
         button: '清理',
         title: '清理使用记录',
         warning: '清理不可恢复，且会影响历史统计回看。',

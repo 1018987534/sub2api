@@ -129,6 +129,7 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	}
 	conditions, args = appendUsageLogBillingModeWhereCondition(conditions, args, filters.BillingMode)
 	conditions, args = appendUsageLogInstanceWhereCondition(conditions, args, filters.InstanceID)
+	conditions, args = appendUsageLogIngressNodeWhereCondition(conditions, args, filters.IngressNodeID, "")
 	if filters.UpstreamModelMismatch != nil {
 		conditions = append(conditions, upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch))
 	}
@@ -162,8 +163,17 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	return logs, page, nil
 }
 
-func (r *usageLogRepository) ListInstanceIDs(ctx context.Context, startTime, endTime *time.Time) (instances []string, err error) {
-	conditions := []string{"instance_id IS NOT NULL", "TRIM(instance_id) <> ''"}
+func (r *usageLogRepository) ListInstanceIDs(ctx context.Context, startTime, endTime *time.Time) ([]string, error) {
+	return r.listUsageNodeIDs(ctx, startTime, endTime, "instance_id")
+}
+
+func (r *usageLogRepository) ListIngressNodeIDs(ctx context.Context, startTime, endTime *time.Time) ([]string, error) {
+	return r.listUsageNodeIDs(ctx, startTime, endTime, "ingress_node_id")
+}
+
+// column is an internal SQL identifier; it is never derived from a request.
+func (r *usageLogRepository) listUsageNodeIDs(ctx context.Context, startTime, endTime *time.Time, column string) (ids []string, err error) {
+	conditions := []string{column + " IS NOT NULL", "TRIM(" + column + ") <> ''"}
 	args := make([]any, 0, 2)
 	if startTime != nil {
 		conditions = append(conditions, fmt.Sprintf("created_at >= $%d", len(args)+1))
@@ -175,15 +185,15 @@ func (r *usageLogRepository) ListInstanceIDs(ctx context.Context, startTime, end
 	}
 
 	query := fmt.Sprintf(`
-		SELECT instance_id
+		SELECT %[1]s
 		FROM (
-			SELECT DISTINCT instance_id
+			SELECT DISTINCT %[1]s
 			FROM usage_logs
-			%s
+			%[2]s
 			LIMIT 100
 		) s
-		ORDER BY instance_id
-	`, buildWhere(conditions))
+		ORDER BY %[1]s
+	`, column, buildWhere(conditions))
 
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -192,24 +202,24 @@ func (r *usageLogRepository) ListInstanceIDs(ctx context.Context, startTime, end
 	defer func() {
 		if closeErr := rows.Close(); closeErr != nil && err == nil {
 			err = closeErr
-			instances = nil
+			ids = nil
 		}
 	}()
 
-	instances = make([]string, 0)
+	ids = make([]string, 0)
 	for rows.Next() {
 		var value string
 		if err = rows.Scan(&value); err != nil {
 			return nil, err
 		}
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			instances = append(instances, trimmed)
+			ids = append(ids, trimmed)
 		}
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	return instances, nil
+	return ids, nil
 }
 
 func upstreamModelMismatchCondition(column string, mismatch bool) string {

@@ -4,7 +4,7 @@ import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
 
-const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
+const { list, exportList, listIngressNodes, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -13,6 +13,7 @@ const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listE
 
   return {
     list: vi.fn(),
+    listIngressNodes: vi.fn().mockResolvedValue([]),
 		exportList: vi.fn(),
     getStats: vi.fn(),
     getSnapshotV2: vi.fn(),
@@ -34,7 +35,8 @@ const messages: Record<string, string> = {
   'admin.usage.failedToLoadUser': 'Failed to load user',
   'admin.usage.user': 'User',
   'admin.usage.username': 'Username',
-  'admin.usage.instance': 'Instance',
+  'admin.usage.ingressNode': 'Ingress node',
+  'admin.usage.ingressNotRecorded': 'Not recorded',
 	'admin.usage.requestId': 'Request ID',
 	'admin.usage.upstreamRequestId': 'Upstream ID',
 	'usage.requestedModel': 'Requested model',
@@ -56,6 +58,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     usage: {
       list,
+      listIngressNodes,
       getStats,
     },
     dashboard: {
@@ -201,6 +204,33 @@ describe('admin UsageView route filters', () => {
   afterEach(() => {
     Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
     vi.useRealTimers()
+  })
+
+  it('uses the ingress filter consistently across the page without showing the writer', async () => {
+    routeQuery.ingress_node_id = 'vmiss-us-02'
+    const wrapper = mountRouteFilteredUsageView()
+    try {
+      vi.advanceTimersByTime(120)
+      await flushPromises()
+      const vm = wrapper.vm as any
+      const byIngress = expect.objectContaining({ ingress_node_id: 'vmiss-us-02' })
+      expect(list).toHaveBeenCalledWith(byIngress, expect.anything())
+      expect(getStats).toHaveBeenCalledWith(byIngress)
+      expect(getModelStats).toHaveBeenCalledWith(byIngress)
+      expect(getSnapshotV2).toHaveBeenCalledWith(byIngress)
+      expect(vm.breakdownFilters).toEqual(byIngress)
+      expect(listIngressNodes).toHaveBeenCalledWith(expect.objectContaining({
+        start_date: expect.any(String), end_date: expect.any(String),
+      }))
+      expect(vm.visibleColumns).toContainEqual(expect.objectContaining({
+        key: 'ingress_node_id', label: 'Ingress node',
+      }))
+      expect(vm.visibleColumns.map((column: { key: string }) => column.key)).not.toContain('instance_id')
+      vm.openCleanupDialog()
+      expect(vm.cleanupDialogVisible).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('shows the routed user while applying user_id to usage requests', async () => {
@@ -788,7 +818,8 @@ describe('admin UsageView model audit export', () => {
 				id: 1,
 				created_at: '2026-08-04T00:00:00Z',
 				user: { id: 7, email: 'alice@test.com', username: '  Alice  ' },
-				instance_id: 'bwg-us-01',
+				instance_id: 'ovh-us-01',
+				ingress_node_id: 'vmiss-us-02',
 				model: 'gpt-5.6-sol',
 				upstream_model: 'gpt-5.5',
 				upstream_response_model: 'gpt-5.4',
@@ -819,24 +850,25 @@ describe('admin UsageView model audit export', () => {
 		vi.useRealTimers()
 	})
 
-	it('exports username, instance, and model audit fields as separate admin columns', async () => {
+	it('exports the ingress node instead of the writer along with username and model audit fields', async () => {
 		const wrapper = mountRouteFilteredUsageView()
 		vi.advanceTimersByTime(120)
 		await flushPromises()
 		;(wrapper.vm as any).filters.native_compaction_v2 = true
+		;(wrapper.vm as any).filters.ingress_node_id = 'vmiss-us-02'
 
 		await (wrapper.vm as any).exportToExcel()
 		await flushPromises()
 
 		expect(exportList).toHaveBeenCalledWith(
-			expect.objectContaining({ native_compaction_v2: true }),
+			expect.objectContaining({ native_compaction_v2: true, ingress_node_id: 'vmiss-us-02' }),
 			expect.anything()
 		)
 
 		const headers = aoaToSheet.mock.calls[0][0][0]
 		expect(headers.slice(1, 3)).toEqual(['User', 'Username'])
 		expect(headers.slice(5, 10)).toEqual([
-			'Instance',
+			'Ingress node',
 			'Requested model',
 			'Sent upstream model',
 			'Upstream response model',
@@ -844,7 +876,7 @@ describe('admin UsageView model audit export', () => {
 		])
 		const row = sheetAddAoa.mock.calls[0][1][0]
 		expect(row.slice(1, 3)).toEqual(['alice@test.com', 'Alice'])
-		expect(row.slice(5, 10)).toEqual(['bwg-us-01', 'gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'Yes'])
+		expect(row.slice(5, 10)).toEqual(['vmiss-us-02', 'gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'Yes'])
 		expect(saveAs).toHaveBeenCalledTimes(1)
 	})
 })

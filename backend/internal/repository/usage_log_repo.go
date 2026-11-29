@@ -134,12 +134,25 @@ func appendUsageLogInstanceWhereConditionWithAlias(conditions []string, args []a
 	return conditions, args
 }
 
-func appendUsageLogInstanceQueryFilter(query string, args []any, instanceID string, alias string) (string, []any) {
+func appendUsageLogIngressNodeWhereCondition(conditions []string, args []any, ingressNodeID, alias string) ([]string, []any) {
+	ingressNodeID = strings.TrimSpace(ingressNodeID)
+	if ingressNodeID == "" {
+		return conditions, args
+	}
+	column := "ingress_node_id"
+	if alias != "" {
+		column = alias + "." + column
+	}
+	return append(conditions, fmt.Sprintf("%s = $%d", column, len(args)+1)), append(args, ingressNodeID)
+}
+
+func appendUsageLogNodeQueryFilters(query string, args []any, instanceID, ingressNodeID, alias string) (string, []any) {
 	conditions, args := appendUsageLogInstanceWhereConditionWithAlias(nil, args, instanceID, alias)
+	conditions, args = appendUsageLogIngressNodeWhereCondition(conditions, args, ingressNodeID, alias)
 	if len(conditions) == 0 {
 		return query, args
 	}
-	return query + " AND " + conditions[0], args
+	return query + " AND " + strings.Join(conditions, " AND "), args
 }
 
 func appendUsageLogModelWhereCondition(conditions []string, args []any, model string, source string) ([]string, []any) {

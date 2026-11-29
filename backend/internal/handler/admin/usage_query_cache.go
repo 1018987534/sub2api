@@ -20,6 +20,7 @@ type usageStatsCacheKeyData struct {
 	Model                 string `json:"model"`
 	BillingMode           string `json:"billing_mode"`
 	InstanceID            string `json:"instance_id"`
+	IngressNodeID         string `json:"ingress_node_id,omitempty"`
 	RequestType           *int16 `json:"request_type"`
 	Stream                *bool  `json:"stream"`
 	NativeCompactionV2    *bool  `json:"native_compaction_v2"`
@@ -46,6 +47,7 @@ func usageStatsCacheKey(filters usagestats.UsageLogFilters) string {
 		Model:                 filters.Model,
 		BillingMode:           filters.BillingMode,
 		InstanceID:            filters.InstanceID,
+		IngressNodeID:         filters.IngressNodeID,
 		RequestType:           filters.RequestType,
 		Stream:                filters.Stream,
 		NativeCompactionV2:    filters.NativeCompactionV2,

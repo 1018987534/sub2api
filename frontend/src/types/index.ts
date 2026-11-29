@@ -1981,6 +1981,7 @@ export interface AdminUsageLog extends UsageLog {
   upstream_model_mismatch?: boolean | null
   model_mapping_chain?: string | null
   instance_id?: string | null
+  ingress_node_id?: string | null
   upstream_request_id?: string | null
 
   // 账号计费倍率（仅管理员可见）

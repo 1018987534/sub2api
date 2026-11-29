@@ -85,6 +85,7 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
   exact_total?: boolean
   billing_mode?: string
   instance_id?: string | null
+  ingress_node_id?: string | null
   upstream_model_mismatch?: boolean
   sort_by?: string
   sort_order?: 'asc' | 'desc'
@@ -133,6 +134,7 @@ export async function getStats(params: {
   timezone?: string
   nocache?: number
   instance_id?: string | null
+  ingress_node_id?: string | null
 }): Promise<AdminUsageStatsResponse> {
   const { data } = await apiClient.get<AdminUsageStatsResponse>('/admin/usage/stats', {
     params
@@ -146,6 +148,17 @@ export async function listInstances(params?: {
   timezone?: string
 }): Promise<string[]> {
   const { data } = await apiClient.get<string[]>('/admin/usage/instances', {
+    params
+  })
+  return data
+}
+
+export async function listIngressNodes(params?: {
+  start_date?: string
+  end_date?: string
+  timezone?: string
+}): Promise<string[]> {
+  const { data } = await apiClient.get<string[]>('/admin/usage/ingress-nodes', {
     params
   })
   return data
@@ -224,6 +237,7 @@ export const adminUsageAPI = {
   list,
   getStats,
   listInstances,
+  listIngressNodes,
   searchUsers,
   searchApiKeys,
   listCleanupTasks,

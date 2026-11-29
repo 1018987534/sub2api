@@ -40,6 +40,9 @@ const messages: Record<string, string> = {
   'common.refresh': 'Refresh',
   'common.reset': 'Reset',
   'admin.usage.cleanup.button': 'Cleanup',
+  'admin.usage.ingressNode': 'Ingress node',
+  'admin.usage.allIngressNodes': 'All ingress nodes',
+  'admin.usage.cleanup.clearIngressFilter': 'Clear the ingress node filter before cleaning up usage records.',
   'usage.exportExcel': 'Export',
 }
 
@@ -303,5 +306,46 @@ describe('UsageFilters — native compaction filter', () => {
 
     expect(filters.native_compaction_v2).toBe(true)
     expect(wrapper.emitted('change')).toBeTruthy()
+  })
+})
+
+describe('UsageFilters — ingress node', () => {
+  it('uses only recorded ingress IDs and blocks cleanup when one is selected', async () => {
+    const SelectStub = {
+      name: 'Select',
+      props: ['modelValue', 'options'],
+      emits: ['update:modelValue', 'change'],
+      template: '<div />',
+    }
+    const filters = { ...defaultFilters(), ingress_node_id: null as string | null }
+    const wrapper = mount(UsageFilters, {
+      props: {
+        modelValue: filters,
+        exporting: false,
+        startDate: '2026-11-29',
+        endDate: '2026-11-29',
+        ingressNodeOptions: ['dmit-us-01', 'vmiss-us-02'],
+      },
+      global: { stubs: { Select: SelectStub, Teleport: true } },
+    })
+    try {
+      expect(wrapper.text()).toContain('Ingress node')
+      const select = wrapper.findAllComponents(SelectStub).find((component) =>
+        component.props('options')[0]?.label === 'All ingress nodes'
+      )
+      expect(select!.props('options')).toEqual([
+        { value: null, label: 'All ingress nodes' },
+        { value: 'dmit-us-01', label: 'dmit-us-01' },
+        { value: 'vmiss-us-02', label: 'vmiss-us-02' },
+      ])
+      select!.vm.$emit('update:modelValue', 'vmiss-us-02')
+      select!.vm.$emit('change')
+      await wrapper.vm.$nextTick()
+      expect(filters.ingress_node_id).toBe('vmiss-us-02')
+      expect(wrapper.get('button.btn-danger').attributes()).toHaveProperty('disabled')
+      expect(wrapper.get('button.btn-danger').attributes('title')).toContain('Clear the ingress node filter')
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

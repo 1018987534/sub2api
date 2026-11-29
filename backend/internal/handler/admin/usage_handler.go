@@ -113,6 +113,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	requestID := strings.TrimSpace(c.Query("request_id"))
 	billingMode := strings.TrimSpace(c.Query("billing_mode"))
 	instanceID := strings.TrimSpace(c.Query("instance_id"))
+	ingressNodeID := strings.TrimSpace(c.Query("ingress_node_id"))
 
 	var requestType *int16
 	var stream *bool
@@ -203,6 +204,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		BillingType:           billingType,
 		BillingMode:           billingMode,
 		InstanceID:            instanceID,
+		IngressNodeID:         ingressNodeID,
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             startTime,
 		EndTime:               endTime,
@@ -262,6 +264,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	model := c.Query("model")
 	billingMode := strings.TrimSpace(c.Query("billing_mode"))
 	instanceID := strings.TrimSpace(c.Query("instance_id"))
+	ingressNodeID := strings.TrimSpace(c.Query("ingress_node_id"))
 
 	var requestType *int16
 	var stream *bool
@@ -360,6 +363,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		BillingType:           billingType,
 		BillingMode:           billingMode,
 		InstanceID:            instanceID,
+		IngressNodeID:         ingressNodeID,
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             &startTime,
 		EndTime:               &endTime,
@@ -391,6 +395,16 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 // ListInstances handles listing usage writer instance IDs for admin filters.
 // GET /api/v1/admin/usage/instances
 func (h *UsageHandler) ListInstances(c *gin.Context) {
+	h.listNodeIDs(c, h.usageService.ListInstanceIDs)
+}
+
+// ListIngressNodes returns recorded entry nodes for the selected date range.
+// GET /api/v1/admin/usage/ingress-nodes
+func (h *UsageHandler) ListIngressNodes(c *gin.Context) {
+	h.listNodeIDs(c, h.usageService.ListIngressNodeIDs)
+}
+
+func (h *UsageHandler) listNodeIDs(c *gin.Context, list func(context.Context, *time.Time, *time.Time) ([]string, error)) {
 	var startTime, endTime *time.Time
 	userTZ := c.Query("timezone")
 	if startDateStr := strings.TrimSpace(c.Query("start_date")); startDateStr != "" {
@@ -411,12 +425,12 @@ func (h *UsageHandler) ListInstances(c *gin.Context) {
 		endTime = &t
 	}
 
-	instances, err := h.usageService.ListInstanceIDs(c.Request.Context(), startTime, endTime)
+	ids, err := list(c.Request.Context(), startTime, endTime)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, instances)
+	response.Success(c, ids)
 }
 
 // SearchUsers handles searching users by email keyword

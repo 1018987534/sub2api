@@ -523,7 +523,8 @@ export default {
       user: 'User',
       username: 'Username',
       account: 'Account',
-      instance: 'Server',
+      ingressNode: 'Ingress node',
+      ingressNotRecorded: 'Not recorded',
       group: 'Group',
       requestId: 'Request ID',
       upstreamRequestId: 'Upstream ID',
@@ -531,7 +532,7 @@ export default {
       upstreamRequestIdCopied: 'Upstream ID copied',
       allModels: 'All Models',
       allAccounts: 'All Accounts',
-      allInstances: 'All Servers',
+      allIngressNodes: 'All ingress nodes',
       allGroups: 'All Groups',
       allTypes: 'All Types',
       inputCost: 'Input Cost',
@@ -580,6 +581,7 @@ export default {
         }
       },
       cleanup: {
+        clearIngressFilter: 'Clear the ingress node filter before cleaning up usage records.',
         button: 'Cleanup',
         title: 'Cleanup Usage Records',
         warning: 'Cleanup is irreversible and will affect historical stats.',

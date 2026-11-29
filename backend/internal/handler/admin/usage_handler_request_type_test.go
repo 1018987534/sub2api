@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
@@ -18,6 +19,8 @@ type adminUsageRepoCapture struct {
 	listParams   pagination.PaginationParams
 	listFilters  usagestats.UsageLogFilters
 	statsFilters usagestats.UsageLogFilters
+	ingressStart *time.Time
+	ingressEnd   *time.Time
 }
 
 func (s *adminUsageRepoCapture) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
@@ -36,6 +39,12 @@ func (s *adminUsageRepoCapture) GetStatsWithFilters(ctx context.Context, filters
 	return &usagestats.UsageStats{}, nil
 }
 
+func (s *adminUsageRepoCapture) ListIngressNodeIDs(_ context.Context, startTime, endTime *time.Time) ([]string, error) {
+	s.ingressStart = startTime
+	s.ingressEnd = endTime
+	return []string{"dmit-us-01", "ovh-us-01", "vmiss-us-02"}, nil
+}
+
 func newAdminUsageRequestTypeTestRouter(repo *adminUsageRepoCapture) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	usageSvc := service.NewUsageService(repo, nil, nil, nil)
@@ -43,6 +52,7 @@ func newAdminUsageRequestTypeTestRouter(repo *adminUsageRepoCapture) *gin.Engine
 	router := gin.New()
 	router.GET("/admin/usage", handler.List)
 	router.GET("/admin/usage/stats", handler.Stats)
+	router.GET("/admin/usage/ingress-nodes", handler.ListIngressNodes)
 	return router
 }
 
@@ -155,6 +165,35 @@ func TestAdminUsageListInstanceIDFilter(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "gateway-west", repo.listFilters.InstanceID)
+}
+
+func TestAdminUsageIngressFilterIsSeparateFromWriter(t *testing.T) {
+	repo := &adminUsageRepoCapture{}
+	router := newAdminUsageRequestTypeTestRouter(repo)
+	for _, path := range []string{"/admin/usage", "/admin/usage/stats"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"?ingress_node_id=%20vmiss-us-02%20&instance_id=ovh-us-01&nocache=1", nil))
+		require.Equal(t, http.StatusOK, rec.Code, path)
+	}
+	for _, f := range []usagestats.UsageLogFilters{repo.listFilters, repo.statsFilters} {
+		require.Equal(t, "vmiss-us-02", f.IngressNodeID)
+		require.Equal(t, "ovh-us-01", f.InstanceID)
+	}
+}
+
+func TestAdminUsageIngressNodeOptionsRespectLocalDateRange(t *testing.T) {
+	repo := &adminUsageRepoCapture{}
+	router := newAdminUsageRequestTypeTestRouter(repo)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/admin/usage/ingress-nodes?start_date=2026-11-29&end_date=2026-11-29&timezone=Asia%2FShanghai", nil)
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"data":["dmit-us-01","ovh-us-01","vmiss-us-02"]`)
+	require.NotNil(t, repo.ingressStart)
+	require.NotNil(t, repo.ingressEnd)
+	require.Equal(t, "2026-11-28T16:00:00Z", repo.ingressStart.UTC().Format(time.RFC3339))
+	require.Equal(t, "2026-11-29T16:00:00Z", repo.ingressEnd.UTC().Format(time.RFC3339))
 }
 
 func TestAdminUsageListInvalidExactTotal(t *testing.T) {

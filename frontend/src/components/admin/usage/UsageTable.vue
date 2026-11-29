@@ -57,11 +57,11 @@
           <span class="text-sm text-gray-900 dark:text-white">{{ row.account?.name || '-' }}</span>
         </template>
 
-        <template #cell-instance_id="{ row }">
-          <span v-if="row.instance_id" class="text-sm font-mono text-gray-600 dark:text-gray-400">
-            {{ row.instance_id }}
+        <template #cell-ingress_node_id="{ row }">
+          <span v-if="row.ingress_node_id" class="text-sm font-mono text-gray-600 dark:text-gray-400">
+            {{ row.ingress_node_id }}
           </span>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <span v-else class="text-sm text-gray-400 dark:text-gray-500">{{ t('admin.usage.ingressNotRecorded') }}</span>
         </template>
 
         <template #cell-model="{ row }">

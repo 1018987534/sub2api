@@ -248,6 +248,7 @@ func (h *DashboardHandler) GetUsageTrend(c *gin.Context) {
 	var stream *bool
 	var billingType *int8
 	instanceID := strings.TrimSpace(c.Query("instance_id"))
+	ingressNodeID := strings.TrimSpace(c.Query("ingress_node_id"))
 	var upstreamModelMismatch *bool
 
 	if userIDStr := c.Query("user_id"); userIDStr != "" {
@@ -309,7 +310,7 @@ func (h *DashboardHandler) GetUsageTrend(c *gin.Context) {
 		return
 	}
 
-	trend, hit, err := h.getUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, instanceID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	trend, hit, err := h.getUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, instanceID, ingressNodeID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
 	if err != nil {
 		response.Error(c, 500, "Failed to get usage trend")
 		return
@@ -338,6 +339,7 @@ func (h *DashboardHandler) GetModelStats(c *gin.Context) {
 	var stream *bool
 	var billingType *int8
 	instanceID := strings.TrimSpace(c.Query("instance_id"))
+	ingressNodeID := strings.TrimSpace(c.Query("ingress_node_id"))
 	var upstreamModelMismatch *bool
 
 	if userIDStr := c.Query("user_id"); userIDStr != "" {
@@ -406,7 +408,7 @@ func (h *DashboardHandler) GetModelStats(c *gin.Context) {
 		return
 	}
 
-	stats, hit, err := h.getModelStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, model, modelSource, instanceID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	stats, hit, err := h.getModelStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, model, modelSource, instanceID, ingressNodeID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
 	if err != nil {
 		response.Error(c, 500, "Failed to get model statistics")
 		return
@@ -432,6 +434,7 @@ func (h *DashboardHandler) GetGroupStats(c *gin.Context) {
 	var stream *bool
 	var billingType *int8
 	instanceID := strings.TrimSpace(c.Query("instance_id"))
+	ingressNodeID := strings.TrimSpace(c.Query("ingress_node_id"))
 	var upstreamModelMismatch *bool
 
 	if userIDStr := c.Query("user_id"); userIDStr != "" {
@@ -493,7 +496,7 @@ func (h *DashboardHandler) GetGroupStats(c *gin.Context) {
 		return
 	}
 
-	stats, hit, err := h.getGroupStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, model, instanceID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	stats, hit, err := h.getGroupStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, model, instanceID, ingressNodeID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
 	if err != nil {
 		response.Error(c, 500, "Failed to get group statistics")
 		return
@@ -736,6 +739,7 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 	dim.Endpoint = c.Query("endpoint")
 	dim.EndpointType = c.DefaultQuery("endpoint_type", "inbound")
 	dim.InstanceID = strings.TrimSpace(c.Query("instance_id"))
+	dim.IngressNodeID = strings.TrimSpace(c.Query("ingress_node_id"))
 
 	// Additional filter conditions
 	if v := c.Query("user_id"); v != "" {

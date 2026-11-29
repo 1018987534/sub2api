@@ -813,6 +813,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	}
 	conditions, args = appendUsageLogBillingModeWhereCondition(conditions, args, filters.BillingMode)
 	conditions, args = appendUsageLogInstanceWhereCondition(conditions, args, filters.InstanceID)
+	conditions, args = appendUsageLogIngressNodeWhereCondition(conditions, args, filters.IngressNodeID, "")
 	if filters.UpstreamModelMismatch != nil {
 		conditions = append(conditions, upstreamModelMismatchCondition("upstream_model_mismatch", *filters.UpstreamModelMismatch))
 	}

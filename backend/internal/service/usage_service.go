@@ -477,3 +477,19 @@ func (s *UsageService) ListInstanceIDs(ctx context.Context, startTime, endTime *
 	}
 	return instances, nil
 }
+
+// ListIngressNodeIDs returns the distinct recorded ingress IDs for admin filters.
+func (s *UsageService) ListIngressNodeIDs(ctx context.Context, startTime, endTime *time.Time) ([]string, error) {
+	type ingressNodeIDReader interface {
+		ListIngressNodeIDs(context.Context, *time.Time, *time.Time) ([]string, error)
+	}
+	reader, ok := s.usageRepo.(ingressNodeIDReader)
+	if !ok {
+		return []string{}, nil
+	}
+	ids, err := reader.ListIngressNodeIDs(ctx, startTime, endTime)
+	if err != nil {
+		return nil, fmt.Errorf("list usage ingress node ids: %w", err)
+	}
+	return ids, nil
+}

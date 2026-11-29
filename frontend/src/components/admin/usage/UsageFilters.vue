@@ -121,10 +121,10 @@
           </div>
         </div>
 
-        <!-- Instance Filter (usage/ranking only) -->
+        <!-- Ingress Filter (usage/ranking only) -->
         <div v-if="mode !== 'errors'" class="w-full sm:w-auto sm:min-w-[180px]">
-          <label class="input-label">{{ t('admin.usage.instance') }}</label>
-          <Select v-model="filters.instance_id" :options="instanceSelectOptions" @change="emitChange" />
+          <label class="input-label">{{ t('admin.usage.ingressNode') }}</label>
+          <Select v-model="filters.ingress_node_id" :options="ingressNodeSelectOptions" @change="emitChange" />
         </div>
 
         <!-- Request Type Filter (usage only) -->
@@ -192,7 +192,13 @@
         </button>
         <slot name="after-reset" />
         <template v-if="mode === 'usage'">
-          <button type="button" @click="$emit('cleanup')" class="btn btn-danger">
+          <button
+            type="button"
+            :disabled="Boolean(filters.ingress_node_id)"
+            :title="filters.ingress_node_id ? t('admin.usage.cleanup.clearIngressFilter') : undefined"
+            @click="$emit('cleanup')"
+            class="btn btn-danger"
+          >
             {{ t('admin.usage.cleanup.button') }}
           </button>
           <button type="button" @click="$emit('export')" :disabled="exporting" class="btn btn-primary">
@@ -228,14 +234,14 @@ interface Props {
   mode?: 'usage' | 'errors' | 'ranking'
   /** 嵌入统一卡片内使用：去掉自身卡片外观 */
   flat?: boolean
-  instanceOptions?: string[]
+  ingressNodeOptions?: string[]
 }
 
 const props = withDefaults(defineProps<Props>(), {
   showActions: true,
   mode: 'usage',
   flat: false,
-  instanceOptions: () => []
+  ingressNodeOptions: () => []
 })
 const emit = defineEmits([
   'update:modelValue',
@@ -277,10 +283,14 @@ const modelOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allModels') },
   ...(props.modelOptions ?? []).map((m) => ({ value: m, label: m })),
 ])
-const instanceSelectOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allInstances') },
-  ...(props.instanceOptions ?? []).map((instance) => ({ value: instance, label: instance })),
-])
+const ingressNodeSelectOptions = computed<SelectOption[]>(() => {
+  const nodes = new Set(props.ingressNodeOptions)
+  if (filters.value.ingress_node_id) nodes.add(filters.value.ingress_node_id)
+  return [
+    { value: null, label: t('admin.usage.allIngressNodes') },
+    ...Array.from(nodes, (node) => ({ value: node, label: node })),
+  ]
+})
 const groupOptions = ref<SelectOption[]>([{ value: null, label: t('admin.usage.allGroups') }])
 
 const requestTypeOptions = ref<SelectOption[]>([

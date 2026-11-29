@@ -54,6 +54,7 @@ export interface TrendParams {
   account_id?: number
   group_id?: number
   instance_id?: string | null
+  ingress_node_id?: string | null
   request_type?: UsageRequestType
   stream?: boolean
   native_compaction_v2?: boolean | null
@@ -88,6 +89,7 @@ export interface ModelStatsParams {
   account_id?: number
   group_id?: number
   instance_id?: string | null
+  ingress_node_id?: string | null
   request_type?: UsageRequestType
   stream?: boolean
   native_compaction_v2?: boolean | null
@@ -119,6 +121,7 @@ export interface GroupStatsParams {
   account_id?: number
   group_id?: number
   instance_id?: string | null
+  ingress_node_id?: string | null
   request_type?: UsageRequestType
   stream?: boolean
   native_compaction_v2?: boolean | null
@@ -183,6 +186,7 @@ export interface UserBreakdownParams {
   api_key_id?: number
   account_id?: number
   instance_id?: string | null
+  ingress_node_id?: string | null
   request_type?: UsageRequestType
   stream?: boolean
   native_compaction_v2?: boolean | null

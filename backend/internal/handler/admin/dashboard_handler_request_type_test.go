@@ -25,6 +25,10 @@ type dashboardUsageRepoCapture struct {
 	trendMismatch         *bool
 	modelMismatch         *bool
 	groupMismatch         *bool
+	trendIngressNodeID    string
+	modelIngressNodeID    string
+	groupIngressNodeID    string
+	breakdownIngressID    string
 	rankingLimit          int
 	ranking               []usagestats.UserSpendingRankingItem
 	rankingTotal          float64
@@ -40,6 +44,7 @@ func (s *dashboardUsageRepoCapture) GetUsageTrendWithUsageFilters(
 	s.trendStream = filters.Stream
 	s.trendNativeCompaction = filters.NativeCompactionV2
 	s.trendMismatch = filters.UpstreamModelMismatch
+	s.trendIngressNodeID = filters.IngressNodeID
 	return []usagestats.TrendDataPoint{}, nil
 }
 
@@ -68,6 +73,7 @@ func (s *dashboardUsageRepoCapture) GetModelStatsWithUsageFiltersBySource(
 	s.modelStream = filters.Stream
 	s.modelNativeCompaction = filters.NativeCompactionV2
 	s.modelMismatch = filters.UpstreamModelMismatch
+	s.modelIngressNodeID = filters.IngressNodeID
 	return []usagestats.ModelStat{}, nil
 }
 
@@ -78,6 +84,7 @@ func (s *dashboardUsageRepoCapture) GetGroupStatsWithUsageFilters(
 ) ([]usagestats.GroupStat, error) {
 	s.groupNativeCompaction = filters.NativeCompactionV2
 	s.groupMismatch = filters.UpstreamModelMismatch
+	s.groupIngressNodeID = filters.IngressNodeID
 	return []usagestats.GroupStat{}, nil
 }
 
@@ -108,6 +115,13 @@ func (s *dashboardUsageRepoCapture) GetUserSpendingRanking(
 	}, nil
 }
 
+func (s *dashboardUsageRepoCapture) GetUserBreakdownStats(
+	_ context.Context, _, _ time.Time, dim usagestats.UserBreakdownDimension, _ int,
+) ([]usagestats.UserBreakdownItem, error) {
+	s.breakdownIngressID = dim.IngressNodeID
+	return []usagestats.UserBreakdownItem{}, nil
+}
+
 func newDashboardRequestTypeTestRouter(repo *dashboardUsageRepoCapture) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	dashboardSvc := service.NewDashboardService(repo, nil, nil, nil, nil)
@@ -116,6 +130,8 @@ func newDashboardRequestTypeTestRouter(repo *dashboardUsageRepoCapture) *gin.Eng
 	router.GET("/admin/dashboard/trend", handler.GetUsageTrend)
 	router.GET("/admin/dashboard/models", handler.GetModelStats)
 	router.GET("/admin/dashboard/groups", handler.GetGroupStats)
+	router.GET("/admin/dashboard/snapshot-v2", handler.GetSnapshotV2)
+	router.GET("/admin/dashboard/user-breakdown", handler.GetUserBreakdown)
 	router.GET("/admin/dashboard/users-ranking", handler.GetUserSpendingRanking)
 	return router
 }
@@ -278,6 +294,34 @@ func TestDashboardModelAuditFilterPropagatesToTrendModelAndGroupQueries(t *testi
 	require.True(t, *repo.modelMismatch)
 	require.NotNil(t, repo.groupMismatch)
 	require.True(t, *repo.groupMismatch)
+}
+
+func TestDashboardIngressFilterReachesChartsAndRankingWithoutSharingCaches(t *testing.T) {
+	resetDashboardReadCachesForTest()
+	t.Cleanup(resetDashboardReadCachesForTest)
+	repo := &dashboardUsageRepoCapture{}
+	router := newDashboardRequestTypeTestRouter(repo)
+
+	for _, node := range []string{"dmit-us-01", "vmiss-us-02"} {
+		base := "start_date=2026-11-29&end_date=2026-11-29&ingress_node_id=" + node
+		for _, path := range []string{
+			"/admin/dashboard/snapshot-v2?include_stats=false&include_group_stats=true&" + base,
+			"/admin/dashboard/user-breakdown?" + base,
+		} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			require.Equal(t, http.StatusOK, rec.Code, path)
+		}
+		require.Equal(t, node, repo.trendIngressNodeID)
+		require.Equal(t, node, repo.modelIngressNodeID)
+		require.Equal(t, node, repo.groupIngressNodeID)
+		require.Equal(t, node, repo.breakdownIngressID)
+	}
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/dashboard/models?start_date=2026-11-29&end_date=2026-11-29&model_source=upstream&ingress_node_id=ovh-us-01", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "ovh-us-01", repo.modelIngressNodeID)
 }
 
 func TestDashboardModelAuditFilterRejectsInvalidBoolean(t *testing.T) {

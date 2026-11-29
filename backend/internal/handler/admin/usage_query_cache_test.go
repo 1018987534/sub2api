@@ -29,4 +29,9 @@ func TestUsageStatsCacheKey_StableAndDistinct(t *testing.T) {
 	withInstance := base
 	withInstance.InstanceID = "gateway-west"
 	require.NotEqual(t, k1, usageStatsCacheKey(withInstance), "different instance must change key")
+
+	withIngress := base
+	withIngress.IngressNodeID = "gateway-west"
+	require.NotEqual(t, k1, usageStatsCacheKey(withIngress), "ingress must change the stats cache key")
+	require.NotEqual(t, usageStatsCacheKey(withInstance), usageStatsCacheKey(withIngress), "writer and ingress must not share a cache key")
 }
