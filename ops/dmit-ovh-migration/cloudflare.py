@@ -39,6 +39,10 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def migrated_dns(baseline):
+    return {name: {**record, "content": OVH, "proxied": True} for name, record in baseline.items()}
+
+
 class Edge:
     def __init__(self):
         self.token = os.environ.get("CLOUDFLARE_API_TOKEN")
@@ -48,7 +52,7 @@ class Edge:
         self.zone = f"/zones/{ZONE}"
         self.worker = f"/accounts/{ACCOUNT}/workers/scripts/{WORKER}"
 
-    def api(self, method, path, payload=None):
+    def api(self, method, path, payload=None, *, allow_paginated=False):
         request = Request("https://api.cloudflare.com/client/v4" + path, method=method,
                           data=None if payload is None else json.dumps(payload).encode(),
                           headers={"Authorization": "Bearer " + self.token, "Content-Type": "application/json"})
@@ -59,7 +63,9 @@ class Edge:
             raise Stop(f"Cloudflare {method} {path.split('?')[0]} returned {exc.code}; read back before retrying") from None
         except (OSError, URLError, ValueError):
             raise Stop(f"Cloudflare {method} {path.split('?')[0]} result is unknown; read back before retrying") from None
-        if envelope.get("success") is not True or envelope.get("result_info", {}).get("total_pages", 1) > 1:
+        if envelope.get("success") is not True:
+            raise Stop("Cloudflare API reported an unsuccessful request")
+        if not allow_paginated and envelope.get("result_info", {}).get("total_pages", 1) > 1:
             raise Stop("Cloudflare API did not return a complete successful result")
         return envelope["result"]
 
@@ -81,11 +87,12 @@ class Edge:
         return result
 
     def active_version(self):
-        response = self.api("GET", self.worker + "/deployments")
+        # Cloudflare returns the deployment actively serving traffic first.
+        response = self.api("GET", self.worker + "/deployments?page=1&per_page=1", allow_paginated=True)
         deployments = response["deployments"] if isinstance(response, dict) else response
         if not deployments:
-            raise Stop("no Worker deployment)")
-        versions = max(deployments, key=lambda d: d["created_on"])["versions"]
+            raise Stop("no active Worker deployment")
+        versions = deployments[0]["versions"]
         if len(versions) != 1 or versions[0]["percentage"] != 100 or not UUID.fullmatch(versions[0]["version_id"]):
             raise Stop("Worker is not deployed to one verified version at 100%")
         return versions[0]["version_id"]
@@ -107,12 +114,14 @@ class Edge:
         for name in (HOST, CONTROL):
             rows = self.api("GET", self.zone + "/dns_records?" + urlencode({"name": name, "per_page": 100}))
             records = [r for r in rows if r["type"] in ("A", "AAAA", "CNAME") and r["name"] == name]
-            if len(records) != 1 or records[0]["type"] != "A" or records[0]["proxied"] is not True:
-                raise Stop(f"{name}: expected exactly one proxied A and no AAAA/CNAME; review live DNS")
+            if len(records) != 1 or records[0]["type"] != "A":
+                raise Stop(f"{name}: expected exactly one A and no AAAA/CNAME; review live DNS")
             record = records[0]
+            if type(record.get("proxied")) is not bool or (name == HOST and not record["proxied"]):
+                raise Stop(f"{name}: unexpected Cloudflare proxy status")
             if record["content"] not in (DMIT, OVH):
                 raise Stop(f"{name}: DNS target does not match DMIT or OVH")
-            result[name] = {k: record[k] for k in ("id", "content")}
+            result[name] = {k: record[k] for k in ("id", "content", "proxied")}
         return result
 
     def snapshot(self):
@@ -120,20 +129,23 @@ class Edge:
         return {"version": self.active_version(), "routes": self.routes(), "dns": self.dns()}
 
     def move_dns(self, baseline):
-        for name, expected in baseline.items():
-            current = self.dns()[name]
-            if current["id"] != expected["id"] or current["content"] not in (expected["content"], OVH):
-                raise Stop(f"{name}: DNS changed after preflight")
-            if current["content"] != OVH:
-                self.api("PATCH", self.zone + "/dns_records/" + current["id"], {"content": OVH})
-            if self.dns()[name] != {"id": expected["id"], "content": OVH}:
-                raise Stop(f"{name}: new DNS target not yet observed")
+        target = migrated_dns(baseline)
+        for name, expected in target.items():
+            current = self.check_dns_ownership(baseline)[name]
+            if current != expected:
+                # The OVH runtime vhost admits Cloudflare traffic on its dedicated path.
+                self.api("PATCH", self.zone + "/dns_records/" + expected["id"],
+                         {k: expected[k] for k in ("content", "proxied")})
+        if self.dns() != target:
+            raise Stop("new Cloudflare DNS target or proxy status not yet observed")
 
     def check_dns_ownership(self, baseline):
         current = self.dns()
-        if current.keys() != baseline.keys() or any(current[name]["id"] != record["id"] or
-                current[name]["content"] not in (record["content"], OVH) for name, record in baseline.items()):
+        target = migrated_dns(baseline)
+        if current.keys() != baseline.keys() or any(
+                current[name] not in (record, target[name]) for name, record in baseline.items()):
             raise Stop("DNS changed after preflight")
+        return current
 
     def deploy(self, before, after):
         current = self.active_version()

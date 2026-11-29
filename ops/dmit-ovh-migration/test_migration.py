@@ -1,9 +1,11 @@
 import copy
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import cloudflare as cf
 import migrate as m
@@ -159,19 +161,70 @@ class FakeEdge(cf.Edge):
     def __init__(self):
         self.zone = "/zone"
         self.records = {p: {"id": str(i), "pattern": p, "script": cf.WORKER} for i, p in enumerate(cf.LEGACY)}
+        self.addresses = {
+            name: {"id": f"record-{name}", "name": name, "type": "A", "content": cf.DMIT, "proxied": name == cf.HOST}
+            for name in (cf.HOST, cf.CONTROL)
+        }
         self.mutations = []
 
     def api(self, method, path, payload=None):
         if method == "GET":
+            if path.startswith(self.zone + "/dns_records?"):
+                name = parse_qs(urlsplit(path).query)["name"][0]
+                return [self.addresses[name]]
             return list(self.records.values())
         self.mutations.append((method, path, payload))
         if method == "POST":
             self.records[payload["pattern"]] = {"id": "new-" + str(len(self.mutations)), **payload}
         elif method == "DELETE":
             self.records = {p: row for p, row in self.records.items() if row["id"] != path.rsplit("/", 1)[-1]}
+        elif method == "PATCH":
+            record = next(row for row in self.addresses.values() if row["id"] == path.rsplit("/", 1)[-1])
+            record.update(payload)
 
 
 class EdgeTests(unittest.TestCase):
+    def test_active_worker_uses_first_page_without_accepting_partial_dns(self):
+        version = "12345678-1234-1234-1234-123456789abc"
+        api_response = {"success": True, "result_info": {"page": 1, "total_pages": 40},
+                        "result": {"deployments": [{"versions": [{"version_id": version, "percentage": 100}]}]}}
+        with patch.dict("os.environ", {"CLOUDFLARE_API_TOKEN": "fixture-only"}):
+            edge = cf.Edge()
+        with patch.object(edge.opener, "open", side_effect=lambda *a, **kw: io.BytesIO(json.dumps(api_response).encode())) as request:
+            self.assertEqual(edge.active_version(), version)
+            self.assertTrue(request.call_args.args[0].full_url.endswith("/deployments?page=1&per_page=1"))
+            with self.assertRaisesRegex(cf.Stop, "complete successful result"):
+                edge.api("GET", edge.zone + "/dns_records")
+            api_response["result"]["deployments"][0]["versions"][0]["percentage"] = 50
+            with self.assertRaisesRegex(cf.Stop, "100%"):
+                edge.active_version()
+
+    def test_gray_control_dns_is_read_only_until_publish_and_resume_is_idempotent(self):
+        edge = FakeEdge()
+        baseline = edge.dns()
+        self.assertTrue(baseline[cf.HOST]["proxied"])
+        self.assertFalse(baseline[cf.CONTROL]["proxied"])
+        self.assertEqual(edge.mutations, [])
+
+        edge.addresses[cf.HOST].update(content=cf.OVH)
+        edge.move_dns(baseline)
+        self.assertEqual(edge.dns(), cf.migrated_dns(baseline))
+        self.assertEqual(edge.mutations, [("PATCH", f"/zone/dns_records/record-{cf.CONTROL}",
+                                           {"content": cf.OVH, "proxied": True})])
+        edge.move_dns(baseline)
+        self.assertEqual(len(edge.mutations), 1)
+
+    def test_dns_proxy_drift_blocks_move(self):
+        edge = FakeEdge()
+        baseline = edge.dns()
+        edge.addresses[cf.CONTROL]["proxied"] = True
+        with self.assertRaisesRegex(cf.Stop, "DNS changed after preflight"):
+            edge.move_dns(baseline)
+        edge.addresses[cf.HOST]["proxied"] = False
+        with self.assertRaisesRegex(cf.Stop, "unexpected Cloudflare proxy status"):
+            edge.dns()
+        self.assertEqual(edge.mutations, [])
+
     def test_add_new_routes_before_removing_old_and_restore(self):
         edge = FakeEdge()
         edge.set_routes({cf.ROUTE})

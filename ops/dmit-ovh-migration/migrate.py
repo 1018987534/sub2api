@@ -328,7 +328,6 @@ class Migration:
         base = self.s["edge"]
         require(edge.active_version() in (base["version"], self.s["worker_version"]), "unexpected Worker deployment")
         edge.routes()
-        edge.check_dns_ownership(base["dns"])
         edge.move_dns(base["dns"])
         self.hook("verify-dns-origins")
         edge.deploy(base["version"], self.s["worker_version"])
@@ -443,7 +442,7 @@ class Migration:
         runtime = verify_runtime(TARGET_NODE)
         edge = cf.Edge().snapshot()
         require(edge["version"] == self.s["worker_version"] and edge["routes"].keys() == {cf.ROUTE} and
-                all(record["content"] == cf.OVH for record in edge["dns"].values()), "whole-site edge readback does not match")
+                edge["dns"] == cf.migrated_dns(self.s["edge"]["dns"]), "whole-site edge readback does not match")
         if self.s.get("target_writes_possible"):
             self.fenced()
             require(primary(self.target()), "OVH data is not writable and healthy")

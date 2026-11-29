@@ -24,7 +24,7 @@ python3 -B ops/dmit-ovh-migration/rehearse-ingress.py
 
 `rehearse-ingress.py` 启动临时 loopback 应用和隔离 Nginx 两跳，只发送合成数据，并验证后台页面/新旧 API/回调路径、原始 URI/查询串/请求体、Cookie/Authorization、伪造头清洗、入口身份、受限遗留路径、SSE、WebSocket、维护开关与恢复。不会连到生产、Cloudflare 或任何真实账号。
 
-`preflight --check-edge` 另外读取 Cloudflare zone、部署版本、五条旧路由和主站／控制源站的实际 DNS。要使用 Vaultwarden 中与该账户和 zone 精确匹配的 Cloudflare token，经授权环境注入 `CLOUDFLARE_API_TOKEN`。脚本不启动登录、不输出 token。发现同站点或源站有重叠规则、同名多记录、AAAA/CNAME、未知 IP 或版本流量拆分时，先停下来核对，不能靠改脚本跳过。
+`preflight --check-edge` 另外读取 Cloudflare zone、当前服务流量的部署版本、五条旧路由和两条 DNS 记录。将匹配小红豆账户和 zone 的 Cloudflare 管理凭据注入本次进程的 `CLOUDFLARE_API_TOKEN`。主站须开启代理，控制源站按实际状态记录。发现重叠路由、同名多记录、AAAA/CNAME、未知 IP 或版本流量拆分时先核对现场。
 
 ## 2. 正式窗口前必须准备的站点配置
 
@@ -41,13 +41,13 @@ python3 -B ops/dmit-ovh-migration/rehearse-ingress.py
 
 站点 hook 的契约如下。标准输出只返回 `{ "ok": true, "phase": "本次动作", "run_id": "本次 run ID" }`；`stage` 还需要 `worker_version` 并核对为候选 UUID。上下文由 `SUB2API_MIGRATION_RUN_ID`、`SUB2API_MIGRATION_COMMIT`、`SUB2API_MIGRATION_STATE` 提供。另从授权 Vault 取站点凭据，不把日志、密码、token 或业务行写到回执。每个动作须能按 run ID 确认前次执行结果，禁止看到超时就重复有副作用的请求。
 
-本次本地候选生成、Go trusted-ingress／用量归因、共享探测保护、整站 Worker 和执行器调整已经验证，并作为 `c2d884e3eef4fc92e2c4bac9fd96ddc2d6059f04` 推送到 `cdy/main`。**这只是代码交付，不是生产发布。** 当前站点 hook 仍未实现；数据库复制账号/Redis 认证、OVH TLS/防火墙接入参数及 Cloudflare 最小权限令牌也仍需按正式凭据逐一绑定。还要把真实站点值补齐并在隔离环境走通全流程，才可将执行包标为可执行的生产迁移方案。不得把示例布局或本机 rehearsal 当生产验收。
+本次本地候选生成、Go trusted-ingress／用量归因、共享探测保护、整站 Worker 和执行器调整已经验证，并作为 `c2d884e3eef4fc92e2c4bac9fd96ddc2d6059f04` 推送到 `cdy/main`。生产站点 hook 仍待实现和演练。用现场参数接入 OVH 的三条转发链路、主站及控制源站 TLS、防火墙和数据库复制，并核对正式变更所需的 Cloudflare 写权限。
 
-2026-11-29 只读预检：四个实例、Nginx、DMIT PostgreSQL/Redis 与监控通过；`sub2api` 库约 7.15 GiB、OVH 根盘约 1.69 TiB 可用。运行态普通目标仍是 30/30/40；VMISS-01 因流量保护当前 `effective_weight=0`，VMISS-02 和 DMIT 分别为 30、40。没有调分流。Cloudflare 活动 Worker/DNS 未核验：本次没有可用的匹配授权 token，因此不能开始 `stage` 或更后续步骤。
+2026-11-29 只读预检通过。四个实例就绪，DMIT 的 PostgreSQL 和 Redis 仍为主，监控数据有效。已有 Cloudflare 运维凭据读取到 Worker 活动版本 `fb1b56c2-0ce3-49e5-aff6-29cec213889a`（100%）、五条旧路由，以及指向 DMIT 的两条 A 记录。主站开启代理（橙云），控制源站为 DNS-only（灰云）。OVH 目前提供自己的网关域名和 TLS，主站与控制源站的 TLS vhost 由站点 hook 接入。
 
 | hook 动作 | 本机执行器期望的现场工作 |
 | --- | --- |
-| `stage` | 在隔离监听上准备 OVH 应用、两套只读副本和三条候选入口；上传但不部署 Worker。验证切换所需归因、连接、容量、数据和撤回路径。绝不改主站活动路由、重启旧应用或让候选运行后台写。 |
+| `stage`（准备 OVH 候选） | 在隔离监听上准备 OVH 应用、PostgreSQL 和 Redis 只读副本，以及三条候选入口。把候选 Worker 上传为未启用版本。读回现有活动版本、路由和 DNS，确保主站继续使用当前入口。 |
 | `switch-origins` | 保存旧配置，短窗口交接唯一 control；OVH 使用 DMIT 数据，旧主站 vhost 临时指向同一 OVH control。逐台迁移并排空旧网关，再停非 OVH 旧 `sub2api`；实际维护开关和单写状态要读回。 |
 | `verify-origins`, `verify-dns-origins`, `verify-legacy-origins` | 使用受信探针验证四个源站、公开接口鉴权、控制源站与 OVH 私有链路。分别证明整站候选、已改 DNS 后的主站默认／控制回源、可用于边缘回滚的旧入口。 |
 | `verify-public`, `verify-legacy-public` | 对照 Worker、跳板、OVH 和 Komari 的现场证据。覆盖主站、登录会话、API、流式和回调。真实写入测试必须另获授权且只发一次；缺少证据不返回成功。 |
@@ -72,6 +72,8 @@ python3 -B "$s" verify
 # 观察一个业务峰值及确认存储／流量回收边界后
 python3 -B "$s" finalize --execute --confirm finalize
 ```
+
+`publish-edge` 将主站和控制源站的 A 记录指向 OVH，并给控制源站开启 Cloudflare 代理。OVH 控制源站的 Nginx 只接受 Cloudflare 访问专用运行态路径。读回代理状态并验证 HTTPS、运行态鉴权和旧 Worker 的访问后，再启用整站 Worker。保留旧控制源站转发，覆盖 DNS 缓存过渡期。
 
 整站 Worker 只对匹配本次随机 nonce 的接入前拒绝改投，不自动重试不明确的断线／5xx，包括可能写订单的 GET 回调。为避免缓存大正文，未声明长度或大于 1 MiB 的有正文请求只转发一次。普通池全不可用返回 503，OVH 是唯一应用和数据故障域。
 
