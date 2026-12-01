@@ -335,6 +335,16 @@ export default {
           OLLAMA_CLOUD_USAGE_REFRESH_RATE_LIMITED: 'Refresh is limited. Try again in {retry_after_seconds} seconds.'
         }
       },
+      imageCost: {
+        title: 'Upstream image cost',
+        add: 'Add image cost',
+        hint: 'Per-image billing uses these upstream prices and an independent rate, plus the account payment fee once. Leave empty to keep existing cost rules. Customer prices and token rate sync are unaffected. For a fixed cost per image, set the rate to 1.',
+        model: 'Model (* matches all)',
+        price: '{tier} base price (USD/image)',
+        multiplier: 'Image cost multiplier',
+        preview: '1K cost per image including fee: ${cost}',
+        invalid: 'Enter a unique model, all three size prices and an image rate. Prices and rates must be finite numbers greater than or equal to zero.'
+      },
       upstreamBilling: {
         autoSyncGroup: 'Auto-sync upstream group name and notes',
         autoSyncGroupHint: 'A successful probe replaces the local name and notes with any text the upstream provides. Account rate sync is controlled separately.',

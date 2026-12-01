@@ -416,6 +416,9 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
+	if err := ValidateAccountImageCostExtra(accountExtra); err != nil {
+		return nil, err
+	}
 	if err := ValidateUpstreamPaymentFeeExtra(accountExtra); err != nil {
 		return nil, err
 	}
@@ -631,6 +634,14 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	if input.Extra != nil {
+		if err := ValidateAccountImageCostExtra(normalizedExtra); err != nil {
+			return nil, err
+		}
+		if _, provided := normalizedExtra[AccountImageCostPricingExtraKey]; !provided {
+			if previous, exists := account.Extra[AccountImageCostPricingExtraKey]; exists {
+				normalizedExtra[AccountImageCostPricingExtraKey] = previous
+			}
+		}
 		if err := ValidateUpstreamPaymentFeeExtra(normalizedExtra); err != nil {
 			return nil, err
 		}
@@ -1021,6 +1032,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 // UpdateAccountExtra 仅对 Extra JSONB 做 key 级合并，避免覆盖其它运行态键
 // （如 model_rate_limits / passive_usage_* 等）。
 func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
+	if err := ValidateAccountImageCostExtra(updates); err != nil {
+		return err
+	}
 	if err := ValidateUpstreamPaymentFeeExtra(updates); err != nil {
 		return err
 	}
@@ -1055,6 +1069,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 // BulkUpdateAccounts updates multiple accounts in one request.
 // It merges credentials/extra keys instead of overwriting the whole object.
 func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUpdateAccountsInput) (*BulkUpdateAccountsResult, error) {
+	if err := ValidateAccountImageCostExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := ValidateUpstreamPaymentFeeExtra(input.Extra); err != nil {
 		return nil, err
 	}

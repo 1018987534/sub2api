@@ -181,6 +181,16 @@ export default {
           OLLAMA_CLOUD_USAGE_REFRESH_RATE_LIMITED: '刷新过于频繁，请在 {retry_after_seconds} 秒后重试。'
         }
       },
+      imageCost: {
+        title: '上游图片成本',
+        add: '添加图片成本',
+        hint: '按张计费的图片使用这里的上游单价和独立倍率，再计入一次账号支付手续费。留空沿用现有成本规则；不影响用户售价或 Token 倍率同步。上游直接报每张金额时，倍率填 1。',
+        model: '模型（* 匹配全部）',
+        price: '{tier} 基准价（美元/张）',
+        multiplier: '图片成本倍率',
+        preview: '1K 每张成本（含手续费）：${cost}',
+        invalid: '请填写唯一模型、1K/2K/4K 单价和图片倍率；金额与倍率须为大于等于 0 的数字。'
+      },
       upstreamBilling: {
         autoSyncGroup: '自动同步上游分组名称与备注',
         autoSyncGroupHint: '成功探测后，上游提供的名称和描述会覆盖本地名称与备注。账号倍率由单独的开关控制。',

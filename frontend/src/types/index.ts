@@ -1,3 +1,11 @@
+export interface AccountImageCostPricing {
+  model: string
+  price_1k: number
+  price_2k: number
+  price_4k: number
+  rate_multiplier: number
+}
+
 /**
  * Core Type Definitions for Sub2API Frontend
  */
@@ -1354,6 +1362,7 @@ export interface Account {
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_rate_conversion_ratio?: number
     upstream_payment_fee_percent?: number
+    image_cost_pricing?: AccountImageCostPricing[] | null
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
     codex_reset_credit_snapshot?: {
       available_count?: number

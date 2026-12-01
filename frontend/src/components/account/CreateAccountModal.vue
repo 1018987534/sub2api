@@ -3285,6 +3285,7 @@
             v-model="upstreamPaymentFeePercent"
             :base-rate="form.rate_multiplier"
           />
+          <ImageCostPricingFields v-model="imageCostPricing" :payment-fee-percent="upstreamPaymentFeePercent" />
         </div>
       </div>
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
@@ -4183,6 +4184,8 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import ImageCostPricingFields from '@/components/account/ImageCostPricingFields.vue'
+import { isValidImageCostPricing, serializeImageCostPricing, type ImageCostFormRule } from '@/utils/accountImageCost'
 import UpstreamPaymentFeeField from '@/components/account/UpstreamPaymentFeeField.vue'
 import { isValidPaymentFeePercent } from '@/utils/accountPaymentFee'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
@@ -4287,7 +4290,7 @@ const oauthStepTitle = computed(() => {
 const upstreamRequestIdHeader = ref('')
 const withAccountFormExtra = <T extends Record<string, unknown> | undefined>(extra: T): T | Record<string, unknown> => {
   const name = upstreamRequestIdHeader.value.trim()
-  const result = { ...(extra || {}), upstream_payment_fee_percent: upstreamPaymentFeePercent.value }
+  const result = { ...(extra || {}), upstream_payment_fee_percent: upstreamPaymentFeePercent.value, image_cost_pricing: serializeImageCostPricing(imageCostPricing.value) }
   return name ? { ...result, upstream_request_id_header: name } : result
 }
 
@@ -4434,6 +4437,7 @@ const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-
 const apiKeyBaseUrl = ref('https://api.anthropic.com')
 const apiKeyValue = ref('')
 const upstreamPaymentFeePercent = ref(0)
+const imageCostPricing = ref<ImageCostFormRule[]>([])
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -5686,6 +5690,7 @@ const resetForm = () => {
   form.priority = 1
   form.rate_multiplier = 1
   upstreamPaymentFeePercent.value = 0
+  imageCostPricing.value = []
   form.group_ids = []
   form.expires_at = null
   accountCategory.value = 'oauth-based'
@@ -6014,6 +6019,10 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  if (!isValidImageCostPricing(imageCostPricing.value)) {
+    appStore.showError(t('admin.accounts.imageCost.invalid'))
+    return
+  }
   if (!isValidPaymentFeePercent(upstreamPaymentFeePercent.value)) {
     appStore.showError(t('admin.accounts.upstreamBilling.paymentFeeInvalid'))
     return

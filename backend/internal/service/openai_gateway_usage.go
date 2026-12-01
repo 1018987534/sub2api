@@ -472,6 +472,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if usageLog.AccountStatsCost == nil && accountBaseCost != cost.TotalCost {
 		usageLog.AccountStatsCost = &accountBaseCost
 	}
+	if applyAccountImageCost(usageLog, account, result.UpstreamModel, result.BillingModel, firstUsageBillingModel(pricedModels), result.Model) {
+		accountBaseCost = *usageLog.AccountStatsCost
+		accountRateMultiplier = *usageLog.AccountRateMultiplier
+	}
 	if s.rateLimitService != nil {
 		s.rateLimitService.ObserveTotalDurationLatency(ctx, account, usageLog)
 	}

@@ -357,6 +357,23 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBe(false)
   })
 
+  it('creates an account with independent image pricing and blocks incomplete rules', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('image cost account')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    const section = wrapper.get('[data-testid="image-cost-pricing"]')
+    await section.get('button').trigger('click')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    expect(createAccountMock).not.toHaveBeenCalled()
+    const inputs = section.findAll('input')
+    for (const [i, value] of ['gpt-image-2', '1', '2', '4', '0.004'].entries()) await inputs[i].setValue(value)
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra?.image_cost_pricing).toEqual([{ model: 'gpt-image-2', price_1k: 1, price_2k: 2, price_4k: 4, rate_multiplier: 0.004 }])
+  })
+
   it('creates an account with the entered upstream payment fee', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')

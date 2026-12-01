@@ -51,6 +51,7 @@ const messages: Record<string, string> = {
   'usage.serviceTierStandard': 'Standard',
   'usage.rate': 'Rate',
   'usage.accountMultiplier': 'Account rate',
+  'usage.accountBaseCost': 'Upstream base cost',
   'usage.original': 'Original',
   'usage.userBilled': 'User billed',
   'usage.accountBilled': 'Account billed',
@@ -410,6 +411,26 @@ describe('admin UsageTable tooltip', () => {
     expect(text).toContain('$5.0000 / 1M tokens')
     expect(text).toContain('$30.0000 / 1M tokens')
     expect(text).toContain('$0.069568')
+  })
+
+  it('shows the independent image base, full fee-adjusted rate and cost together', async () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [{ ...baseImageRow, total_cost: 0.005, actual_cost: 0.005, account_stats_cost: 1, account_rate_multiplier: 0.004072 }],
+        loading: false, columns: []
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } }
+    })
+    const triggers = wrapper.findAll('.group.relative')
+    await triggers[triggers.length - 1].trigger('mouseenter')
+    await nextTick()
+    const text = wrapper.get('.fixed').text()
+    expect(text).toContain('Upstream base cost')
+    expect(text).toContain('$1.00000000')
+    expect(text).toContain('0.004072x')
+    expect(text).toContain('$0.00407200')
+    expect(text).toContain('$0.00500000')
+    wrapper.unmount()
   })
 
   it('shows the exact configured multiplier precision in the cost tooltip', async () => {

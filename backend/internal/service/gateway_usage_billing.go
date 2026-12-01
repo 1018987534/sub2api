@@ -848,6 +848,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
+	var accountQuotaBaseCost *float64
+	if applyAccountImageCost(usageLog, account, result.UpstreamModel, billingModel, result.Model) {
+		accountQuotaBaseCost = usageLog.AccountStatsCost
+		accountRateMultiplier = *usageLog.AccountRateMultiplier
+	}
 	if s.rateLimitService != nil {
 		s.rateLimitService.ObserveTotalDurationLatency(ctx, account, usageLog)
 	}
@@ -880,6 +885,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
 		IsSubscriptionBill:         isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
 		AccountRateMultiplier:      accountRateMultiplier,
+		AccountQuotaBaseCost:       accountQuotaBaseCost,
 		APIKeyService:              input.APIKeyService,
 		Platform:                   quotaPlatform,
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,

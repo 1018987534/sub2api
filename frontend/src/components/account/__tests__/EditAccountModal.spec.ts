@@ -1423,6 +1423,25 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.upstream_billing_probe_enabled).toBe(true)
   })
 
+  it('saves independent image costs and clears them without changing the token rate', async () => {
+    const account = buildAccount()
+    account.rate_multiplier = 0.004
+    const rule = { model: 'gpt-image-2', price_1k: 1, price_2k: 2, price_4k: 4, rate_multiplier: 0.004 }
+    account.extra = { image_cost_pricing: [rule], upstream_payment_fee_percent: 1.8 }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const section = wrapper.get('[data-testid="image-cost-pricing"]')
+    expect(section.findAll('input')[1].element.value).toBe('1')
+    await section.findAll('input')[1].setValue('3')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.image_cost_pricing).toEqual([{ ...rule, price_1k: 3 }])
+    expect(updateAccountMock.mock.calls[0]?.[1]?.rate_multiplier).toBe(0.004)
+    await section.findAll('button')[1].trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[1]?.[1]?.extra?.image_cost_pricing).toEqual([])
+  })
+
   it('loads, saves and clears an upstream payment fee without compounding the base rate', async () => {
     const account = buildAccount()
     account.rate_multiplier = 0.1

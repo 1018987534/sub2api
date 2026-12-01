@@ -1996,6 +1996,7 @@
             v-model="upstreamPaymentFeePercent"
             :base-rate="upstreamPaymentFeeBaseRate"
           />
+          <ImageCostPricingFields v-model="imageCostPricing" :payment-fee-percent="upstreamPaymentFeePercent" />
           <div
             v-if="account?.type === 'apikey'"
             class="mt-3 flex items-center justify-between gap-3"
@@ -3512,6 +3513,8 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import ImageCostPricingFields from '@/components/account/ImageCostPricingFields.vue'
+import { readImageCostPricing, isValidImageCostPricing, serializeImageCostPricing, type ImageCostFormRule } from '@/utils/accountImageCost'
 import UpstreamPaymentFeeField from '@/components/account/UpstreamPaymentFeeField.vue'
 import { isValidPaymentFeePercent, readPaymentFeePercent } from '@/utils/accountPaymentFee'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
@@ -4207,6 +4210,7 @@ const autoResetCreditEnabled = ref(false)
 const autoResetCredit5hThreshold = ref(100)
 const autoResetCredit7dThreshold = ref(100)
 const upstreamPaymentFeePercent = ref(0)
+const imageCostPricing = ref<ImageCostFormRule[]>([])
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -4808,6 +4812,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoResetCredit7dThreshold.value =
 		typeof extra?.auto_reset_credit_7d_threshold === 'number' ? extra.auto_reset_credit_7d_threshold * 100 : 100
   upstreamPaymentFeePercent.value = readPaymentFeePercent(extra)
+  imageCostPricing.value = readImageCostPricing(extra)
   upstreamBillingAutoProbeEnabled.value = extra?.upstream_billing_probe_enabled === true
   upstreamGroupSyncEnabled.value =
     upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_group_sync_enabled === true
@@ -5806,6 +5811,10 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
 }
 
 const handleSubmit = async () => {
+  if (!isValidImageCostPricing(imageCostPricing.value)) {
+    appStore.showError(t('admin.accounts.imageCost.invalid'))
+    return
+  }
   if (!isValidPaymentFeePercent(upstreamPaymentFeePercent.value)) {
     appStore.showError(t('admin.accounts.upstreamBilling.paymentFeeInvalid'))
     return
@@ -6598,7 +6607,8 @@ const handleSubmit = async () => {
 
     updatePayload.extra = {
       ...((updatePayload.extra || props.account.extra || {}) as Record<string, unknown>),
-      upstream_payment_fee_percent: upstreamPaymentFeePercent.value
+      upstream_payment_fee_percent: upstreamPaymentFeePercent.value,
+      image_cost_pricing: serializeImageCostPricing(imageCostPricing.value)
     }
 
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
