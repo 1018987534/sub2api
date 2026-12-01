@@ -59,7 +59,7 @@ node "$runner" finalize --execute --confirm finalize
 
 `ROUTING_CONFIG_STORE` 绑定专用 Cloudflare KV，按配置 URL 保存最后成功的节点快照，不传 expiration 或 expirationTtl，只在路由字段变化时写入。KV 读写各限 1.5 秒，失败不影响内存快照和后续配置刷新。每个 Worker 版本另有已验证的 `ROUTING_CONFIG_SNAPSHOT` 作为冷启动兜底：新实例立即用该快照接请求，随后在后台恢复较新的 KV 副本。KV 为跨实例异步同步，停用节点等新规则随成功刷新传播；已经读到的停用状态不会因刷新失败被静态权重覆盖。长时间断开配置源时继续使用最后成功状态，不承诺此时能获知新的停用规则。
 
-上传新版本前，用现用应用的受限本机 runtime 入口取实际配置，生成 `{schema_version:1,config_url,updated_at,nodes}`；只留规范化的路由字段，不放 Token。将该 JSON 作为 `ROUTING_CONFIG_SNAPSHOT` 的 `--var` 值注入 `wrangler versions upload --config deploy/multi-node/worker/wrangler.whole-site.toml --keep-vars`，保留既有密钥，读回 KV 绑定和完整快照。`Edge.check_candidate()` 会拒绝没有持久存储或有效启动快照的候选。仅上传 inactive version，核对正式提交及候选后再用既有版本部署 API 启用；不要用 `wrangler deploy` 重写路由。
+上传新版本前，用现用应用的受限本机 runtime 入口取实际配置，生成 `{schema_version:1,config_url,updated_at,nodes}`；只留规范化的路由字段，不放 Token。将该 JSON 作为 `ROUTING_CONFIG_SNAPSHOT` 的 `--var` 值注入 `wrangler versions upload --config deploy/multi-node/worker/wrangler.whole-site.toml`，保留既有密钥，读回 KV 绑定和完整快照。`Edge.check_candidate()` 会拒绝没有持久存储或有效启动快照的候选。仅上传 inactive version，核对正式提交及候选后再用既有版本部署 API 启用；不要用 `wrangler deploy` 重写路由。
 
 上述调度属于本仓库的自定义入口层。整站迁移后，网页和模型 API 共用它。旧版缓存失效时同步拉取配置，读取失败会在业务请求转发之前返回 `Routing configuration is temporarily unavailable`；现在只有启动快照和内存快照均不可用的错误配置才会立即返回该错误。排查时同时比较 Worker 的 `edge_routing_wait_ms` / `edge_routing_source` 与控制应用该路径的 `latency_ms`，不要将监控调用的超时上限当作已发生的耗时。应用日志有时间及级别前缀，JSON 字段从首个 `{` 开始；只保留状态、耗时和请求 ID，不导出请求正文或凭据。Nginx 499 表示调用方提前关闭，须与实际请求时间和重试结果对齐，不能单凭它判定最终请求失败。
 
