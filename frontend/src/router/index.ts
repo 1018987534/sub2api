@@ -644,6 +644,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/upstream-suppliers',
+    name: 'AdminUpstreamSuppliers',
+    component: () => import('@/views/admin/UpstreamSuppliersView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Upstream Suppliers',
+      titleKey: 'upstreamSuppliers.title',
+      descriptionKey: 'upstreamSuppliers.description'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),

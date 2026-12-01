@@ -10,6 +10,7 @@ import misc from './misc'
 import imageStudio from './imageStudio'
 import feedback from './feedback'
 import customModelPlaza from './customModelPlaza'
+import upstreamSuppliers from './upstreamSuppliers'
 
 export default {
   adminAccessKeys,
@@ -24,4 +25,5 @@ export default {
   ...imageStudio,
   feedback,
   customModelPlaza,
+  upstreamSuppliers,
 }

@@ -744,8 +744,12 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		// 目录观察和能力 metadata 只由同步写入。表单里的旧值或注入值不能进入本次更新。
 		delete(normalizedExtra, grokObservedModelsExtraKey)
 		delete(normalizedExtra, UpstreamModelMetadataExtraKey)
+		// Supplier association is maintained by its own admin endpoints. Ignore
+		// stale account-editor snapshots, including after an unlink operation.
+		delete(normalizedExtra, "manual_supplier_id")
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		for _, key := range []string{
+			"manual_supplier_id",
 			"quota_used",
 			"quota_daily_used",
 			"quota_daily_start",
