@@ -454,7 +454,7 @@ test("fetches runtime weights and rejects refresh failure instead of using stale
     // Once expired, a temporary fetch failure must not route with old nodes.
     now += 6000;
     await assert.rejects(fetchRoutingNodes(runtimeEnv), /temporary failure/);
-    assert.equal(calls, 2);
+    assert.equal(calls, 3, "transient failures get one retry before failing closed");
   } finally {
     globalThis.fetch = originalFetch;
     Date.now = originalDateNow;
@@ -674,8 +674,8 @@ for (const refreshFails of [false, true]) {
         configCalls += 1;
         if (configCalls === 2) {
           await gate;
-          if (refreshFails) throw new Error("runtime refresh unavailable");
         }
+        if (refreshFails && [2, 3].includes(configCalls)) throw new Error("runtime refresh unavailable");
         return Response.json({ nodes: [
           { id: "bwg-us-01", origin: env.BWG_US_01_ORIGIN, effective_weight: configCalls === 1 ? 0 : 100 },
           { id: "yt-us-01", origin: env.YT_US_01_ORIGIN, effective_weight: configCalls === 1 ? 100 : 0, auto_disabled: configCalls !== 1 },
@@ -703,7 +703,7 @@ for (const refreshFails of [false, true]) {
         assert.equal(responses[0].headers.get("retry-after"), "1");
         assert.equal(responses[0].headers.get("cache-control"), "no-store");
         assert.equal((await post()).status, 200);
-        assert.equal(configCalls, 3);
+        assert.equal(configCalls, 4);
       }
       assert.equal(forwarded.length, refreshFails ? 1 : 2);
       for (const request of forwarded) {

@@ -11,7 +11,7 @@ runner=ops/dmit-ovh-migration/run.mjs
 node "$runner" plan
 node "$runner" preflight --check-edge
 python3 -B -m unittest discover -s ops/dmit-ovh-migration -v
-node --test deploy/multi-node/worker/{responses-dispatcher,whole-site-dispatcher}.test.mjs
+node --test deploy/multi-node/worker/*.test.mjs
 PG_BIN="$(pg_config --bindir)" bash ops/dmit-ovh-migration/rehearse-local.sh
 python3 -B ops/dmit-ovh-migration/rehearse-ingress.py
 ```
@@ -54,6 +54,8 @@ node "$runner" finalize --execute --confirm finalize
 3. `cutover-data` 在所有入口返回维护状态后，排空 OVH 主控，限制 DMIT 数据端口进入流量，核对活跃客户端和 PostgreSQL 预备事务，再比对 WAL 和 Redis 复制偏移。停掉两项源数据服务后再次对账，将 OVH 提升为主。脚本读回用量和订单高水位、Redis 持久化配置、schema、应用连接及 readiness，恢复业务访问。与应用无关的服务保持原有配置。`finalize` 记录验收，保留 DMIT 停用卷及原配置档案。
 
 整站 Worker 仅对带本次 nonce 的接入前并发拒绝改投。对于可能已经处理的请求（包括 GET 支付回调），以及无明确长度或大于 1 MiB 的有正文请求，只转发一次。普通线路没有可用入口时返回 503。所有线路共用 OVH 应用和数据。
+
+路由配置仍每秒刷新，过期后等待实时结果，不使用旧权重或静态线路兜底。配置 GET 遇到连接失败、超时、429 或 5xx 时，共用刷新任务再读一次；首次最多等 2 秒，恢复读取最多等 10 秒，以覆盖控制端两阶段各 5 秒的监控刷新。鉴权失败、JSON 或节点校验失败直接拒绝；两次读取都失败也返回 503。恢复成功标记 `refresh_retry`，只重读配置，不重放用户请求。
 
 ## 回退与后续
 

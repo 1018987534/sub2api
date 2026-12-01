@@ -2,7 +2,10 @@ const DEFAULT_VMISS_US_01_PERCENT = 61;
 const DEFAULT_VMISS_US_02_PERCENT = 18;
 const DEFAULT_DMIT_US_01_PERCENT = 21;
 const DEFAULT_ROUTING_CONFIG_TTL_SECONDS = 1;
-const ROUTING_CONFIG_TIMEOUT_MS = 2000;
+// A runtime rebuild can spend five seconds fetching monitor nodes, followed
+// by another five seconds fetching their records. Keep the fast first read,
+// then allow that rebuild to finish on one bounded, shared retry.
+const ROUTING_CONFIG_TIMEOUTS_MS = [2000, 10000];
 const OVH_NODE_ID = "ovh-us-01";
 const MAX_INGRESS_ERROR_BODY_BYTES = 8 * 1024;
 const MAX_CLOUDFLARE_520_BODY_BYTES = 32 * 1024;
@@ -153,6 +156,42 @@ function normalizeRuntimeNodes(payload) {
   });
 }
 
+async function refreshRoutingNodes(env, configURL) {
+  for (const [attempt, timeout] of ROUTING_CONFIG_TIMEOUTS_MS.entries()) {
+    let retryable = true;
+    try {
+      const response = await fetch(configURL, {
+        headers: {
+          Accept: "application/json",
+          "X-Gateway-Routing-Token": String(env.ROUTING_CONFIG_TOKEN ?? ""),
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeout),
+      });
+      if (!response.ok) {
+        retryable = response.status === 429 || response.status >= 500;
+        if (response.body) void response.body.cancel().catch(() => {});
+        throw new Error(`routing runtime returned ${response.status}`);
+      }
+      retryable = false;
+      let payload;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        retryable = ["AbortError", "TimeoutError", "TypeError"].includes(error?.name);
+        throw error;
+      }
+      return { nodes: normalizeRuntimeNodes(payload), retried: attempt > 0 };
+    } catch (error) {
+      if (!retryable || attempt + 1 === ROUTING_CONFIG_TIMEOUTS_MS.length) throw error;
+      console.warn(
+        "retrying routing config refresh",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+}
+
 async function fetchRoutingNodes(env, metadata = null) {
   const configURL = String(env.ROUTING_CONFIG_URL ?? "").trim();
   if (!configURL) {
@@ -175,20 +214,7 @@ async function fetchRoutingNodes(env, metadata = null) {
 
   routingConfigPromise = (async () => {
     try {
-      const response = await fetch(configURL, {
-        headers: {
-          Accept: "application/json",
-          "X-Gateway-Routing-Token": String(
-            env.ROUTING_CONFIG_TOKEN ?? "",
-          ),
-        },
-        redirect: "manual",
-        signal: AbortSignal.timeout(ROUTING_CONFIG_TIMEOUT_MS),
-      });
-      if (!response.ok) {
-        throw new Error(`routing runtime returned ${response.status}`);
-      }
-      const nodes = normalizeRuntimeNodes(await response.json());
+      const { nodes, retried } = await refreshRoutingNodes(env, configURL);
       const ttlSeconds = integer(
         env,
         "ROUTING_CONFIG_TTL_SECONDS",
@@ -201,7 +227,7 @@ async function fetchRoutingNodes(env, metadata = null) {
         nodes,
         expiresAt: Date.now() + ttlSeconds * 1000,
       };
-      if (metadata) metadata.source = "refresh";
+      if (metadata) metadata.source = retried ? "refresh_retry" : "refresh";
       return nodes;
     } catch (error) {
       console.error(
