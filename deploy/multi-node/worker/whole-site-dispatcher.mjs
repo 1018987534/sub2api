@@ -69,7 +69,7 @@ function validNodes(nodes) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     if (new URL(request.url).hostname !== SITE) {
       return new Response(null, { status: 421 });
     }
@@ -82,7 +82,7 @@ export default {
     const metadata = {};
     let nodes;
     try {
-      nodes = await resolveRoutingNodes(env, metadata);
+      nodes = resolveRoutingNodes(env, metadata, context, validNodes);
     } catch {
       return unavailable("Routing configuration is temporarily unavailable");
     }

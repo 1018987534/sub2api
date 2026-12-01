@@ -1,7 +1,7 @@
 const DEFAULT_VMISS_US_01_PERCENT = 61;
 const DEFAULT_VMISS_US_02_PERCENT = 18;
 const DEFAULT_DMIT_US_01_PERCENT = 21;
-const DEFAULT_ROUTING_CONFIG_TTL_SECONDS = 1;
+const DEFAULT_ROUTING_CONFIG_REFRESH_SECONDS = 1;
 // A runtime rebuild can spend five seconds fetching monitor nodes, followed
 // by another five seconds fetching their records. Keep the fast first read,
 // then allow that rebuild to finish on one bounded, shared retry.
@@ -28,6 +28,11 @@ const NGINX_BAD_REQUEST_HTML = new RegExp(
 
 let routingConfigCache = null;
 let routingConfigPromise = null;
+let routingConfigURL = null;
+let routingConfigGeneration = 0;
+let routingConfigRefreshAfter = 0;
+let routingConfigStoreLoaded = false;
+let routingConfigStoredNodes = null;
 
 function integer(env, key, fallback, min = 0, max = 100) {
   const parsed = Number.parseInt(env[key] ?? "", 10);
@@ -149,7 +154,7 @@ function normalizeRuntimeNodes(payload) {
       auto_disabled: node?.auto_disabled === true,
       monitor_stale: node?.monitor_stale === true,
       origin_ready: node?.origin_ready === true ? true : node?.origin_ready === false ? false : null,
-      recovering: node?.packet_loss_state === "recovering",
+      recovering: node?.packet_loss_state === "recovering" || node?.recovering === true,
       overflow_fallback:
         node?.overflow_fallback === true || String(node?.id ?? "") === overflowNodeID,
     };
@@ -157,10 +162,11 @@ function normalizeRuntimeNodes(payload) {
 }
 
 async function refreshRoutingNodes(env, configURL) {
+  const fetchConfig = fetch;
   for (const [attempt, timeout] of ROUTING_CONFIG_TIMEOUTS_MS.entries()) {
     let retryable = true;
     try {
-      const response = await fetch(configURL, {
+      const response = await fetchConfig(configURL, {
         headers: {
           Accept: "application/json",
           "X-Gateway-Routing-Token": String(env.ROUTING_CONFIG_TOKEN ?? ""),
@@ -192,18 +198,71 @@ async function refreshRoutingNodes(env, configURL) {
   }
 }
 
-async function fetchRoutingNodes(env, metadata = null) {
+function routingRefreshInterval(env) {
+  return integer({ ROUTING_CONFIG_REFRESH_SECONDS: env.ROUTING_CONFIG_REFRESH_SECONDS ?? env.ROUTING_CONFIG_TTL_SECONDS },
+    "ROUTING_CONFIG_REFRESH_SECONDS", DEFAULT_ROUTING_CONFIG_REFRESH_SECONDS, 1, 300) * 1000;
+}
+
+function prepareRoutingState(configURL) {
+  if (routingConfigURL !== configURL) {
+    resetRoutingConfigCache();
+    routingConfigURL = configURL;
+  }
+}
+
+function parseRoutingSnapshot(value, configURL, validate) {
+  const snapshot = typeof value === "string" ? JSON.parse(value) : value;
+  if (snapshot?.schema_version !== 1 || snapshot.config_url !== configURL ||
+    !Number.isSafeInteger(snapshot.updated_at) || snapshot.updated_at < 0) {
+    throw new Error("routing snapshot identity is invalid");
+  }
+  const nodes = normalizeRuntimeNodes(snapshot);
+  if (!validate(nodes)) throw new Error("Unexpected routing inventory");
+  return { configURL, nodes, updatedAt: snapshot.updated_at };
+}
+
+function routingSnapshotKey(configURL) {
+  return "routing-snapshot-v1:" + configURL;
+}
+
+async function routingStoreOperation(operation) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("routing snapshot store timed out")), 1500);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function restoreRoutingSnapshot(env, configURL, generation, validate) {
+  if (!env.ROUTING_CONFIG_STORE || routingConfigStoreLoaded) return;
+  try {
+    const value = await routingStoreOperation(env.ROUTING_CONFIG_STORE.get(routingSnapshotKey(configURL), "json"));
+    if (generation !== routingConfigGeneration) return;
+    routingConfigStoreLoaded = true;
+    if (!value) return;
+    const restored = parseRoutingSnapshot(value, configURL, validate);
+    routingConfigStoredNodes = JSON.stringify(restored.nodes);
+    if (!routingConfigCache || restored.updatedAt > routingConfigCache.updatedAt) {
+      routingConfigCache = { ...restored, source: "snapshot_persisted" };
+    }
+  } catch {
+    console.warn("routing snapshot restore failed; retaining local snapshot");
+  }
+}
+
+// Explicit refresh for operational probes and fixture initialization. Customer
+// requests use resolveRoutingNodes, which never awaits this network operation.
+async function fetchRoutingNodes(env, metadata = null, validate = () => true, restore = false) {
   const configURL = String(env.ROUTING_CONFIG_URL ?? "").trim();
   if (!configURL) {
     if (metadata) metadata.source = "static";
     return staticRoutingNodes(env);
   }
-
-  const now = Date.now();
-  if (
-    routingConfigCache?.configURL === configURL &&
-    now < routingConfigCache.expiresAt
-  ) {
+  prepareRoutingState(configURL);
+  if (routingConfigCache && Date.now() < routingConfigRefreshAfter) {
     if (metadata) metadata.source = "cache";
     return routingConfigCache.nodes;
   }
@@ -211,44 +270,69 @@ async function fetchRoutingNodes(env, metadata = null) {
     if (metadata) metadata.source = "shared_refresh";
     return routingConfigPromise;
   }
-
-  routingConfigPromise = (async () => {
+  const generation = routingConfigGeneration;
+  const promise = (async () => {
     try {
+      if (restore) await restoreRoutingSnapshot(env, configURL, generation, validate);
       const { nodes, retried } = await refreshRoutingNodes(env, configURL);
-      const ttlSeconds = integer(
-        env,
-        "ROUTING_CONFIG_TTL_SECONDS",
-        DEFAULT_ROUTING_CONFIG_TTL_SECONDS,
-        1,
-        300,
-      );
-      routingConfigCache = {
-        configURL,
-        nodes,
-        expiresAt: Date.now() + ttlSeconds * 1000,
-      };
+      if (!validate(nodes)) throw new Error("Unexpected routing inventory");
+      if (generation !== routingConfigGeneration) return nodes;
+      routingConfigCache = { configURL, nodes, updatedAt: Date.now(), source: "snapshot" };
+      routingConfigRefreshAfter = Date.now() + routingRefreshInterval(env);
       if (metadata) metadata.source = retried ? "refresh_retry" : "refresh";
+      const serializedNodes = JSON.stringify(nodes);
+      if (env.ROUTING_CONFIG_STORE && serializedNodes !== routingConfigStoredNodes) {
+        try {
+          // No expiration or expirationTtl: this is a durable last-good copy.
+          await routingStoreOperation(env.ROUTING_CONFIG_STORE.put(routingSnapshotKey(configURL), JSON.stringify({
+            schema_version: 1, config_url: configURL, updated_at: routingConfigCache.updatedAt, nodes,
+          })));
+          if (generation === routingConfigGeneration) routingConfigStoredNodes = serializedNodes;
+        } catch {
+          console.warn("routing snapshot persistence failed; retaining memory snapshot");
+        }
+      }
       return nodes;
     } catch (error) {
-      console.error(
-        "routing config refresh failed",
-        error instanceof Error ? error.message : String(error),
-      );
+      if (generation === routingConfigGeneration) routingConfigRefreshAfter = Date.now() + routingRefreshInterval(env);
       if (metadata) metadata.source = "unavailable";
       throw error;
     } finally {
-      routingConfigPromise = null;
+      if (routingConfigPromise === promise) routingConfigPromise = null;
     }
   })();
-
-  return routingConfigPromise;
+  routingConfigPromise = promise;
+  return promise;
 }
 
-function resolveRoutingNodes(env, metadata = null) {
-  // Once the cache expires, wait for authoritative runtime weights before
-  // selecting an origin. Static routing is only for deployments without a
-  // runtime endpoint; stale weights can reintroduce an isolated node.
-  return fetchRoutingNodes(env, metadata);
+function resolveRoutingNodes(env, metadata = null, context = null, validate = () => true) {
+  const configURL = String(env.ROUTING_CONFIG_URL ?? "").trim();
+  if (!configURL) {
+    if (metadata) metadata.source = "static";
+    return staticRoutingNodes(env);
+  }
+  prepareRoutingState(configURL);
+  if (!routingConfigCache && env.ROUTING_CONFIG_SNAPSHOT) {
+    try {
+      routingConfigCache = { ...parseRoutingSnapshot(env.ROUTING_CONFIG_SNAPSHOT, configURL, validate), source: "snapshot_bootstrap" };
+    } catch {
+      console.warn("routing bootstrap snapshot is invalid");
+    }
+  }
+  // Snapshot age schedules a background refresh; it NEVER invalidates routes.
+  // Cloudflare keeps this task alive after the response through waitUntil.
+  if (!routingConfigPromise && Date.now() >= routingConfigRefreshAfter) {
+    const task = fetchRoutingNodes(env, null, validate, true).catch((error) => {
+      console.warn("routing config background refresh failed; retaining snapshot", error?.name ?? "Error");
+    });
+    context?.waitUntil(task);
+  }
+  if (!routingConfigCache) {
+    if (metadata) metadata.source = "unavailable";
+    throw new Error("routing snapshot is unavailable");
+  }
+  if (metadata) metadata.source = routingConfigCache.source;
+  return routingConfigCache.nodes;
 }
 
 function randomIndex(randomSource, length) {
@@ -556,12 +640,12 @@ function canRetry(request) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const routingMetadata = {};
     const routingStart = Date.now();
     let routingNodes;
     try {
-      routingNodes = await resolveRoutingNodes(env, routingMetadata);
+      routingNodes = resolveRoutingNodes(env, routingMetadata, context);
     } catch {
       return Response.json(
         { error: "Routing configuration is temporarily unavailable" },
@@ -596,8 +680,13 @@ export default {
 };
 
 function resetRoutingConfigCache() {
+  routingConfigGeneration += 1;
   routingConfigCache = null;
   routingConfigPromise = null;
+  routingConfigURL = null;
+  routingConfigRefreshAfter = 0;
+  routingConfigStoreLoaded = false;
+  routingConfigStoredNodes = null;
 }
 
 export {

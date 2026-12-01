@@ -9,4 +9,10 @@ account_id = "3e1de9bb31a7b222215fcec006ccd468"
 # Use versions upload, never wrangler deploy with this candidate config.
 [vars]
 ROUTING_CONFIG_URL = "https://control-origin.xiaohondou.com/api/v1/gateway-routing/runtime"
-ROUTING_CONFIG_TTL_SECONDS = "1"
+ROUTING_CONFIG_REFRESH_SECONDS = "1"
+# Inject a validated ROUTING_CONFIG_SNAPSHOT with --var on each upload; it is
+# the durable deployment fallback and must never contain runtime credentials.
+
+[[kv_namespaces]]
+binding = "ROUTING_CONFIG_STORE"
+id = "044b645f494643f28001745fcd7be74c"

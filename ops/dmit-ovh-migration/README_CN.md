@@ -55,11 +55,15 @@ node "$runner" finalize --execute --confirm finalize
 
 整站 Worker 仅对带本次 nonce 的接入前并发拒绝改投。对于可能已经处理的请求（包括 GET 支付回调），以及无明确长度或大于 1 MiB 的有正文请求，只转发一次。普通线路没有可用入口时返回 503。所有线路共用 OVH 应用和数据。
 
-路由配置仍每秒刷新，过期后等待实时结果，不使用旧权重或静态线路兜底。配置 GET 遇到连接失败、超时、429 或 5xx 时，共用刷新任务再读一次；首次最多等 2 秒，恢复读取最多等 10 秒，以覆盖控制端两阶段各 5 秒的监控刷新。鉴权失败、JSON 或节点校验失败直接拒绝；两次读取都失败也返回 503。恢复成功标记 `refresh_retry`，只重读配置，不重放用户请求。
+路由快照不设过期时间。`ROUTING_CONFIG_REFRESH_SECONDS=1` 仅决定何时触发后台更新；旧的 `ROUTING_CONFIG_TTL_SECONDS` 只作刷新间隔的兼容输入。业务请求同步读取内存快照，绝不等待配置 GET 或持久存储。`context.waitUntil` 承接共用的后台任务：恢复持久快照、读取当前配置，完整校验后原子替换。配置 GET 的 2 秒和 10 秒重试全部在后台；连接失败、鉴权失败、JSON 或节点校验失败均保留最近成功的快照。
 
-上述调度属于本仓库的自定义入口层。整站迁移后，网页和模型 API 共用它，配置读取失败会在业务请求转发之前返回 `Routing configuration is temporarily unavailable`。排查时同时比较 Worker 的 `edge_routing_wait_ms` / `edge_routing_source` 与控制应用该路径的 `latency_ms`，不要将监控调用的超时上限当作已发生的耗时。应用日志有时间及级别前缀，JSON 字段从首个 `{` 开始；只保留状态、耗时和请求 ID，不导出请求正文或凭据。Nginx 499 表示调用方提前关闭，须与实际请求时间和重试结果对齐，不能单凭它判定最终请求失败。
+`ROUTING_CONFIG_STORE` 绑定专用 Cloudflare KV，按配置 URL 保存最后成功的节点快照，不传 expiration 或 expirationTtl，只在路由字段变化时写入。KV 读写各限 1.5 秒，失败不影响内存快照和后续配置刷新。每个 Worker 版本另有已验证的 `ROUTING_CONFIG_SNAPSHOT` 作为冷启动兜底：新实例立即用该快照接请求，随后在后台恢复较新的 KV 副本。KV 为跨实例异步同步，停用节点等新规则随成功刷新传播；已经读到的停用状态不会因刷新失败被静态权重覆盖。长时间断开配置源时继续使用最后成功状态，不承诺此时能获知新的停用规则。
 
-单主控部署的本机运行态探测使用已受限的 `127.0.0.1:18081/api/v1/gateway-routing/runtime` 和该应用的运行态 Token（见 `remote.py runtime`）。直接访问应用 8080 端口会被可信入口校验拒绝，不能用该拒绝判断正式配置读取失败。验证恢复应同时覆盖配置刷新周期、原网页和 Responses 请求；真实请求的 `refresh_retry` 与成功状态可证明恢复分支已生效。
+上传新版本前，用现用应用的受限本机 runtime 入口取实际配置，生成 `{schema_version:1,config_url,updated_at,nodes}`；只留规范化的路由字段，不放 Token。将该 JSON 作为 `ROUTING_CONFIG_SNAPSHOT` 的 `--var` 值注入 `wrangler versions upload --config deploy/multi-node/worker/wrangler.whole-site.toml --keep-vars`，保留既有密钥，读回 KV 绑定和完整快照。`Edge.check_candidate()` 会拒绝没有持久存储或有效启动快照的候选。仅上传 inactive version，核对正式提交及候选后再用既有版本部署 API 启用；不要用 `wrangler deploy` 重写路由。
+
+上述调度属于本仓库的自定义入口层。整站迁移后，网页和模型 API 共用它。旧版缓存失效时同步拉取配置，读取失败会在业务请求转发之前返回 `Routing configuration is temporarily unavailable`；现在只有启动快照和内存快照均不可用的错误配置才会立即返回该错误。排查时同时比较 Worker 的 `edge_routing_wait_ms` / `edge_routing_source` 与控制应用该路径的 `latency_ms`，不要将监控调用的超时上限当作已发生的耗时。应用日志有时间及级别前缀，JSON 字段从首个 `{` 开始；只保留状态、耗时和请求 ID，不导出请求正文或凭据。Nginx 499 表示调用方提前关闭，须与实际请求时间和重试结果对齐，不能单凭它判定最终请求失败。
+
+单主控部署的本机运行态探测使用已受限的 `127.0.0.1:18081/api/v1/gateway-routing/runtime` 和该应用的运行态 Token（见 `remote.py runtime`）。直接访问应用 8080 端口会被可信入口校验拒绝，不能用该拒绝判断正式配置读取失败。验证要覆盖配置挂起、失败、坏数据、冷启动及重启后恢复；业务请求应从 `snapshot_bootstrap`、`snapshot_persisted` 或 `snapshot` 立即转发，正文和重放保护沿用原合同。
 
 ## 回退与后续
 

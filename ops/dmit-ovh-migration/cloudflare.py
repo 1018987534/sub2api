@@ -108,6 +108,25 @@ class Edge:
             raise Stop("candidate runtime URL does not match the protected origin")
         if not all(bindings.get(key, {}).get("type") == "secret_text" for key in ("ROUTING_CONFIG_TOKEN", "ORIGIN_AUTH_TOKEN")):
             raise Stop("candidate Worker is missing the required secret bindings")
+        if bindings.get("ROUTING_CONFIG_STORE", {}).get("type") != "kv_namespace" or not re.fullmatch(
+                r"[a-f0-9]{32}", bindings["ROUTING_CONFIG_STORE"].get("namespace_id", "")):
+            raise Stop("candidate Worker is missing persistent routing storage")
+        try:
+            snapshot = json.loads(bindings["ROUTING_CONFIG_SNAPSHOT"]["text"])
+            nodes = snapshot["nodes"]
+            allowed = dict(zip(("vmiss-us-01", "vmiss-us-02", "dmit-us-01", "ovh-us-01"),
+                               ("https://" + host for host in ORIGIN_HOSTS[:4])))
+            valid = bindings["ROUTING_CONFIG_SNAPSHOT"].get("type") == "plain_text" and \
+                type(snapshot.get("schema_version")) is int and snapshot["schema_version"] == 1 and snapshot.get("config_url") == RUNTIME and \
+                type(snapshot.get("updated_at")) is int and snapshot["updated_at"] >= 0 and \
+                isinstance(nodes, list) and 0 < len(nodes) <= 4 and \
+                len({node["id"] for node in nodes}) == len(nodes) and all(
+                    allowed.get(node["id"]) == node["origin"] and type(node["effective_weight"]) is int and
+                    0 <= node["effective_weight"] <= 100 for node in nodes)
+        except (KeyError, TypeError, ValueError):
+            valid = False
+        if not valid:
+            raise Stop("candidate Worker is missing a validated deployment routing snapshot")
 
     def dns(self):
         result = {}

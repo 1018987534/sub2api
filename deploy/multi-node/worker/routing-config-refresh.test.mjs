@@ -65,61 +65,6 @@ test("routing refresh gives recovery enough time for the monitor's two five-seco
   assert.notEqual(signals[0], signals[1]);
 });
 
-for (const [path, method] of [
-  ["/admin/accounts", "GET"],
-  ["/assets/index-fixture.js", "GET"],
-  ["/api/v1/settings/public", "GET"],
-  ["/api/v1/payment/webhook/easypay", "GET"],
-  ["/v1/responses", "POST"],
-]) {
-  test(`routing recovery forwards ${method} ${path} exactly once`, async (t) => {
-    let configCalls = 0;
-    const forwarded = [];
-    setup(t, async (input) => {
-      if (input === runtime) return ++configCalls === 1 ? new Response(null, { status: 503 }) : payload();
-      forwarded.push(input);
-      if (method === "POST") assert.equal(await input.text(), "fixture");
-      return new Response("ok");
-    });
-    const request = Object.assign(new Request("https://xiaohondou.com" + path, {
-      method, ...(method === "POST" ? { body: "fixture" } : {}),
-    }), { cf: { country: "CN" } });
-    assert.equal((await worker.fetch(request, env)).status, 200);
-    assert.equal(configCalls, 2);
-    assert.equal(forwarded.length, 1);
-    assert.equal(forwarded[0].url, relay + path);
-    assert.equal(forwarded[0].headers.get("X-Sub2API-Edge-Routing-Source"), "refresh_retry");
-  });
-}
-
-test("concurrent expired requests share recovery and observe newly disabled nodes", async (t) => {
-  let now = 1000000;
-  t.mock.method(Date, "now", () => now);
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const forwarded = [];
-  let configCalls = 0;
-  setup(t, async (input) => {
-    if (input !== runtime) { forwarded.push(input.url); return new Response("ok"); }
-    configCalls += 1;
-    if (configCalls === 1) return Response.json({ nodes: nodes.map((node) => ({
-      ...node, effective_weight: node.id === "vmiss-us-01" ? 100 : 0, auto_disabled: false,
-    })) });
-    if (configCalls === 2) { await gate; throw new TypeError("connection reset"); }
-    return payload();
-  });
-  await fetchRoutingNodes(env);
-  now += 1000;
-  const request = () => worker.fetch(Object.assign(new Request("https://xiaohondou.com/admin/accounts"), { cf: { country: "CN" } }), env);
-  const first = request();
-  const second = request();
-  assert.deepEqual(forwarded, []);
-  release();
-  assert.deepEqual((await Promise.all([first, second])).map((response) => response.status), [200, 200]);
-  assert.equal(configCalls, 3, "one shared initial refresh and one shared retry");
-  assert.deepEqual(forwarded, [relay + "/admin/accounts", relay + "/admin/accounts"]);
-});
-
 for (const failure of [401, 403, "malformed JSON", "invalid inventory"]) {
   test(`routing recovery rejects ${failure} without retry or origin traffic`, async (t) => {
     let configCalls = 0;
@@ -136,26 +81,3 @@ for (const failure of [401, 403, "malformed JSON", "invalid inventory"]) {
     assert.equal(response.headers.get("cache-control"), "no-store");
   });
 }
-
-test("exhausted routing recovery rejects old positive weights and can recover on the next request", async (t) => {
-  let now = 1000000;
-  t.mock.method(Date, "now", () => now);
-  let configCalls = 0;
-  const forwarded = [];
-  setup(t, async (input) => {
-    if (input !== runtime) { forwarded.push(input.url); return new Response("ok"); }
-    configCalls += 1;
-    if ([2, 3].includes(configCalls)) return new Response(null, { status: 503 });
-    return payload();
-  });
-  await fetchRoutingNodes(env);
-  now += 1000;
-  const request = () => worker.fetch(new Request("https://xiaohondou.com/admin/accounts"), env);
-  const failed = await request();
-  assert.equal(failed.status, 503);
-  assert.equal(configCalls, 3);
-  assert.deepEqual(forwarded, []);
-  assert.equal((await request()).status, 200);
-  assert.equal(configCalls, 4);
-  assert.deepEqual(forwarded, [relay + "/admin/accounts"]);
-});

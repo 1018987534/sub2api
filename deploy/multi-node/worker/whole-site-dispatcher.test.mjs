@@ -24,6 +24,7 @@ function request(path, country, init) {
 
 function setup(t, fetchOrigin, payload = nodes) {
   resetRoutingConfigCache();
+  env.ROUTING_CONFIG_SNAPSHOT = JSON.stringify({ schema_version: 1, config_url: runtime, updated_at: 0, nodes: payload });
   const old = globalThis.fetch;
   t.after(() => { globalThis.fetch = old; resetRoutingConfigCache(); });
   const calls = [];
