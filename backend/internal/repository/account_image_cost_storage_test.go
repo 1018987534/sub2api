@@ -42,12 +42,37 @@ func TestAccountImageCostStorage(t *testing.T) {
 	}
 	_, err = tx.ExecContext(ctx, "ALTER TABLE batch_image_jobs ADD COLUMN session_id VARCHAR(255)")
 	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "CREATE INDEX usage_rate_value_test_idx ON usage_logs(account_rate_multiplier); CREATE INDEX usage_rate_cover_test_idx ON usage_logs(id) INCLUDE(account_rate_multiplier)")
+	require.NoError(t, err)
+	storage := make(map[string]int64)
+	for _, name := range []string{"usage_logs", "usage_logs_pkey", "usage_rate_value_test_idx", "usage_rate_cover_test_idx", "batch_image_jobs"} {
+		var file int64
+		require.NoError(t, tx.QueryRowContext(ctx, "SELECT pg_relation_filenode($1::regclass)", name).Scan(&file))
+		storage[name] = file
+	}
 	migration, err := migrations.FS.ReadFile("258_account_image_cost_pricing.sql")
 	require.NoError(t, err)
 	for i := 0; i < 2; i++ {
 		_, err = tx.ExecContext(ctx, string(migration))
 		require.NoError(t, err, "migration is repeatable")
 	}
+	for name, before := range storage {
+		var after int64
+		require.NoError(t, tx.QueryRowContext(ctx, "SELECT pg_relation_filenode($1::regclass)", name).Scan(&after))
+		require.Equal(t, before, after, "%s must not be rewritten by the precision migration", name)
+	}
+	// Already-upgraded databases also normalize without rewriting historical data.
+	_, err = tx.ExecContext(ctx, "ALTER TABLE usage_logs ALTER COLUMN account_rate_multiplier TYPE NUMERIC(20,12)")
+	require.NoError(t, err)
+	var constrainedFile int64
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT pg_relation_filenode('usage_logs')").Scan(&constrainedFile))
+	normalize, err := migrations.FS.ReadFile("260_account_rate_multiplier_metadata_only.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(normalize))
+	require.NoError(t, err)
+	var normalizedFile int64
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT pg_relation_filenode('usage_logs')").Scan(&normalizedFile))
+	require.Equal(t, constrainedFile, normalizedFile, "existing upgraded tables must not be rewritten")
 	_, err = tx.ExecContext(ctx, "INSERT INTO usage_logs(total_cost,actual_cost,account_stats_cost,account_rate_multiplier) VALUES (0.005,0.005,1,0.004072)")
 	require.NoError(t, err)
 	var rate, customer, cost float64
