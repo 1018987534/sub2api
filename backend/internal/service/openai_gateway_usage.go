@@ -472,7 +472,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if usageLog.AccountStatsCost == nil && accountBaseCost != cost.TotalCost {
 		usageLog.AccountStatsCost = &accountBaseCost
 	}
-	if applyAccountImageCost(usageLog, account, result.UpstreamModel, result.BillingModel, firstUsageBillingModel(pricedModels), result.Model) {
+	if applyAccountImageCost(usageLog, account, result.ImageEndpoint, cost) {
 		accountBaseCost = *usageLog.AccountStatsCost
 		accountRateMultiplier = *usageLog.AccountRateMultiplier
 	}
@@ -763,6 +763,7 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	multiplier float64,
 ) *CostBreakdown {
 	sizeTier := NormalizeImageBillingTierOrDefault(result.ImageSize)
+	forcePerImage := imageCountBillingApplies(apiKey, result.ImageEndpoint)
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if resolved != nil && resolved.Source == PricingSourceGroup &&
 		(resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage) {
@@ -774,18 +775,18 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 			ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 		})
 		if err == nil {
-			return cost
+			return withGroupImageBilling(cost, true)
 		}
 	}
 	groupConfig := imagePriceConfigFromAPIKey(apiKey)
 	if apiKeyHasConfiguredImagePrice(apiKey, sizeTier) {
-		return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
+		return withGroupImageBilling(s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier), true)
 	}
 	if refreshed := s.apiKeyWithFreshGroupMediaPricing(ctx, apiKey); refreshed != apiKey {
 		apiKey = refreshed
 		groupConfig = imagePriceConfigFromAPIKey(apiKey)
 		if apiKeyHasConfiguredImagePrice(apiKey, sizeTier) {
-			return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
+			return withGroupImageBilling(s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier), true)
 		}
 	}
 	if resolved != nil && resolved.Source == PricingSourceChannel &&
@@ -804,12 +805,12 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 			Resolved:        resolved,
 		})
 		if err == nil {
-			return cost
+			return withGroupImageBilling(cost, forcePerImage)
 		}
 		logger.LegacyPrintf("service.openai_gateway", "Calculate image channel cost failed: %v", err)
 	}
 
-	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
+	return withGroupImageBilling(s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier), forcePerImage)
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
