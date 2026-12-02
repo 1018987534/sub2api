@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 )
 
 const manualSupplierID = "manual_supplier_id"
@@ -36,6 +37,7 @@ type manualSupplier struct {
 	ID           int64     `json:"id"`
 	Name         string    `json:"name"`
 	BaseURL      string    `json:"base_url"`
+	GatewayURLs  []string  `json:"gateway_urls"`
 	RechargeURL  string    `json:"recharge_url"`
 	Balance      *float64  `json:"balance"`
 	Notes        string    `json:"notes"`
@@ -89,9 +91,9 @@ func supplierError(c *gin.Context, err error) {
 }
 
 func (h *UpstreamSupplierHandler) List(c *gin.Context) {
-	rows, err := h.db.QueryContext(c.Request.Context(), `SELECT s.id,s.name,s.base_url,s.recharge_url,s.balance,s.notes,s.created_at,s.updated_at,
+	rows, err := h.db.QueryContext(c.Request.Context(), `SELECT s.id,s.name,s.base_url,s.recharge_url,s.balance,s.notes,s.created_at,s.updated_at,s.gateway_urls,
         (SELECT COUNT(*) FROM accounts a WHERE a.deleted_at IS NULL AND a.extra->>'manual_supplier_id'=s.id::text)
-        FROM manual_upstream_suppliers s ORDER BY s.id`)
+        FROM manual_upstream_suppliers s WHERE s.merged_into_id IS NULL ORDER BY s.id`)
 	if err != nil {
 		supplierError(c, err)
 		return
@@ -100,11 +102,16 @@ func (h *UpstreamSupplierHandler) List(c *gin.Context) {
 	items := []manualSupplier{}
 	for rows.Next() {
 		var s manualSupplier
-		if err = rows.Scan(&s.ID, &s.Name, &s.BaseURL, &s.RechargeURL, &s.Balance, &s.Notes, &s.CreatedAt, &s.UpdatedAt, &s.AccountCount); err != nil {
+		var gateways []byte
+		if err = rows.Scan(&s.ID, &s.Name, &s.BaseURL, &s.RechargeURL, &s.Balance, &s.Notes, &s.CreatedAt, &s.UpdatedAt, &gateways, &s.AccountCount); err != nil {
 			supplierError(c, err)
 			return
 		}
 		items = append(items, s)
+		if err = json.Unmarshal(gateways, &items[len(items)-1].GatewayURLs); err != nil {
+			supplierError(c, err)
+			return
+		}
 	}
 	if err = rows.Err(); err != nil {
 		supplierError(c, err)
@@ -115,11 +122,12 @@ func (h *UpstreamSupplierHandler) List(c *gin.Context) {
 
 func (h *UpstreamSupplierHandler) Save(c *gin.Context) {
 	var input struct {
-		Name        string   `json:"name"`
-		BaseURL     string   `json:"base_url"`
-		RechargeURL string   `json:"recharge_url"`
-		Balance     *float64 `json:"balance"`
-		Notes       string   `json:"notes"`
+		Name        string    `json:"name"`
+		BaseURL     string    `json:"base_url"`
+		RechargeURL string    `json:"recharge_url"`
+		Balance     *float64  `json:"balance"`
+		Notes       string    `json:"notes"`
+		GatewayURLs *[]string `json:"gateway_urls"`
 	}
 	if !supplierRequest(c, &input) {
 		return
@@ -139,15 +147,25 @@ func (h *UpstreamSupplierHandler) Save(c *gin.Context) {
 		return
 	}
 	var id int64
+	var gatewayPayload any
+	if input.GatewayURLs != nil {
+		gateways, normalizeErr := normalizeSupplierGateways(input.BaseURL, *input.GatewayURLs)
+		if normalizeErr != nil {
+			supplierError(c, normalizeErr)
+			return
+		}
+		encoded, _ := json.Marshal(gateways)
+		gatewayPayload = string(encoded)
+	}
 	if c.Param("supplierID") == "" {
-		err = h.db.QueryRowContext(c.Request.Context(), `INSERT INTO manual_upstream_suppliers(name,base_url,recharge_url,balance,notes) VALUES($1,$2,$3,$4,$5) RETURNING id`, input.Name, input.BaseURL, input.RechargeURL, input.Balance, input.Notes).Scan(&id)
+		err = h.db.QueryRowContext(c.Request.Context(), `INSERT INTO manual_upstream_suppliers(name,base_url,recharge_url,balance,notes,gateway_urls) VALUES($1,$2,$3,$4,$5,COALESCE($6::jsonb,'[]'::jsonb)) RETURNING id`, input.Name, input.BaseURL, input.RechargeURL, input.Balance, input.Notes, gatewayPayload).Scan(&id)
 	} else {
 		var ok bool
 		id, ok = supplierParam(c)
 		if !ok {
 			return
 		}
-		err = h.db.QueryRowContext(c.Request.Context(), `UPDATE manual_upstream_suppliers SET name=$2,base_url=$3,recharge_url=$4,balance=$5,notes=$6,updated_at=NOW() WHERE id=$1 RETURNING id`, id, input.Name, input.BaseURL, input.RechargeURL, input.Balance, input.Notes).Scan(&id)
+		err = h.db.QueryRowContext(c.Request.Context(), `UPDATE manual_upstream_suppliers SET name=$2,base_url=$3,recharge_url=$4,balance=$5,notes=$6,gateway_urls=COALESCE($7::jsonb,gateway_urls),updated_at=NOW() WHERE id=$1 AND merged_into_id IS NULL RETURNING id`, id, input.Name, input.BaseURL, input.RechargeURL, input.Balance, input.Notes, gatewayPayload).Scan(&id)
 	}
 	if err != nil {
 		supplierError(c, err)
@@ -168,7 +186,7 @@ func (h *UpstreamSupplierHandler) locked(c *gin.Context) (*sql.Tx, int64, string
 		return nil, 0, "", err
 	}
 	var base string
-	err = tx.QueryRowContext(c.Request.Context(), `SELECT base_url FROM manual_upstream_suppliers WHERE id=$1 FOR UPDATE`, id).Scan(&base)
+	err = tx.QueryRowContext(c.Request.Context(), `SELECT base_url FROM manual_upstream_suppliers WHERE id=$1 AND merged_into_id IS NULL FOR UPDATE`, id).Scan(&base)
 	if err != nil {
 		_ = tx.Rollback()
 		return nil, 0, "", err
@@ -196,6 +214,14 @@ func (h *UpstreamSupplierHandler) Delete(c *gin.Context) {
 		response.Error(c, 409, "请先解除或删除供应商下的本地 Key 账号")
 		return
 	}
+	if err = tx.QueryRowContext(c.Request.Context(), `SELECT COUNT(*) FROM manual_upstream_suppliers WHERE merged_into_id=$1`, id).Scan(&count); err != nil {
+		supplierError(c, err)
+		return
+	}
+	if count > 0 {
+		response.Error(c, 409, "此供应商保留已合并的来源记录，不能直接删除")
+		return
+	}
 	if _, err = tx.ExecContext(c.Request.Context(), `DELETE FROM manual_upstream_suppliers WHERE id=$1`, id); err == nil {
 		err = tx.Commit()
 	}
@@ -212,16 +238,22 @@ func (h *UpstreamSupplierHandler) Accounts(c *gin.Context) {
 		return
 	}
 	var base string
-	if err := h.db.QueryRowContext(c.Request.Context(), `SELECT base_url FROM manual_upstream_suppliers WHERE id=$1`, id).Scan(&base); err != nil {
+	var gatewayJSON []byte
+	if err := h.db.QueryRowContext(c.Request.Context(), `SELECT base_url,gateway_urls FROM manual_upstream_suppliers WHERE id=$1 AND merged_into_id IS NULL`, id).Scan(&base, &gatewayJSON); err != nil {
 		supplierError(c, err)
 		return
 	}
 	candidates := c.Query("candidates") == "true"
 	query := `SELECT id FROM accounts WHERE deleted_at IS NULL AND type='apikey' AND extra->>'manual_supplier_id'=$1 ORDER BY id DESC`
-	argument := strconv.FormatInt(id, 10)
+	var argument any = strconv.FormatInt(id, 10)
 	if candidates {
-		query = `SELECT id FROM accounts WHERE deleted_at IS NULL AND type='apikey' AND COALESCE(extra->>'manual_supplier_id','')='' AND RTRIM(credentials->>'base_url','/')=$1 ORDER BY id DESC`
-		argument = base
+		gateways, decodeErr := supplierGatewayVariants(base, gatewayJSON)
+		if decodeErr != nil {
+			supplierError(c, decodeErr)
+			return
+		}
+		query = `SELECT id FROM accounts WHERE deleted_at IS NULL AND type='apikey' AND COALESCE(extra->>'manual_supplier_id','')='' AND RTRIM(credentials->>'base_url','/')=ANY($1::text[]) ORDER BY id DESC`
+		argument = pq.Array(gateways)
 	}
 	rows, err := h.db.QueryContext(c.Request.Context(), query, argument)
 	if err != nil {
@@ -296,6 +328,12 @@ func (h *UpstreamSupplierHandler) CreateAccount(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback()
+	if requested, _ := req.Credentials["base_url"].(string); requested != "" && requested != base {
+		if base, err = supplierAccountGateway(c.Request.Context(), tx, id, base, requested); err != nil {
+			supplierError(c, err)
+			return
+		}
+	}
 	if err = prepareSupplierAccount(&req, id, base); err != nil {
 		supplierError(c, err)
 		return
@@ -363,13 +401,13 @@ func (h *UpstreamSupplierHandler) Associate(c *gin.Context) {
 		return
 	}
 	raw, _ := account.Credentials["base_url"].(string)
-	accountBase, err := supplierURL(raw, false)
-	if account.Type != service.AccountTypeAPIKey || err != nil || accountBase != base {
+	accountBase, err := supplierAccountGateway(c.Request.Context(), tx, id, base, raw)
+	if account.Type != service.AccountTypeAPIKey || err != nil {
 		response.BadRequest(c, "只能关联使用该供应商网关地址的本地 Key 账号")
 		return
 	}
 	// Compare-and-set prevents two suppliers concurrently taking one account.
-	result, err := tx.ExecContext(c.Request.Context(), `UPDATE accounts SET extra=COALESCE(extra,'{}'::jsonb)||jsonb_build_object('manual_supplier_id',$2::text),updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL AND COALESCE(extra->>'manual_supplier_id','')=''`, input.AccountID, strconv.FormatInt(id, 10))
+	result, err := tx.ExecContext(c.Request.Context(), `UPDATE accounts SET extra=COALESCE(extra,'{}'::jsonb)||jsonb_build_object('manual_supplier_id',$2::text),updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL AND type='apikey' AND COALESCE(extra->>'manual_supplier_id','')='' AND RTRIM(credentials->>'base_url','/')=$3`, input.AccountID, strconv.FormatInt(id, 10), accountBase)
 	if err == nil {
 		var n int64
 		n, err = result.RowsAffected()

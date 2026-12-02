@@ -40,7 +40,10 @@
       </template>
       <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs dark:bg-dark-700">
         <p class="text-gray-500 dark:text-dark-400">{{ t('upstreamSuppliers.inheritedURL') }}</p>
-        <p class="mt-1 break-all font-mono text-gray-700 dark:text-dark-200">{{ supplier.base_url }}</p>
+        <select v-if="gatewayOptions.length > 1" v-model="form.gateway" :aria-label="t('upstreamSuppliers.gateway')" class="input mt-2 font-mono text-sm">
+          <option v-for="url in gatewayOptions" :key="url" :value="url">{{ url }}</option>
+        </select>
+        <p v-else class="mt-1 break-all font-mono text-gray-700 dark:text-dark-200">{{ supplier.base_url }}</p>
       </div>
       <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
     </form>
@@ -52,29 +55,26 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
-import suppliersAPI, { type UpstreamSupplier } from '@/api/admin/upstreamSuppliers'
+import suppliersAPI, { supplierGateways, supplierPlatforms, type UpstreamSupplier } from '@/api/admin/upstreamSuppliers'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { Account, AccountPlatform, AdminGroup } from '@/types'
 
 const props = defineProps<{ show: boolean; supplier: UpstreamSupplier; groups: AdminGroup[] }>()
 const emit = defineEmits<{ close: []; created: [account: Account] }>()
 const { t } = useI18n()
-const platforms: { id: AccountPlatform; label: string }[] = [
-  { id: 'openai', label: 'GPT / OpenAI' }, { id: 'anthropic', label: 'Claude' },
-  { id: 'gemini', label: 'Gemini' }, { id: 'grok', label: 'Grok' },
-  { id: 'kimi', label: 'Kimi' }, { id: 'zhipu', label: 'GLM' }, { id: 'deepseek', label: 'DeepSeek' }
-]
-const form = reactive({ name: '', key: '', platform: '' as AccountPlatform | '', group_ids: [] as number[], rate: 1, concurrency: 10 })
+const platforms = supplierPlatforms
+const gatewayOptions = computed(() => supplierGateways(props.supplier))
+const form = reactive({ name: '', key: '', platform: '' as AccountPlatform | '', group_ids: [] as number[], rate: 1, concurrency: 10, gateway: props.supplier.base_url })
 const saving = ref(false)
 const error = ref('')
 watch(() => props.show, show => {
   if (!show) { form.key = ''; return }
-  Object.assign(form, { name: '', key: '', platform: '', group_ids: [], rate: 1, concurrency: 10 })
+  Object.assign(form, { name: '', key: '', platform: '', group_ids: [], rate: 1, concurrency: 10, gateway: props.supplier.base_url })
   error.value = ''
 })
 function selectPlatform(platform: AccountPlatform) {
@@ -91,7 +91,7 @@ async function submit() {
   try {
     const account = await suppliersAPI.createAccount(props.supplier.id, {
       name: form.name.trim(), platform: form.platform, type: 'apikey',
-      credentials: { api_key: form.key.trim() }, group_ids: form.group_ids,
+      credentials: { api_key: form.key.trim(), base_url: form.gateway }, group_ids: form.group_ids,
       concurrency: form.concurrency, priority: 1, rate_multiplier: form.rate
     })
     form.key = ''

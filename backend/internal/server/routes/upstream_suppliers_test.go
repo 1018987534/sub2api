@@ -32,6 +32,7 @@ func TestManualSupplierRoutesRequireAdminLogin(t *testing.T) {
 			registerUpstreamSupplierRoutes(group, &handler.Handlers{Admin: &handler.AdminHandlers{UpstreamSupplier: adminhandler.NewUpstreamSupplierHandler(nil, nil)}})
 			for _, endpoint := range []struct{ method, path string }{
 				{"GET", ""}, {"POST", ""}, {"PUT", "/1"}, {"DELETE", "/1"},
+				{"POST", "/1/merge"},
 				{"GET", "/1/accounts"}, {"POST", "/1/accounts"}, {"POST", "/1/associations"}, {"DELETE", "/1/associations/2"},
 			} {
 				w := httptest.NewRecorder()
