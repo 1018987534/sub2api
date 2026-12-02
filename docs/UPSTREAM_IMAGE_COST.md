@@ -30,6 +30,16 @@ cost accounting; apply currency/credit conversion before entering them. The
 account's upstream payment fee is added once, so do not include it a second
 time in the base price or image multiplier.
 
+Publishing this feature does not populate any account's image prices. An empty
+`image_cost_pricing` deliberately keeps the legacy formula, including a token
+multiplier applied to the customer image base price. For example, a customer
+price of $0.005 and an effective token rate of 0.004072 still produce
+$0.00002036 until an independent image rule is configured. A confirmed net
+cost of $0.004 per image uses base price 0.004 and image multiplier 1; an
+existing 1.8% payment fee then produces $0.004072 per successful image. Use
+equal size-tier prices only when the supplier charges the same amount for
+those tiers.
+
 ## Calculation and precedence
 
 `applyAccountImageCost` applies only to successful per-image/per-request image
@@ -65,19 +75,30 @@ are unchanged.
 ## Migration and release
 
 Migration `258_account_image_cost_pricing.sql` adds the nullable batch snapshot
-and widens account-rate snapshots to `numeric(20,12)` so a rate such as
-`0.004072` survives persistence. It preserves stored historical values.
+and removes the numeric precision/scale constraint from account-rate snapshots
+so a rate such as `0.004072` survives persistence. Migration 260 applies the
+same unconstrained `NUMERIC` type to environments that executed the original
+258 with `numeric(20,12)`. Both preserve stored historical values.
 
-The usage-log column alteration may need a table lock/rewrite. The migration
-uses a 5-second lock timeout and a 10-minute statement timeout. Review table
-size and choose the release window before applying it to production. An old
-application can read the widened column; application rollback does not shrink
-the schema or remove already-recorded snapshots. No production data repair is
-part of the application migration.
+Removing this constraint is a metadata change; increasing the scale would
+rewrite the usage table. The current migrations use a 5-second lock timeout
+and a 30-second statement timeout. Check the actual pending SQL and locks
+before release. An old application can read the unconstrained column;
+application rollback does not shrink the schema or remove already-recorded
+snapshots. No production data repair is part of the application migration.
 
 Apply only verified supplier image prices when enabling the feature. Historical
 cost corrections require the rules that applied at the time and a separate
 reviewable difference report; do not recalculate historical customer debits.
+
+After enabling a price, read the account back through the admin API and check
+a new successful image request through `/api/v1/admin/usage`. Its
+`account_stats_cost` must contain the upstream image base, and that base times
+`account_rate_multiplier` must match the confirmed cost and existing payment
+fee. Also check the stored usage row and the unchanged customer debit. A
+deployed version, saved setting or old usage row alone does not establish that
+new billing is correct. Old rows remain snapshots until a separately reviewed
+historical correction is authorized.
 
 ## Verification
 
