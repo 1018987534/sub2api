@@ -736,9 +736,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		// Supplier association is maintained by its own admin endpoints. Ignore
 		// stale account-editor snapshots, including after an unlink operation.
 		delete(normalizedExtra, "manual_supplier_id")
+		delete(normalizedExtra, UpstreamModelSyncEnabledKey)
+		delete(normalizedExtra, UpstreamModelSyncSnapshotKey)
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		for _, key := range []string{
 			"manual_supplier_id",
+			UpstreamModelSyncEnabledKey,
+			UpstreamModelSyncSnapshotKey,
 			"quota_used",
 			"quota_daily_used",
 			"quota_daily_start",
@@ -1031,6 +1035,8 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	updates = MergeOpenAICodexTicketExtra(updates, nil)
 	updates = sanitizedCodexFingerprintExtraUpdates(updates)
 	updates = stripOpenAIAutoResetCreditManagedExtra(updates, true)
+	delete(updates, UpstreamModelSyncEnabledKey)
+	delete(updates, UpstreamModelSyncSnapshotKey)
 	delete(updates, UpstreamBillingProbeEnabledExtraKey)
 	delete(updates, UpstreamBillingRateSyncEnabledExtraKey)
 	delete(updates, UpstreamBillingRateConversionRatioExtraKey)

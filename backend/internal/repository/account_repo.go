@@ -66,6 +66,7 @@ var schedulerNeutralExtraKeyPrefixes = []string{
 	"upstream_billing_probe",
 	"upstream_billing_rate_sync",
 	"upstream_billing_group_sync",
+	"upstream_model_sync",
 	"ollama_cloud_usage",
 }
 
@@ -534,6 +535,9 @@ func (r *accountRepository) updateLockedAccount(
 		return nil, err
 	}
 	account.Extra = extra
+	if err := r.preserveAutomaticModelMapping(ctx, client, account); err != nil {
+		return nil, err
+	}
 	if settings.RateMultiplier == nil && synchronizedRate != nil {
 		settings.RateMultiplier = synchronizedRate
 		account.RateMultiplier = synchronizedRate
@@ -763,6 +767,12 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	extra := service.MergeOpenAICodexTicketExtra(copyJSONMap(normalizeJSONMap(account.Extra)), currentExtra)
+	for _, key := range []string{"manual_supplier_id", service.UpstreamModelSyncEnabledKey, service.UpstreamModelSyncSnapshotKey} {
+		delete(extra, key)
+		if value, exists := currentExtra[key]; exists {
+			extra[key] = value
+		}
+	}
 	for _, key := range []string{
 		service.UpstreamBillingProbeEnabledExtraKey,
 		service.UpstreamBillingRateSyncEnabledExtraKey,

@@ -8,8 +8,12 @@
 
 - 主列表只显示已关联的本地账号，不访问或导入供应商侧的 Key。
 - 「关联已有账号」只提供使用同一网关地址、尚未关联供应商的本地 Key。
-- 模型类型先选，分组按类型筛选；默认模型限制为空，GPT / Claude 开启透传。
+- 模型类型先选，分组按类型筛选；供应商关联的 Key 默认自动跟随上游模型，GPT / Claude 开启透传。
 - 余额和倍率手动维护；此流程不登录供应商、不创建上游 Key、不自动探测倍率。
+- 「自动跟随上游」开关立即保存；每 30 分钟用账号已保存的 Key 和地址读取上游模型，每分钟分批处理到期账号。
+- 「立即同步」将上游模型直接保存到本地白名单。普通的「同步上游支持的模型」仍只向编辑表单追加模型。
+- 自动跟随移除下架的白名单项，加入新模型，并保留显式自定义映射。超时、错误或空列表保留原模型，显示最近失败状态。
+- 单账号可显式关闭自动跟随，关闭后再手动编辑模型。解除供应商关联后，未设置独立开关的账号不再自动同步。
 - 编辑和启停复用现有账号功能。Key 的更新在现有账号编辑窗完成。
 - 供应商改地址只影响之后新增的账号；已有账号可在编辑窗单独修改。
 - 解除关联保留账号、分组和调度状态。供应商下仍有账号时拒绝删除供应商。
@@ -21,6 +25,11 @@
 - 独立路由：`internal/server/routes/upstream_suppliers.go`，只接受管理员 JWT 登录会话。
 - 账号关联：`accounts.extra.manual_supplier_id`，不改变原账号 schema、凭证或调度流程。
 - 原账号更新只增加该关联字段的保留规则，避免编辑窗旧快照覆盖或恢复已解除的关联。
+- 自动跟随配置：`accounts.extra.upstream_model_sync_enabled`；缺省时按供应商关联启用。最近结果放在 `upstream_model_sync`，无新增迁移。
+- 模型同步由 `AccountModelSyncService` 在主控运行，最多每批 20 个、并行 4 个、单次最多 30 秒。手动和自动使用相同保存逻辑。
+- 保存时比对账号类型、平台、完整凭证、代理 ID、关联、开关及前次结果；变化时拒绝旧请求。模型更新和调度通知在同一事务提交。
+- 通用账号编辑在行锁下保留最新关联、开关及同步结果；自动跟随开启时也保留最新模型，防止旧编辑窗覆盖。
+- `PUT /api/v1/admin/accounts/:id/models/auto-sync` 接受 `{ "enabled": true/false }`；`POST /api/v1/admin/accounts/:id/models/sync` 立即同步。两者返回更新后的账号。
 - 前端独立页面与表单组件；原有组件只添加菜单、路由、语言包和依赖装配入口。
 
 ## 验证
@@ -28,6 +37,23 @@
 在 backend 运行 `go test ./internal/handler/admin ./internal/server/routes ./internal/server/middleware`，
 以及 `go test ./internal/service -run TestUpdateAccountPreservesCurrentManualSupplierAssociation`。
 在 frontend 运行 `pnpm run build`。
+
+自动跟随定向验证：
+
+```sh
+cd backend
+go test ./internal/service -run 'TestAutomaticModelSync|TestAccountModelSync'
+cd ../frontend
+pnpm exec vitest run src/components/account/__tests__/AccountModelSyncControls.spec.ts
+```
+
+已安装 PostgreSQL 18 的开发机可在仓库根运行
+`bash ops/manual-upstream-suppliers/test-model-sync-postgres.sh`。
+脚本启动仅监听临时 Unix socket 的独立数据库，执行正式迁移并验证并发保护、失败保留、旧编辑窗和调度事务，结束后清理。
+可通过 `MODEL_SYNC_PG_BIN` 指定 PostgreSQL 工具目录；不访问业务数据库。
+
+Wire 生成工具用独立固定版本执行：在 `backend/cmd/server` 运行
+`go run github.com/google/wire/cmd/wire@v0.7.0`，避免普通 `go generate` 缺工具间接依赖的校验和。
 
 使用隔离的本地数据库检查供应商增改删、Key 自动使用供应商 URL、模型类型及分组、
 账号编辑与启停、已有账号关联与解除。普通用户和未登录请求必须被拒绝。
