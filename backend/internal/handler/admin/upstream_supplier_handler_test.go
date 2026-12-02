@@ -1,9 +1,25 @@
 package admin
 
 import (
+	"encoding/json"
 	"github.com/stretchr/testify/require"
 	"testing"
 )
+
+func TestManualSupplierGatewayAliases(t *testing.T) {
+	aliases, err := normalizeSupplierGateways("https://main.invalid", []string{" https://alias.invalid/ ", "https://alias.invalid", "https://main.invalid", ""})
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://alias.invalid"}, aliases)
+	raw, err := json.Marshal(aliases)
+	require.NoError(t, err)
+	variants, err := supplierGatewayVariants("https://main.invalid/v1", raw)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"https://main.invalid", "https://main.invalid/v1", "https://alias.invalid", "https://alias.invalid/v1"}, variants)
+	_, err = normalizeSupplierGateways("https://main.invalid", []string{"https://user:secret@bad.invalid"})
+	require.Error(t, err)
+	_, err = supplierGatewayVariants("https://main.invalid", []byte(`{"not":"an array"}`))
+	require.Error(t, err)
+}
 
 func TestManualSupplierURL(t *testing.T) {
 	for _, raw := range []string{"javascript:alert(1)", "//example.com", "https://user:password@example.com", "https://example.com#fragment", "https://example.com?token=secret", ""} {

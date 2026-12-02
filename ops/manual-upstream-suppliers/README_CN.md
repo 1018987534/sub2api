@@ -7,7 +7,12 @@
 ## 使用规则
 
 - 主列表只显示已关联的本地账号，不访问或导入供应商侧的 Key。
-- 「关联已有账号」只提供使用同一网关地址、尚未关联供应商的本地 Key。
+- 「关联已有账号」只提供使用本供应商已配置网关、尚未关联供应商的本地 Key；根地址和对应 `/v1` 地址可匹配，实际账号地址不变。
+- 同一供应商可以配置主网关和最多 16 个备用网关。新增 Key 可选具体网关，服务端验证该地址属于供应商配置。
+- 「合并供应商」把来源账号关联与网关转到目标，来源元数据保留为归档；保留目标余额、名称、备注和充值链接，原账号的凭证、分组、倍率、模型及调度不变。相同合并请求可重试，失败整体回滚。
+- 供应商数量由业务身份决定；多个域名、子域名或 API 路径不自动代表多家供应商，特别是用户已确认同一供应商时。
+- 列表按模型类型筛选，可与账号或分组搜索叠加，并显示筛选后数量。
+- 账号操作复用账号管理的连接测试、定时测试、统计、复制、恢复状态和重置额度；本地调度开关、编辑、解除关联与删除直接可用，删除前确认。
 - 模型类型先选，分组按类型筛选；供应商关联的 Key 默认自动跟随上游模型，GPT / Claude 开启透传。
 - 余额和倍率手动维护；此流程不登录供应商、不创建上游 Key、不自动探测倍率。
 - 「自动跟随上游」开关立即保存；每 30 分钟用账号已保存的 Key 和地址读取上游模型，每分钟分批处理到期账号。
@@ -21,6 +26,7 @@
 ## 代码边界
 
 - 独立表：迁移 `259_manual_upstream_suppliers.sql`。
+- 迁移 `261_manual_upstream_supplier_gateways.sql` 只扩展供应商小表的 `gateway_urls` 和 `merged_into_id`，不改账号凭证和历史用量。
 - 独立处理器：`internal/handler/admin/upstream_supplier_handler.go`。
 - 独立路由：`internal/server/routes/upstream_suppliers.go`，只接受管理员 JWT 登录会话。
 - 账号关联：`accounts.extra.manual_supplier_id`，不改变原账号 schema、凭证或调度流程。
@@ -50,6 +56,7 @@ pnpm exec vitest run src/components/account/__tests__/AccountModelSyncControls.s
 已安装 PostgreSQL 18 的开发机可在仓库根运行
 `bash ops/manual-upstream-suppliers/test-model-sync-postgres.sh`。
 脚本启动仅监听临时 Unix socket 的独立数据库，执行正式迁移并验证并发保护、失败保留、旧编辑窗和调度事务，结束后清理。
+同时验证供应商合并、重复请求、错误回滚、备用网关匹配及新增 Key 使用选定地址。
 可通过 `MODEL_SYNC_PG_BIN` 指定 PostgreSQL 工具目录；不访问业务数据库。
 
 Wire 生成工具用独立固定版本执行：在 `backend/cmd/server` 运行

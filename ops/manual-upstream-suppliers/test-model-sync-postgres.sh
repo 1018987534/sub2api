@@ -29,4 +29,4 @@ fi
 "$task_pg_bin/createdb" -h "$task_pg_dir/socket" -p 55487 -U "$task_pg_user" sub2api_model_sync_test
 cd "$task_repo_root/backend"
 export SUB2API_MODEL_SYNC_TEST_DSN="host=$task_pg_dir/socket port=55487 user=$task_pg_user dbname=sub2api_model_sync_test sslmode=disable"
-go test ./internal/repository -run TestAccountModelSyncPostgres -count=1 -v
+go test ./internal/repository ./internal/handler/admin -run 'TestAccountModelSyncPostgres|TestManualSupplierPostgres' -count=1 -v

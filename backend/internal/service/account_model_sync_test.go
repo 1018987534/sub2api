@@ -35,6 +35,13 @@ func (r *modelSyncTestRepo) UpdateExtra(_ context.Context, _ int64, updates map[
 }
 
 func TestAutomaticModelSyncSupplierDefaultAndExplicitOverride(t *testing.T) {
+	t.Run("duplicate keeps following choice but starts with no old sync result", func(t *testing.T) {
+		copied, err := duplicateAccountExtra(map[string]any{UpstreamModelSyncSnapshotKey: map[string]any{"status": "ok"}, UpstreamModelSyncEnabledKey: false, "manual_supplier_id": "7"})
+		require.NoError(t, err)
+		require.NotContains(t, copied, UpstreamModelSyncSnapshotKey)
+		require.Equal(t, false, copied[UpstreamModelSyncEnabledKey])
+		require.Equal(t, "7", copied["manual_supplier_id"])
+	})
 	a := &Account{ID: 1, Type: AccountTypeAPIKey, Platform: PlatformDeepseek, Extra: map[string]any{"manual_supplier_id": "7"}}
 	require.True(t, AutomaticModelSyncEnabled(a))
 	a.Extra[UpstreamModelSyncEnabledKey] = false
