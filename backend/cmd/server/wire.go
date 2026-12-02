@@ -129,6 +129,7 @@ func provideCleanup(
 	intelligenceHandler *handler.IntelligenceHandler,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
+	accountModelSync *service.AccountModelSyncService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	auditLog *service.AuditLogService,
@@ -405,6 +406,12 @@ func provideCleanup(
 			{"UserPlatformQuotaUsageFlusher", func() error {
 				if quotaFlusher != nil {
 					quotaFlusher.Stop()
+				}
+				return nil
+			}},
+			{"AccountModelSyncService", func() error {
+				if accountModelSync != nil {
+					accountModelSync.Stop()
 				}
 				return nil
 			}},

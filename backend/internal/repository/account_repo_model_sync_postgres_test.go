@@ -1,0 +1,150 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// An explicitly supplied disposable local database keeps this acceptance test
+// runnable without Docker. Never point it at an application database.
+func TestAccountModelSyncPostgres(t *testing.T) {
+	dsn := os.Getenv("SUB2API_MODEL_SYNC_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SUB2API_MODEL_SYNC_TEST_DSN to a disposable local PostgreSQL database")
+	}
+	ctx := context.Background()
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	var name string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()").Scan(&name))
+	require.True(t, strings.HasPrefix(name, "sub2api_model_sync_test"), "disposable test database name required")
+	require.NoError(t, ApplyMigrations(ctx, db))
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	defer client.Close()
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	create := func(extra map[string]any) *service.Account {
+		row, err := client.Account.Create().SetName(t.Name()).SetPlatform(service.PlatformDeepseek).SetType(service.AccountTypeAPIKey).
+			SetCredentials(map[string]any{"api_key": "fixture", "base_url": "https://supplier.invalid/v1", "model_mapping": map[string]any{"old": "old"}}).
+			SetExtra(extra).SetRateMultiplier(0.06).SetConcurrency(3).SetPriority(2).SetStatus(service.StatusActive).SetSchedulable(false).Save(ctx)
+		require.NoError(t, err)
+		account, err := repo.GetByID(ctx, row.ID)
+		require.NoError(t, err)
+		return account
+	}
+	countEvents := func(id int64) int {
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM scheduler_outbox WHERE account_id=$1", id).Scan(&count))
+		return count
+	}
+	next := &service.UpstreamModelSyncSnapshot{Status: "ok", LastAttemptAt: time.Now().UTC(), NextSyncAt: time.Now().Add(30 * time.Minute).UTC(), ModelCount: 1}
+
+	t.Run("success survives stale editor and preserves business configuration", func(t *testing.T) {
+		stale := create(map[string]any{"manual_supplier_id": "7", "quota_used": 123.0})
+		applied, err := repo.ApplyModelSync(ctx, stale, map[string]string{"new": "new"}, next)
+		require.NoError(t, err)
+		require.True(t, applied)
+		require.Equal(t, 1, countEvents(stale.ID))
+		current, err := repo.GetByID(ctx, stale.ID)
+		require.NoError(t, err)
+		require.Equal(t, "fixture", current.Credentials["api_key"])
+		require.Equal(t, 123.0, current.Extra["quota_used"])
+		require.Equal(t, 0.06, *current.RateMultiplier)
+		require.False(t, current.Schedulable)
+		require.Equal(t, 3, current.Concurrency)
+		stale.Name = "edited after sync"
+		require.NoError(t, repo.Update(ctx, stale))
+		current, err = repo.GetByID(ctx, stale.ID)
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"new": "new"}, current.Credentials["model_mapping"])
+		require.Equal(t, "7", current.Extra["manual_supplier_id"])
+		require.Contains(t, current.Extra, service.UpstreamModelSyncSnapshotKey)
+		require.Equal(t, "edited after sync", current.Name)
+		// A snapshot from before the first sync must not overwrite its result.
+		applied, err = repo.ApplyModelSync(ctx, &service.Account{ID: stale.ID, Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": "https://supplier.invalid/v1", "model_mapping": map[string]any{"old": "old"}}, Extra: map[string]any{"manual_supplier_id": "7"}}, map[string]string{"stale": "stale"}, next)
+		require.NoError(t, err)
+		require.False(t, applied)
+	})
+
+	t.Run("concurrent identity settings and unlink reject network results", func(t *testing.T) {
+		for _, mutation := range []string{
+			`credentials=jsonb_set(credentials,'{base_url}','"https://changed.invalid"'::jsonb)`,
+			`credentials=jsonb_set(credentials,'{api_key}','"rotated-fixture"'::jsonb)`,
+			`credentials=jsonb_set(credentials,'{model_mapping}','{"manual":"manual"}'::jsonb)`,
+			`extra=extra||'{"upstream_model_sync_enabled":false}'::jsonb`,
+			`extra=extra-'manual_supplier_id'`,
+			`extra=extra||'{"upstream_model_sync":{"status":"newer"}}'::jsonb`,
+			`type='oauth'`,
+			`platform='openai'`,
+			`deleted_at=NOW()`,
+		} {
+			account := create(map[string]any{"manual_supplier_id": "7"})
+			_, err := db.ExecContext(ctx, "UPDATE accounts SET "+mutation+" WHERE id=$1", account.ID)
+			require.NoError(t, err)
+			applied, err := repo.ApplyModelSync(ctx, account, map[string]string{"from-stale-request": "from-stale-request"}, next)
+			require.NoError(t, err)
+			require.False(t, applied, mutation)
+			require.Zero(t, countEvents(account.ID))
+		}
+	})
+
+	t.Run("failure keeps models and does not schedule a model change", func(t *testing.T) {
+		a := create(map[string]any{"manual_supplier_id": "7", "unrelated": "keep"})
+		failed := &service.UpstreamModelSyncSnapshot{Status: "failed", NextSyncAt: time.Now().Add(30 * time.Minute).UTC()}
+		applied, err := repo.ApplyModelSync(ctx, a, nil, failed)
+		require.NoError(t, err)
+		require.True(t, applied)
+		current, err := repo.GetByID(ctx, a.ID)
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"old": "old"}, current.Credentials["model_mapping"])
+		require.Equal(t, "keep", current.Extra["unrelated"])
+		require.Zero(t, countEvents(a.ID))
+	})
+
+	t.Run("outbox failure rolls the whitelist back", func(t *testing.T) {
+		a := create(map[string]any{"manual_supplier_id": "7"})
+		_, err := db.ExecContext(ctx, "ALTER TABLE scheduler_outbox ADD CONSTRAINT model_sync_reject_event CHECK (account_id<>"+strconvModelSyncID(a.ID)+")")
+		require.NoError(t, err)
+		defer func() {
+			_, _ = db.ExecContext(ctx, "ALTER TABLE scheduler_outbox DROP CONSTRAINT model_sync_reject_event")
+		}()
+		applied, err := repo.ApplyModelSync(ctx, a, map[string]string{"new": "new"}, next)
+		require.Error(t, err)
+		require.False(t, applied)
+		current, err := repo.GetByID(ctx, a.ID)
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"old": "old"}, current.Credentials["model_mapping"])
+		require.NotContains(t, current.Extra, service.UpstreamModelSyncSnapshotKey)
+	})
+
+	t.Run("due scan honors defaults overrides and batch bound", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, `UPDATE accounts SET extra=extra||'{"upstream_model_sync_enabled":false}'::jsonb`)
+		require.NoError(t, err)
+		expected := map[int64]bool{}
+		for range 21 {
+			a := create(map[string]any{"manual_supplier_id": "7"})
+			expected[a.ID] = true
+		}
+		create(map[string]any{"manual_supplier_id": "7", service.UpstreamModelSyncEnabledKey: false})
+		create(map[string]any{})
+		ids, err := repo.ListDueModelSyncAccounts(ctx, time.Now().UTC(), 1000)
+		require.NoError(t, err)
+		require.Len(t, ids, 20)
+		for _, id := range ids {
+			require.True(t, expected[id])
+		}
+	})
+}
+
+func strconvModelSyncID(id int64) string { return strconv.FormatInt(id, 10) }

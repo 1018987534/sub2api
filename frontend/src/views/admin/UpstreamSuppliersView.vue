@@ -44,7 +44,7 @@
             <div class="overflow-x-auto" :aria-busy="accountsLoading">
               <table class="supplier-table w-full whitespace-nowrap text-left text-sm">
                 <thead class="border-b border-gray-200 bg-gray-50 text-xs font-medium text-gray-500 dark:border-dark-700 dark:bg-dark-900/30 dark:text-dark-400">
-                  <tr><th>{{ t('upstreamSuppliers.localAccount') }}</th><th>{{ t('upstreamSuppliers.modelType') }}</th><th>{{ t('upstreamSuppliers.localGroups') }}</th><th>{{ t('upstreamSuppliers.rate') }}</th><th>{{ t('common.status') }}</th><th>{{ t('upstreamSuppliers.scheduling') }}</th><th>{{ t('common.actions') }}</th></tr>
+                  <tr><th>{{ t('upstreamSuppliers.localAccount') }}</th><th>{{ t('upstreamSuppliers.modelType') }}</th><th>{{ t('upstreamSuppliers.localGroups') }}</th><th>{{ t('upstreamSuppliers.rate') }}</th><th>{{ t('upstreamSuppliers.models') }}</th><th>{{ t('common.status') }}</th><th>{{ t('upstreamSuppliers.scheduling') }}</th><th>{{ t('common.actions') }}</th></tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
                   <tr v-for="account in pageAccounts" :key="account.id" class="hover:bg-gray-50/70 dark:hover:bg-dark-700/40">
@@ -52,11 +52,12 @@
                     <td><span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-dark-200" :title="platformLabel(account.platform)" role="img" :aria-label="platformLabel(account.platform)"><PlatformIcon :platform="account.platform" size="md" /></span></td>
                     <td><div class="flex max-w-64 flex-wrap gap-1"><GroupBadge v-for="group in account.groups" :key="group.id" :name="group.name" :platform="group.platform" /><span v-if="!account.group_ids?.length" class="text-gray-400">—</span></div></td>
                     <td class="tabular-nums text-gray-700 dark:text-dark-200">{{ account.rate_multiplier }}x</td>
+                    <td><AccountModelSyncControls :account="account" compact @updated="modelSyncUpdated" /></td>
                     <td><StatusBadge :status="account.status" :label="t(`common.${account.status}`)" /></td>
                     <td><button role="switch" :aria-checked="account.schedulable" :aria-label="`${account.name} · ${t('upstreamSuppliers.scheduling')}`" :disabled="busyAccounts.has(account.id)" :class="['inline-flex items-center gap-2 rounded-md px-2 py-1 text-xs focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-50', account.schedulable ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300' : 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-dark-300']" :title="t(account.schedulable ? 'upstreamSuppliers.disable' : 'upstreamSuppliers.enable')" @click="toggleScheduling(account)"><span :class="['h-1.5 w-1.5 rounded-full', account.schedulable ? 'bg-emerald-500' : 'bg-gray-400']" />{{ t(account.schedulable ? 'upstreamSuppliers.enabled' : 'upstreamSuppliers.disabled') }}</button></td>
                     <td><div class="flex items-center gap-2"><button class="text-primary-600 hover:underline disabled:opacity-50 dark:text-primary-400" :disabled="busyAccounts.has(account.id) || !optionsReady" @click="editAccount(account)">{{ t('common.edit') }}</button><button class="text-gray-500 hover:underline dark:text-dark-300" :disabled="busyAccounts.has(account.id)" @click="confirmUnlink(account)">{{ t('upstreamSuppliers.unlink') }}</button><button :aria-label="`${t('upstreamSuppliers.deleteKey')} ${account.name}`" :title="t('upstreamSuppliers.deleteKey')" class="rounded p-1 text-gray-400 hover:text-red-600" :disabled="busyAccounts.has(account.id)" @click="confirmAccountDelete(account)"><Icon name="trash" size="sm" /></button></div></td>
                   </tr>
-                  <tr v-if="!pageAccounts.length"><td colspan="7" class="!py-16 text-center"><p class="font-medium text-gray-700 dark:text-dark-200">{{ accountsLoading ? t('common.loading') : t(search ? 'upstreamSuppliers.noMatches' : 'upstreamSuppliers.noKeys') }}</p><p v-if="!search && !accountsLoading" class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ t('upstreamSuppliers.noKeysHint') }}</p></td></tr>
+                  <tr v-if="!pageAccounts.length"><td colspan="8" class="!py-16 text-center"><p class="font-medium text-gray-700 dark:text-dark-200">{{ accountsLoading ? t('common.loading') : t(search ? 'upstreamSuppliers.noMatches' : 'upstreamSuppliers.noKeys') }}</p><p v-if="!search && !accountsLoading" class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ t('upstreamSuppliers.noKeysHint') }}</p></td></tr>
                 </tbody>
               </table>
             </div>
@@ -97,6 +98,7 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import EditAccountModal from '@/components/account/EditAccountModal.vue'
+import AccountModelSyncControls from '@/components/account/AccountModelSyncControls.vue'
 import SupplierFormDialog from '@/components/account/SupplierFormDialog.vue'
 import SupplierKeyDialog from '@/components/account/SupplierKeyDialog.vue'
 import suppliersAPI, { type UpstreamSupplier } from '@/api/admin/upstreamSuppliers'
@@ -180,6 +182,7 @@ async function accountCreated() {
   app.showSuccess(t('upstreamSuppliers.created'))
   await reload()
 }
+function modelSyncUpdated(account: Account) { accounts.value = accounts.value.map(a => a.id === account.id ? account : a) }
 function accountUpdated(account: Account) {
   accounts.value = accounts.value.map(a => a.id === account.id ? account : a)
   editingAccount.value = null
