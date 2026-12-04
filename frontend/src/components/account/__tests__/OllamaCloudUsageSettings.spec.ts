@@ -51,7 +51,7 @@ const detailedState = (plan = 'max'): OllamaCloudUsageState => state({
       plan,
       five_hour: { used_percent: 5.6, reset_at: '2026-07-23T03:00:00Z' },
       seven_day: { used_percent: 14.2, reset_at: '2026-07-29T00:00:00Z' },
-      balance: '0coin',
+      balance: '0 coins',
       models: [
         { model: 'gpt-oss:120b-cloud', window: 'five_hour', requests: 2 },
         { model: 'gpt-oss:120b-cloud', window: 'seven_day', requests: 12 }
@@ -144,7 +144,7 @@ describe('OllamaCloudUsageSettings', () => {
 
     const details = wrapper.get('[data-testid="ollama-cloud-usage-details"]')
     expect(details.text()).toContain('max')
-    expect(details.text()).toContain('0coin')
+    expect(details.text()).toContain('0 coins')
     expect(details.text()).toContain('5h gpt-oss:120b-cloud: 2')
     expect(details.text()).toContain('7d gpt-oss:120b-cloud: 12')
     expect(details.text()).toContain('admin.accounts.ollamaCloud.ok')

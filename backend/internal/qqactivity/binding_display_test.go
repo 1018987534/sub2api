@@ -10,9 +10,9 @@ import (
 )
 
 func TestBindingDisplayCoinUnits(t *testing.T) {
-	old := BindingDisplay{GroupNumber: "12345678", ActivityTitle: "$2 活动", ActivityText: "$2 体验额度；$2 邀请余额", BindingIntro: "$2 新人体验额度", BindingNote: "保留 $HOME 和 2coin 文案。"}
+	old := BindingDisplay{GroupNumber: "12345678", ActivityTitle: "$2 活动", ActivityText: "$2 体验额度；$2 邀请余额", BindingIntro: "$2 新人体验额度", BindingNote: "保留 $HOME 和 2 coins 文案。"}
 	got := coinBindingDisplay(old)
-	if got.GroupNumber != old.GroupNumber || got.ActivityTitle != "2coin 活动" || got.ActivityText != "2coin 体验额度；2coin 邀请余额" || got.BindingIntro != "2coin 新人体验额度" || got.BindingNote != old.BindingNote {
+	if got.GroupNumber != old.GroupNumber || got.ActivityTitle != "2 coins 活动" || got.ActivityText != "2 coins 体验额度；2 coins 邀请余额" || got.BindingIntro != "2 coins 新人体验额度" || got.BindingNote != old.BindingNote {
 		t.Fatalf("legacy display conversion changed content: %+v", got)
 	}
 	if coinBindingDisplay(got) != got || old.ActivityTitle != "$2 活动" {
@@ -43,7 +43,7 @@ func TestPostgresBindingDisplay(t *testing.T) {
 	unbound := autoAdd(t, db, "other@example.test", "")
 	autoInitialize(t, s, "12345678")
 	config, err := s.Config(ctx)
-	if err != nil || config.BindingDisplay.GroupNumber != "87654321" || !strings.Contains(config.BindingDisplay.ActivityText, "2coin") {
+	if err != nil || config.BindingDisplay.GroupNumber != "87654321" || !strings.Contains(config.BindingDisplay.ActivityText, "2 coins") {
 		t.Fatalf("registered group/default copy unavailable: %+v %v", config, err)
 	}
 	for _, id := range []int64{user, unbound} {

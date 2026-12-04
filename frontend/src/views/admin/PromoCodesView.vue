@@ -76,7 +76,7 @@
 
           <template #cell-bonus_amount="{ value }">
             <span class="text-sm font-medium text-gray-900 dark:text-white">
-              {{ value.toFixed(2) }}coin
+              {{ value.toFixed(2) }} coins
             </span>
           </template>
 
@@ -347,7 +347,7 @@
           </div>
           <div class="text-right">
             <span class="text-sm font-medium text-green-600 dark:text-green-400">
-              +{{ usage.bonus_amount.toFixed(2) }}coin
+              +{{ usage.bonus_amount.toFixed(2) }} coins
             </span>
           </div>
         </div>

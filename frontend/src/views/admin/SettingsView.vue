@@ -9192,7 +9192,7 @@
                 <div class="relative">
                   <span
                     class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400"
-                    >coin</span
+                    >coins</span
                   >
                   <input
                     v-model.number="form.balance_low_notify_threshold"

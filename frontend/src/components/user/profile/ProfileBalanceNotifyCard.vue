@@ -32,9 +32,9 @@
               min="0"
               step="0.01"
               class="input flex-1"
-              :placeholder="systemDefaultThreshold > 0 ? `${t('profile.balanceNotify.systemDefault')} ${systemDefaultThreshold}coin` : t('profile.balanceNotify.thresholdPlaceholder')"
+              :placeholder="systemDefaultThreshold > 0 ? `${t('profile.balanceNotify.systemDefault')} ${systemDefaultThreshold} coins` : t('profile.balanceNotify.thresholdPlaceholder')"
             />
-            <span class="text-gray-500">coin</span>
+            <span class="text-gray-500">coins</span>
             <button
               @click="handleThresholdUpdate"
               :disabled="savingThreshold"

@@ -189,7 +189,7 @@ const visibleRecentWinnerGroups = computed<Array<{ highlighted: boolean; winners
   return groups
 })
 
-function money(value: number): string { return `${Number(value || 0).toFixed(2)}coin` }
+function money(value: number): string { return `${Number(value || 0).toFixed(2)} coins` }
 function date(value: string): string {
   return new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
 }

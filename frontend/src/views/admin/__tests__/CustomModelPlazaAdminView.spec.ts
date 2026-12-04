@@ -54,7 +54,7 @@ describe('model plaza admin', () => {
     await wrapper.get(`[aria-label="customModelPlaza.edit: ${seed.id}"]`).trigger('click')
     const tiers = wrapper.findAll('fieldset').filter(el => el.find('legend').exists()).slice(1)
     expect(tiers.map(tier => tier.findAll('input').length)).toEqual([3, 3])
-    expect(tiers[1].findAll('input')[0].attributes('placeholder')).toBe('16.00coin')
+    expect(tiers[1].findAll('input')[0].attributes('placeholder')).toBe('16.00 coins')
     await tiers[1].findAll('input')[2].setValue('0')
     await wrapper.get('#plaza-model-form').trigger('submit')
     await flushPromises()

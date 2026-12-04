@@ -20,7 +20,7 @@
         <input id="supplier-recharge" v-model="form.recharge_url" type="url" class="input" placeholder="https://…" maxlength="2048" />
       </div>
       <div>
-        <label for="supplier-balance" class="input-label">{{ t('upstreamSuppliers.balance') }} · coin</label>
+        <label for="supplier-balance" class="input-label">{{ t('upstreamSuppliers.balance') }} · coins</label>
         <input id="supplier-balance" v-model="balance" type="number" step="any" class="input" />
         <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ t('upstreamSuppliers.balanceHint') }}</p>
       </div>

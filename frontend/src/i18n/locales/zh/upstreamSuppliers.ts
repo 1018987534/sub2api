@@ -24,7 +24,7 @@ export default {
   rechargeURL: '充值链接',
   recharge: '去充值',
   balance: '余额',
-  balanceHint: '手动记录供应商余额（coin），留空表示未记录。',
+  balanceHint: '手动记录供应商余额（coins），留空表示未记录。',
   notes: '备注',
   emptySuppliers: '还没有供应商',
   emptySuppliersHint: '先添加供应商，再填写 Key 并选择本地分组。',

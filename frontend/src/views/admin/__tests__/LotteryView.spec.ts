@@ -48,8 +48,8 @@ describe('Admin LotteryView progress control', () => {
     expect(viewSource).not.toContain('actor_join_max_seconds')
   })
 
-  it('labels balance amounts as coin', () => {
-    expect(viewSource.match(/>coin<\/span>/g)).toHaveLength(2)
+  it('labels balance amounts as coins', () => {
+    expect(viewSource.match(/>coins<\/span>/g)).toHaveLength(2)
     expect(viewSource).not.toContain('USD')
   })
 

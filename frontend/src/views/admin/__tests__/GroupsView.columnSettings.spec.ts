@@ -425,9 +425,9 @@ describe('admin GroupsView column settings', () => {
     const wrapper = await mountView()
     const text = wrapper.get('[data-test="usage-cell"]').text()
 
-    expect(text).toContain('Today1.25coin')
-    expect(text).toContain('Yesterday2.50coin')
-    expect(text).toContain('Total9.75coin')
+    expect(text).toContain('Today1.25 coins')
+    expect(text).toContain('Yesterday2.50 coins')
+    expect(text).toContain('Total9.75 coins')
     expect(text.indexOf('Today')).toBeLessThan(text.indexOf('Yesterday'))
     expect(text.indexOf('Yesterday')).toBeLessThan(text.indexOf('Total'))
   })

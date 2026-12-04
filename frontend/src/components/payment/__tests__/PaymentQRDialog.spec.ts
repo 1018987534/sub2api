@@ -73,7 +73,7 @@ describe('PaymentQRDialog currency display', () => {
     vi.useRealTimers()
   })
 
-  it('uses order currency for pay_amount and coin for credited amount', async () => {
+  it('uses order currency for pay_amount and coins for credited amount', async () => {
     const wrapper = mount(PaymentQRDialog, {
       props: {
         show: false,
@@ -99,7 +99,7 @@ describe('PaymentQRDialog currency display', () => {
     await flushPromises()
 
     expect(pollOrderStatus).toHaveBeenCalledWith(42)
-    expect(wrapper.text()).toContain('100.00coin')
+    expect(wrapper.text()).toContain('100.00 coins')
     expect(wrapper.text()).toContain('¥108.00')
   })
 })

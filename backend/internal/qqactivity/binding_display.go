@@ -12,7 +12,7 @@ var ErrBindingDisplay = errors.New("请检查展示文案：群号最多 200 字
 
 // Older installations store the fixed reward's dollar label in presentation copy.
 // Normalize that label when reading; campaign settings and reward amounts stay intact.
-var legacyRewardCoinLabel = strings.NewReplacer("$2 ", "2coin ")
+var legacyRewardCoinLabel = strings.NewReplacer("$2 ", "2 coins ")
 
 func coinBindingDisplay(display BindingDisplay) BindingDisplay {
 	display.ActivityTitle = legacyRewardCoinLabel.Replace(display.ActivityTitle)

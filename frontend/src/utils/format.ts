@@ -54,9 +54,9 @@ export function formatNumber(num: number | null | undefined): string {
 }
 
 /**
- * 格式化站内 coin 金额
+ * 格式化站内 coins 金额
  * @param amount 金额
- * @returns 格式化后的字符串，如 "1.25coin"
+ * @returns 格式化后的字符串，如 "1.25 coins"
  */
 export function formatCurrency(amount: number | null | undefined): string {
   // For very small amounts, show more decimals

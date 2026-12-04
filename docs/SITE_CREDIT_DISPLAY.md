@@ -1,12 +1,12 @@
-# 站内 coin 金额展示
+# 站内 coins 金额展示
 
-站内余额、用量、额度、返利、奖励和模型展示价使用小写后缀 `coin`，例如 `5.00coin`。沿用原有数值、计费倍率和展示精度，不执行汇率转换。
+站内余额、用量、额度、返利、奖励和模型展示价使用小写后缀 `coins`，数字与单位之间保留一个空格，例如 `5.00 coins`。沿用原有数值、计费倍率和展示精度，不执行汇率转换。
 
-通用金额入口是 `frontend/src/utils/coin.ts` 的 `formatCoin`。模型广场使用 `components/customModelPlaza/format.ts` 的 `displayPrice`，保留最多十位小数；空价格显示 `—`，明确的零价显示 `0.00coin`。渠道价格与用量单价分别沿用 `utils/pricing.ts`、`utils/usagePricing.ts` 的精度和缩放规则。
+通用金额入口是 `frontend/src/utils/coin.ts` 的 `formatCoin`。模型广场使用 `components/customModelPlaza/format.ts` 的 `displayPrice`，保留最多十位小数；空价格显示 `—`，明确的零价显示 `0.00 coins`。渠道价格与用量单价分别沿用 `utils/pricing.ts`、`utils/usagePricing.ts` 的精度和缩放规则。
 
-支付通道收取的实际金额继续按订单币种展示，入口是 `components/payment/currency.ts`。同一订单的到账余额和余额退款使用 coin。支付参数、币种代码和现有含 `usd` 的 API 字段沿用原合同。
+支付通道收取的实际金额继续按订单币种展示，入口是 `components/payment/currency.ts`。同一订单的到账余额和余额退款使用 coins。支付参数、币种代码和现有含 `usd` 的 API 字段沿用原合同。
 
-余额和额度邮件模板位于 `backend/internal/service/balance_notify_service.go`。QQ 活动的新文案使用 coin；旧数据库内固定 `2` 额度的美元标签通过 `coinBindingDisplay` 在读取时转换，不改活动配置或奖励金额。
+余额和额度邮件模板位于 `backend/internal/service/balance_notify_service.go`。QQ 活动的新文案使用 coins；旧数据库内固定 `2` 额度的美元标签通过 `coinBindingDisplay` 在读取时转换，不改活动配置或奖励金额。
 
 ## 修改和验证
 

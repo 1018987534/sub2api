@@ -407,10 +407,10 @@ describe('admin UsageTable tooltip', () => {
     expect(text).toContain('Account rate')
     expect(text).toContain('User billed')
     expect(text).toContain('Account billed')
-    expect(text).toContain('0.092883coin')
-    expect(text).toContain('5.0000coin / 1M tokens')
-    expect(text).toContain('30.0000coin / 1M tokens')
-    expect(text).toContain('0.06956800coin')
+    expect(text).toContain('0.092883 coins')
+    expect(text).toContain('5.0000 coins / 1M tokens')
+    expect(text).toContain('30.0000 coins / 1M tokens')
+    expect(text).toContain('0.06956800 coins')
   })
 
   it('shows the independent image base, full fee-adjusted rate and cost together', async () => {
@@ -426,10 +426,10 @@ describe('admin UsageTable tooltip', () => {
     await nextTick()
     const text = wrapper.get('.fixed').text()
     expect(text).toContain('Upstream base cost')
-    expect(text).toContain('1.00000000coin')
+    expect(text).toContain('1.00000000 coins')
     expect(text).toContain('0.004072x')
-    expect(text).toContain('0.00407200coin')
-    expect(text).toContain('0.00500000coin')
+    expect(text).toContain('0.00407200 coins')
+    expect(text).toContain('0.00500000 coins')
     wrapper.unmount()
   })
 
@@ -488,10 +488,10 @@ describe('admin UsageTable tooltip', () => {
     await triggers[triggers.length - 1].trigger('mouseenter')
     const amounts = wrapper.get('.fixed').findAll('span').map(span => span.text())
     expect(amounts).toEqual(expect.arrayContaining([
-      '0.00000001coin', '0.00000002coin', '0.00000003coin', '0.00000004coin',
-      '0.00000005coin', '0.00000006coin', '0.00000022coin', '0.00000042coin', '0.00000018coin',
+      '0.00000001 coins', '0.00000002 coins', '0.00000003 coins', '0.00000004 coins',
+      '0.00000005 coins', '0.00000006 coins', '0.00000022 coins', '0.00000042 coins', '0.00000018 coins',
     ]))
-    if (billingMode === 'image') expect(amounts).toContain('0.00000011coin')
+    if (billingMode === 'image') expect(amounts).toContain('0.00000011 coins')
     wrapper.unmount()
   })
 
@@ -506,8 +506,8 @@ describe('admin UsageTable tooltip', () => {
     })
     const triggers = wrapper.findAll('.group.relative')
     await triggers[triggers.length - 1].trigger('mouseenter')
-    const amounts = wrapper.get('.fixed').findAll('span').map(span => span.text()).filter(text => text.endsWith('coin'))
-    expect(amounts).toEqual(['0.00000000coin', '0.00000000coin', '0.00000000coin', '0.00000000coin'])
+    const amounts = wrapper.get('.fixed').findAll('span').map(span => span.text()).filter(text => text.endsWith('coins'))
+    expect(amounts).toEqual(['0.00000000 coins', '0.00000000 coins', '0.00000000 coins', '0.00000000 coins'])
     wrapper.unmount()
   })
 

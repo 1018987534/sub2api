@@ -345,7 +345,7 @@
                 <span class="ml-1 font-medium text-gray-700 dark:text-gray-300"
                   >{{
                     formatCost(usageMap.get(row.id)?.today_cost ?? 0)
-                  }}coin</span
+                  }} coins</span
                 >
               </div>
               <div class="text-gray-500 dark:text-gray-400">
@@ -355,7 +355,7 @@
                 <span class="ml-1 font-medium text-gray-700 dark:text-gray-300"
                   >{{
                     formatCost(usageMap.get(row.id)?.yesterday_cost ?? 0)
-                  }}coin</span
+                  }} coins</span
                 >
               </div>
               <div class="text-gray-500 dark:text-gray-400">
@@ -365,7 +365,7 @@
                 <span class="ml-1 font-medium text-gray-700 dark:text-gray-300"
                   >{{
                     formatCost(usageMap.get(row.id)?.total_cost ?? 0)
-                  }}coin</span
+                  }} coins</span
                 >
               </div>
             </div>
@@ -5439,7 +5439,7 @@ const formatImagePricePreview = (value: number | string | null | undefined) => {
   if (!Number.isFinite(price) || price < 0) {
     return t("admin.groups.imagePricing.notConfigured");
   }
-  return `${price.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}coin`;
+  return `${price.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} coins`;
 };
 
 const formatVideoPricePreview = (value: number | string | null | undefined) => {
@@ -5450,7 +5450,7 @@ const formatVideoPricePreview = (value: number | string | null | undefined) => {
   if (!Number.isFinite(price) || price < 0) {
     return t("admin.groups.videoPricing.notConfigured");
   }
-  return `${price.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}coin`;
+  return `${price.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} coins`;
 };
 
 const buildImageFinalPricePreview = (form: ImagePricingFormState) => {
@@ -5501,7 +5501,7 @@ const editVideoFinalPricePreview = computed(() =>
   buildVideoFinalPricePreview(editForm),
 );
 
-// Codex 网页搜索单次默认价（与后端 defaultWebSearchPricePerCall 一致，官方 10coin/1000 次）
+// Codex 网页搜索单次默认价（与后端 defaultWebSearchPricePerCall 一致，官方 10 coins/1000 次）
 const DEFAULT_WEB_SEARCH_PRICE_PER_CALL = 0.01;
 
 const buildWebSearchFinalPricePreview = (form: {
@@ -5659,7 +5659,7 @@ const formatCost = (cost: number): string => {
 };
 
 const formatUsd = (cost: number | null | undefined): string =>
-  `${formatCost(cost ?? 0)}coin`;
+  `${formatCost(cost ?? 0)} coins`;
 
 const getQuotaUsageClass = (
   used: number,

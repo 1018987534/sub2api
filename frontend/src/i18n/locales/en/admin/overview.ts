@@ -32,13 +32,13 @@ export default {
       withdrawalFeeRateInvalid: 'Enter a valid percentage between 0 and 100.',
       monthlyServerCost: 'Monthly server expense',
       dailyServerCost: 'Daily server cost',
-      serverCostUnit: 'coin / month',
+      serverCostUnit: 'coins / month',
       serverCostHint: 'Spread over {days} days this month: approximately {amount} / day. Save to update profit; enter 0 to stop deducting.',
       serverCostInvalid: 'Enter a valid amount of zero or more.',
       serverCostSaved: 'Profit settings saved.',
       serverCostSaveFailed: 'Failed to save profit settings. Please retry.',
       serverCostLoadFailed: 'Failed to load profit settings.',
-      profitFormula: 'Profit = actual spending − upstream cost − the signed-in administrator’s actual spending − lottery prizes credited today − QQ rewards credited today − affiliate rebate expense − withdrawal fee − daily server cost. QQ rewards include newcomer trial balance and invitation reward balance, each counted once when credited; pending rewards are excluded. Affiliate rebates are expensed once when accrued, including frozen quota; balance transfers, withdrawals and QQ invitation rewards are not counted again. The withdrawal fee is {rate}% of actual spending excluding administrator self usage, with a minimum fee base of zero. Daily server cost is the saved monthly server expense divided by the actual days in the current month. All amounts are in coin. Upstream cost is split into sales cost and self-use cost, which add up to the original total. Self-use cost uses the signed-in administrator’s stored upstream request costs; admin self usage removes that administrator’s billed amount from revenue.',
+      profitFormula: 'Profit = actual spending − upstream cost − the signed-in administrator’s actual spending − lottery prizes credited today − QQ rewards credited today − affiliate rebate expense − withdrawal fee − daily server cost. QQ rewards include newcomer trial balance and invitation reward balance, each counted once when credited; pending rewards are excluded. Affiliate rebates are expensed once when accrued, including frozen quota; balance transfers, withdrawals and QQ invitation rewards are not counted again. The withdrawal fee is {rate}% of actual spending excluding administrator self usage, with a minimum fee base of zero. Daily server cost is the saved monthly server expense divided by the actual days in the current month. All amounts are in coins. Upstream cost is split into sales cost and self-use cost, which add up to the original total. Self-use cost uses the signed-in administrator’s stored upstream request costs; admin self usage removes that administrator’s billed amount from revenue.',
       newUsersToday: 'New Users Today',
       todayTokens: 'Today Tokens',
       totalTokens: 'Total Tokens',
@@ -74,7 +74,7 @@ export default {
       accountCost: 'Cost',
       noDataAvailable: 'No data available',
       recentUsage: 'Recent Usage',
-      actualSpending: 'Actual spending (coin)',
+      actualSpending: 'Actual spending (coins)',
       viewModelDistribution: 'Model Distribution',
       viewSpendingRanking: 'User Spending Ranking',
       spendingRankingTitle: 'User Spending Ranking',
@@ -589,7 +589,7 @@ export default {
         changeUser: 'Change user',
         availableQuota: 'Available quota',
         frozenHint: 'Rebates still in the freeze period are not included in the available quota',
-        amount: 'Withdrawal amount (coin)',
+        amount: 'Withdrawal amount (coins)',
         amountHint: 'Enter the amount already paid to this user outside the site',
         fillAll: 'All',
         warning: 'Recording deducts this amount from the user\'s available affiliate quota and cannot be undone. Make sure the off-site payment is complete.',
@@ -854,7 +854,7 @@ export default {
       typeBalance: 'Balance (Redeem)',
       typeAffiliateBalance: 'Balance (Affiliate Transfer)',
       typeLotteryReward: 'Lottery Reward',
-      rewardBalanceChange: 'Balance: {before}coin → {after}coin',
+      rewardBalanceChange: 'Balance: {before} coins → {after} coins',
       typeAdminBalance: 'Balance (Admin)',
       typeConcurrency: 'Concurrency (Redeem)',
       typeAdminConcurrency: 'Concurrency (Admin)',
@@ -932,12 +932,12 @@ export default {
       platformQuota: {
         menuItem: 'Platform Quotas',
         title: 'Platform Quotas',
-        subtitle: 'Configure daily / weekly / monthly coin usage limits for each upstream platform for user {email}',
+        subtitle: 'Configure daily / weekly / monthly coins usage limits for each upstream platform for user {email}',
         columns: {
           platform: 'Platform',
-          daily: 'Daily (coin)',
-          weekly: 'Weekly (coin)',
-          monthly: 'Monthly (coin, 30-day rolling)',
+          daily: 'Daily (coins)',
+          weekly: 'Weekly (coins)',
+          monthly: 'Monthly (coins, 30-day rolling)',
           usage: 'Current Usage',
         },
         placeholder: 'unlimited',
@@ -1188,9 +1188,9 @@ export default {
         typeNotEditable: 'Billing type cannot be changed after group creation.',
         standard: 'Standard (Balance)',
         subscription: 'Subscription (Quota)',
-        dailyLimit: 'Daily Limit (coin)',
-        weeklyLimit: 'Weekly Limit (coin)',
-        monthlyLimit: 'Monthly Limit (coin)',
+        dailyLimit: 'Daily Limit (coins)',
+        weeklyLimit: 'Weekly Limit (coins)',
+        monthlyLimit: 'Monthly Limit (coins)',
         defaultValidityDays: 'Default Validity (Days)',
         validityHint: 'Number of days the subscription is valid when assigned to a user',
         noLimit: 'No limit'
@@ -1215,7 +1215,7 @@ export default {
       videoPricing: {
         title: 'Video Generation Pricing',
         description:
-          'Configure Grok video generation prices in coin per second of output video. Leave empty to use the default per-second rates (grok-imagine-video: 0.05coin/s 480p, 0.07coin/s 720p; video-1.5: 0.08coin/s 480p, 0.14coin/s 720p, 0.25coin/s 1080p).',
+          'Configure Grok video generation prices in coins per second of output video. Leave empty to use the default per-second rates (grok-imagine-video: 0.05 coins/s 480p, 0.07 coins/s 720p; video-1.5: 0.08 coins/s 480p, 0.14 coins/s 720p, 0.25 coins/s 1080p).',
         modelOverridesTitle: 'Per-model video price overrides',
         modelOverridesDescription: 'Each populated cell overrides the flat resolution price for that model family. Preview and legacy aliases for video-1.5 use the same family; empty cells fall back to the flat resolution price.',
         independentMultiplier: 'Use independent video multiplier',
@@ -1227,8 +1227,8 @@ export default {
       },
       explicitPricing: {
         title: 'Grok Search & Voice Pricing',
-        description: 'Optional per-group prices for web_search (per 1k calls) and Voice realtime / TTS / STT (coin). Leave empty if unused.',
-        searchPricePer1k: 'Search price per 1k calls (coin)',
+        description: 'Optional per-group prices for web_search (per 1k calls) and Voice realtime / TTS / STT (coins). Leave empty if unused.',
+        searchPricePer1k: 'Search price per 1k calls (coins)',
         pricePlaceholder: 'optional'
       },
       modelPricing: {
@@ -1240,17 +1240,17 @@ export default {
       },
       voicePricing: {
         title: 'Grok Voice Pricing',
-        description: 'Optional per-group prices for Voice realtime / TTS / STT (coin). Leave empty to leave unpriced.',
-        audioRealtimePerMin: 'Realtime price per minute (coin)',
-        audioTtsPerMillionChars: 'TTS price per million chars (coin)',
-        audioSttPerHour: 'STT price per hour (coin)',
+        description: 'Optional per-group prices for Voice realtime / TTS / STT (coins). Leave empty to leave unpriced.',
+        audioRealtimePerMin: 'Realtime price per minute (coins)',
+        audioTtsPerMillionChars: 'TTS price per million chars (coins)',
+        audioSttPerHour: 'STT price per hour (coins)',
         pricePlaceholder: 'optional'
       },
       webSearchPricing: {
         title: 'Codex Web Search Pricing',
-        pricePerCall: 'Price per search call (coin)',
+        pricePerCall: 'Price per search call (coins)',
         pricePerCallHint:
-          'Leave empty to use the default 0.01coin per call (official pricing: 10coin per 1,000 calls); 0 means free. The group rate multiplier is applied on top.',
+          'Leave empty to use the default 0.01 coins per call (official pricing: 10 coins per 1,000 calls); 0 means free. The group rate multiplier is applied on top.',
         finalPricePreview: 'Per-call price after current multiplier: {price}'
       },
       peakRate: {

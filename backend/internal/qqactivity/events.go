@@ -147,7 +147,7 @@ func (s *Store) Process(ctx context.Context, e Event) error {
 			case "绑定状态":
 				reply = renderSummary(summary)
 			case "邀请奖励":
-				reply = fmt.Sprintf("邀请奖励已到账：%.2fcoin\n已确认待发放：%.2fcoin\n待绑定领取：%.2fcoin\n详情：%s/qq-activity\n邀请余额转入使用余额，请按官网「邀请奖励」页面提示操作。", summary.InvitationPaid, summary.InvitationPending, summary.PendingInviterBinding, SiteURL)
+				reply = fmt.Sprintf("邀请奖励已到账：%.2f coins\n已确认待发放：%.2f coins\n待绑定领取：%.2f coins\n详情：%s/qq-activity\n邀请余额转入使用余额，请按官网「邀请奖励」页面提示操作。", summary.InvitationPaid, summary.InvitationPending, summary.PendingInviterBinding, SiteURL)
 				if !summary.Bound {
 					reply += "\n请登录官网，从右上角 QQ 绑定入口完成绑定，系统随后发放已确认的邀请奖励，邀请人本人不限等级。"
 				}

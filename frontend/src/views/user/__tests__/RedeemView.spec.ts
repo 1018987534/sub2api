@@ -66,7 +66,7 @@ describe('RedeemView refresh after redemption', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('redeem.balanceAddedLottery')
-    expect(wrapper.text()).toContain('+5.00coin')
+    expect(wrapper.text()).toContain('+5.00 coins')
     expect(wrapper.text()).toContain('lottery.roundLabel')
     expect(wrapper.text()).toContain('lottery.rewardCredited')
     expect(wrapper.text()).not.toContain('common.unknown')

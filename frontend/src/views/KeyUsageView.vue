@@ -835,7 +835,7 @@ const showDailyUsage = computed(() => Boolean(resultData.value && Array.isArray(
 
 function usd(value: number | null | undefined): string {
   if (value == null || value < 0) return '-'
-  return Number(value).toFixed(2) + 'coin'
+  return Number(value).toFixed(2) + ' coins'
 }
 
 function fmtNum(val: number | null | undefined): string {
