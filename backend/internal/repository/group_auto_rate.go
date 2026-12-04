@@ -70,7 +70,7 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 				AND g.id = ANY($1)
 			GROUP BY g.id
 		), targets AS (
-			SELECT *, CEIL(max_account_rate / NULLIF(1 - margin - buffer, 0) * 10000) / 10000 AS target_rate
+			SELECT *, CEIL(max_account_rate / NULLIF(1 - margin - buffer, 0) * 100) / 100 AS target_rate
 			FROM costs
 			WHERE valid_costs AND margin >= 0 AND buffer >= 0 AND margin + buffer < 1
 		)

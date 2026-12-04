@@ -1265,7 +1265,7 @@ export default {
         badge: 'Auto',
         disabledHint: 'Off by default. Uses the manually configured multiplier until enabled, then uses the margin and buffer below.',
         enabledHint: 'Uses the highest cost among bound accounts, including purchase fees and paused accounts. Recalculates on save and checks every minute. Empty groups or invalid costs keep the current rate. Maintain account costs manually or enable upstream rate sync.',
-        formula: 'Group rate = highest account cost ÷ (1 − minimum gross margin − safety buffer), rounded up to 4 decimal places. Example: 0.35 cost, 30% margin and 0% buffer give 0.50.'
+        formula: 'Group rate = highest account cost ÷ (1 − minimum gross margin − safety buffer), rounded up to 2 decimal places. Example: 0.3536 becomes 0.36; 0.35 cost, 30% margin and 0% buffer give 0.50.'
       },
       profitControl: {
         enable: 'Enable profit control',
