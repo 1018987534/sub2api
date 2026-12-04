@@ -1109,13 +1109,18 @@ func (s *GatewayService) bindGatewayStickySessionDuringSelection(ctx context.Con
 // BindStickySessionAfterProfitAdmission records a terminally admitted
 // account. Without a profit gate it preserves the pre-existing eager binding
 // behavior at the handler bind points. With a gate it never replaces a
-// different binding that already exists: a temporarily ineligible sticky
-// account remains bound and automatically becomes eligible again if its
-// account rate recovers.
-func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
+// different binding that already exists, except the account deliberately
+// avoided on a group switch. Ordinary temporary profit spillovers retain the
+// original binding so it can become eligible again when its rate recovers.
+func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (bindErr error) {
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
+	defer func() {
+		if bindErr == nil {
+			recordSessionLastRoute(ctx, s.cache, groupID, "gateway:"+sessionHash, accountID)
+		}
+	}()
 	if !gatewayProfitControlGateActive(ctx) {
 		return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 	}
@@ -1125,7 +1130,8 @@ func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Conte
 		slog.Warn("profit_control_sticky_binding_read_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
 		return nil
 	}
-	if existingAccountID > 0 && existingAccountID != accountID {
+	if existingAccountID > 0 && existingAccountID != accountID &&
+		!groupSwitchMayReplaceSticky(ctx, s.cache, groupID, "gateway:"+sessionHash, existingAccountID) {
 		return nil
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)

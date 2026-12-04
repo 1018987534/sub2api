@@ -350,14 +350,18 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx contex
 
 // BindStickySessionAfterProfitAdmission records the terminally admitted
 // account. Without a profit gate it preserves the pre-existing eager binding
-// behavior at the handler bind points. With a gate it never overwrites a
-// different binding that already exists, so a temporarily ineligible account
-// remains sticky and becomes eligible again automatically after its rate
-// recovers.
-func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
+// behavior at the handler bind points. With a gate it preserves a different
+// existing binding, except the account deliberately avoided on a group switch.
+// Ordinary temporary profit spillovers retain the original binding.
+func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (bindErr error) {
 	if sessionHash == "" || accountID <= 0 {
 		return nil
 	}
+	defer func() {
+		if bindErr == nil {
+			recordSessionLastRoute(ctx, s.cache, groupID, s.openAISessionCacheKey(sessionHash), accountID)
+		}
+	}()
 	if preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
 		return nil
 	}
@@ -369,7 +373,8 @@ func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context
 		slog.Warn("profit_control_sticky_binding_read_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
 		return nil
 	}
-	if existingAccountID > 0 && existingAccountID != accountID {
+	if existingAccountID > 0 && existingAccountID != accountID &&
+		!groupSwitchMayReplaceSticky(ctx, s.cache, groupID, s.openAISessionCacheKey(sessionHash), existingAccountID) {
 		return nil
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
