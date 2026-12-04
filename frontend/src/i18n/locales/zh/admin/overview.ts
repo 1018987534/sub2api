@@ -33,13 +33,13 @@ export default {
       withdrawalFeeRateInvalid: '请输入 0–100 之间的有效百分比。',
       monthlyServerCost: '每月服务器费用',
       dailyServerCost: '服务器日成本',
-      serverCostUnit: '美元 / 月',
+      serverCostUnit: 'coin / 月',
       serverCostHint: '按当月 {days} 天分摊，约 {amount} / 天；保存后立即计入利润，填 0 停止扣减。',
       serverCostInvalid: '请输入不小于 0 的有效金额。',
       serverCostSaved: '利润设置已保存。',
       serverCostSaveFailed: '利润设置保存失败，请重试。',
       serverCostLoadFailed: '利润设置加载失败。',
-      profitFormula: '利润 = 实际消费 − 上游成本 − 当前登录管理员的实际消费 − 当日已到账抽奖奖金 − 当日已到账 QQ 奖励 − 邀请返利支出 − 提现手续费 − 服务器日成本；QQ 奖励包括新人体验余额和邀请奖励余额，按到账时间各计一次，待发放的不计入；常规邀请返利按返利额度入账时间计提，包含冻结额度，转余额和提现不再次扣减，QQ 邀请奖励不重复计入；提现手续费按扣除管理员自用后的实际消费计提 {rate}%，计费基数最低为零；服务器日成本 = 手动保存的每月服务器费用 ÷ 当月实际天数，金额均为美元；上游成本拆为销售成本和自用成本，两者合计为原总成本；自用成本按当前登录管理员每笔请求的上游成本记录统计，管理员自用则为剔除的账户扣费收入。',
+      profitFormula: '利润 = 实际消费 − 上游成本 − 当前登录管理员的实际消费 − 当日已到账抽奖奖金 − 当日已到账 QQ 奖励 − 邀请返利支出 − 提现手续费 − 服务器日成本；QQ 奖励包括新人体验余额和邀请奖励余额，按到账时间各计一次，待发放的不计入；常规邀请返利按返利额度入账时间计提，包含冻结额度，转余额和提现不再次扣减，QQ 邀请奖励不重复计入；提现手续费按扣除管理员自用后的实际消费计提 {rate}%，计费基数最低为零；服务器日成本 = 手动保存的每月服务器费用 ÷ 当月实际天数，金额均为coin；上游成本拆为销售成本和自用成本，两者合计为原总成本；自用成本按当前登录管理员每笔请求的上游成本记录统计，管理员自用则为剔除的账户扣费收入。',
       newUsersToday: '今日新增用户',
       actual: '实际',
       standard: '标准',
@@ -74,7 +74,7 @@ export default {
       tokens: 'Token',
       cache: '缓存',
       recentUsage: '最近使用',
-      actualSpending: '实际消费 ($)',
+      actualSpending: '实际消费 (coin)',
       viewModelDistribution: '模型分布',
       viewSpendingRanking: '用户消费榜',
       spendingRankingTitle: '用户消费榜',
@@ -589,7 +589,7 @@ export default {
         changeUser: '更换用户',
         availableQuota: '当前可提取额度',
         frozenHint: '冻结期内的返利不计入可提取额度',
-        amount: '提现金额（USD）',
+        amount: '提现金额（coin）',
         amountHint: '填写已在站外实际打款给该用户的金额',
         fillAll: '全部',
         warning: '登记后将从该用户的可提取返利额度中扣除，且无法撤销。请确认已完成站外打款。',
@@ -855,7 +855,7 @@ export default {
       typeBalance: '余额（兑换码）',
       typeAffiliateBalance: '余额（返利转入）',
       typeLotteryReward: '抽奖奖励',
-      rewardBalanceChange: '余额：${before} → ${after}',
+      rewardBalanceChange: '余额：{before}coin → {after}coin',
       typeAdminBalance: '余额（管理员调整）',
       typeConcurrency: '并发（兑换码）',
       typeAdminConcurrency: '并发（管理员调整）',
@@ -932,9 +932,9 @@ export default {
         subtitle: '为用户 {email} 配置各上游平台的日 / 周 / 月用量上限',
         columns: {
           platform: '平台',
-          daily: '日 (USD)',
-          weekly: '周 (USD)',
-          monthly: '月 (USD, 30天滚动)',
+          daily: '日 (coin)',
+          weekly: '周 (coin)',
+          monthly: '月 (coin, 30天滚动)',
           usage: '当前用量',
         },
         placeholder: '不限制',
@@ -1185,9 +1185,9 @@ export default {
         typeNotEditable: '分组创建后无法修改计费类型。',
         standard: '标准（余额）',
         subscription: '订阅（配额）',
-        dailyLimit: '每日限额（USD）',
-        weeklyLimit: '每周限额（USD）',
-        monthlyLimit: '每月限额（USD）',
+        dailyLimit: '每日限额（coin）',
+        weeklyLimit: '每周限额（coin）',
+        monthlyLimit: '每月限额（coin）',
         defaultValidityDays: '默认有效期（天）',
         validityHint: '分配给用户时订阅的有效天数',
         noLimit: '无限制'
@@ -1212,7 +1212,7 @@ export default {
       videoPricing: {
         title: '视频生成计费',
         description:
-          '配置 Grok 视频生成的每秒单价（USD/秒），留空则使用默认每秒价（grok-imagine-video：480p $0.05/s、720p $0.07/s；video-1.5：480p $0.08/s、720p $0.14/s、1080p $0.25/s）',
+          '配置 Grok 视频生成的每秒单价（coin/秒），留空则使用默认每秒价（grok-imagine-video：480p 0.05coin/s、720p 0.07coin/s；video-1.5：480p 0.08coin/s、720p 0.14coin/s、1080p 0.25coin/s）',
         modelOverridesTitle: '按模型覆盖视频价格',
         modelOverridesDescription: '已填写的单元格会覆盖该模型族的平面分辨率价格。video-1.5 的 preview 与 legacy 别名共用同一模型族；留空则回退到平面分辨率价格。',
         independentMultiplier: '视频倍率独立',
@@ -1224,8 +1224,8 @@ export default {
       },
       explicitPricing: {
         title: 'Grok 搜索与 Voice 定价',
-        description: '分组级 web_search（每千次）与 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
-        searchPricePer1k: '搜索每千次价格（USD）',
+        description: '分组级 web_search（每千次）与 Voice realtime / TTS / STT 单价（coin）。留空表示未配置。',
+        searchPricePer1k: '搜索每千次价格（coin）',
         pricePlaceholder: '可选'
       },
       modelPricing: {
@@ -1237,17 +1237,17 @@ export default {
       },
       voicePricing: {
         title: 'Grok Voice 定价',
-        description: '分组级 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
-        audioRealtimePerMin: 'Realtime 每分钟价格（USD）',
-        audioTtsPerMillionChars: 'TTS 每百万字符价格（USD）',
-        audioSttPerHour: 'STT 每小时价格（USD）',
+        description: '分组级 Voice realtime / TTS / STT 单价（coin）。留空表示未配置。',
+        audioRealtimePerMin: 'Realtime 每分钟价格（coin）',
+        audioTtsPerMillionChars: 'TTS 每百万字符价格（coin）',
+        audioSttPerHour: 'STT 每小时价格（coin）',
         pricePlaceholder: '可选'
       },
       webSearchPricing: {
         title: 'Codex 网页搜索计费',
-        pricePerCall: '搜索单次价格（USD/次）',
+        pricePerCall: '搜索单次价格（coin/次）',
         pricePerCallHint:
-          '留空使用默认价 $0.01/次（官方定价 $10/1000 次）；填 0 表示免费。实际扣费会叠加分组费率倍数。',
+          '留空使用默认价 0.01coin/次（官方定价 10coin/1000 次）；填 0 表示免费。实际扣费会叠加分组费率倍数。',
         finalPricePreview: '应用当前倍率后的单次价格：{price}'
       },
       peakRate: {

@@ -48,9 +48,9 @@ describe('Admin LotteryView progress control', () => {
     expect(viewSource).not.toContain('actor_join_max_seconds')
   })
 
-  it('labels balance amounts as USD instead of coins', () => {
-    expect(viewSource.match(/>USD<\/span>/g)).toHaveLength(2)
-    expect(viewSource).not.toContain('coins')
+  it('labels balance amounts as coin', () => {
+    expect(viewSource.match(/>coin<\/span>/g)).toHaveLength(2)
+    expect(viewSource).not.toContain('USD')
   })
 
   it('opens a paginated list of exact real participants', () => {

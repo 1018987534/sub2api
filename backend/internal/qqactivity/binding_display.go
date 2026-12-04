@@ -10,6 +10,18 @@ import (
 
 var ErrBindingDisplay = errors.New("请检查展示文案：群号最多 200 字，标题最多 80 字，活动说明最多 4000 字，绑定说明各最多 1000 字。")
 
+// Older installations store the fixed reward's dollar label in presentation copy.
+// Normalize that label when reading; campaign settings and reward amounts stay intact.
+var legacyRewardCoinLabel = strings.NewReplacer("$2 ", "2coin ")
+
+func coinBindingDisplay(display BindingDisplay) BindingDisplay {
+	display.ActivityTitle = legacyRewardCoinLabel.Replace(display.ActivityTitle)
+	display.ActivityText = legacyRewardCoinLabel.Replace(display.ActivityText)
+	display.BindingIntro = legacyRewardCoinLabel.Replace(display.BindingIntro)
+	display.BindingNote = legacyRewardCoinLabel.Replace(display.BindingNote)
+	return display
+}
+
 // BindingDisplay is plain presentation copy. It never changes registered groups
 // or reward eligibility, and saving it does not trigger reward settlement.
 type BindingDisplay struct {

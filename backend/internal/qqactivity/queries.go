@@ -52,9 +52,9 @@ func summaryForQQ(ctx context.Context, q queryer, qq string, c Config) (s Summar
 			if r.Kind == "newcomer" {
 				s.WelcomeStatus = r.Status
 				if r.Status == "paid" {
-					s.WelcomeText = "$2 体验额度已到账，本活动不会重复发放。"
+					s.WelcomeText = "2coin 体验额度已到账，本活动不会重复发放。"
 				} else {
-					s.WelcomeText = "$2 体验额度已登记为待发放，暂未到账。系统会继续处理，无需重复绑定。"
+					s.WelcomeText = "2coin 体验额度已登记为待发放，暂未到账。系统会继续处理，无需重复绑定。"
 				}
 			}
 		}

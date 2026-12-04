@@ -88,6 +88,10 @@ cd backend && golangci-lint run ./...
 cd frontend && pnpm install
 ```
 
+### 站内金额单位
+
+站内余额、用量、额度和展示价使用数值后缀 `coin`，实际支付金额沿用订单币种。单位修改按展示文本或语法节点定位，保留 SQL 参数、模板插值和命令示例里的 `$`；数据库用例被跳过时，另行逐条比对 SQL 及参数序列。格式化入口与验收边界见 [站内 coin 金额展示](docs/SITE_CREDIT_DISPLAY.md)。
+
 ## 四、常见坑点 & 解决方案
 
 ### 坑 1：pnpm-lock.yaml 必须同步提交

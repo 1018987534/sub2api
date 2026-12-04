@@ -24,7 +24,7 @@ export default {
   rechargeURL: 'Recharge link',
   recharge: 'Recharge',
   balance: 'Balance',
-  balanceHint: 'Manually record the supplier balance in USD. Leave blank if unknown.',
+  balanceHint: 'Manually record the supplier balance in coin. Leave blank if unknown.',
   notes: 'Notes',
   emptySuppliers: 'No suppliers yet',
   emptySuppliersHint: 'Add a supplier, then enter a Key and select local groups.',

@@ -113,6 +113,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatCoin } from '@/utils/coin'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -181,7 +182,7 @@ const filteredAccounts = computed(() => {
 })
 const pageAccounts = computed(() => filteredAccounts.value.slice((page.value - 1) * 20, page.value * 20))
 const platformLabel = (platform: string) => getPlatformSpec(platform)?.display_name ?? platform
-const formatBalance = (value: number | null) => value === null ? t('upstreamSuppliers.notRecorded') : new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(value)
+const formatBalance = (value: number | null) => value === null ? t('upstreamSuppliers.notRecorded') : formatCoin(value)
 const failure = (err: unknown) => extractApiErrorMessage(err, t('upstreamSuppliers.failed'))
 
 async function loadSuppliers(preferID = selectedID.value) {

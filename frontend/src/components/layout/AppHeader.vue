@@ -394,8 +394,8 @@ function handleReplayGuide() {
 }
 
 function formatHeaderMoney(value: number) {
-  if (!Number.isFinite(value)) return '$0.00'
-  return `$${value.toFixed(2)}`
+  if (!Number.isFinite(value)) return '0.00coin'
+  return `${value.toFixed(2)}coin`
 }
 
 function handleClickOutside(event: MouseEvent) {

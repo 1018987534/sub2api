@@ -59,6 +59,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatCoin } from '@/utils/coin'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
@@ -80,9 +81,7 @@ const validRate = computed(() => withdrawalFeeRate.value !== '' && Number.isFini
 const canSave = computed(() => savedSettings.value !== null && validAmount.value && validRate.value && !saving.value && (
   amount.value !== savedSettings.value.monthly_server_cost_usd || rate.value !== (savedSettings.value.withdrawal_fee_rate_percent ?? 1.8)
 ))
-const dailyPreview = computed(() => new Intl.NumberFormat('en-US', {
-  style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2
-}).format(amount.value / (savedSettings.value?.month_days || 1)))
+const dailyPreview = computed(() => formatCoin(amount.value / (savedSettings.value?.month_days || 1), {}, 'en-US'))
 
 const applySettings = (settings: DashboardProfitSettings) => {
   savedSettings.value = settings

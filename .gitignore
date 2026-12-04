@@ -151,6 +151,7 @@ docs/*
 !docs/channel-monitor-v2-safe-defaults.md
 !docs/INTELLIGENCE_PAUSE_LOTTERY_BADGE_CN.md
 !docs/codex-credits.md
+!docs/SITE_CREDIT_DISPLAY.md
 !docs/legal/
 !docs/legal/*.md
 !docs/screenshots/

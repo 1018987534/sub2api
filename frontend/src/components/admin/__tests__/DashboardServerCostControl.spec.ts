@@ -31,10 +31,10 @@ describe('DashboardServerCostControl', () => {
     expect((wrapper.get('[data-testid="monthly-server-cost"]').element as HTMLInputElement).value).toBe('930')
     expect((wrapper.get('[data-testid="withdrawal-fee-rate"]').element as HTMLInputElement).value).toBe('1.8')
     expect(wrapper.text()).toContain('"days":31')
-    expect(wrapper.text()).toContain('$30.00')
+    expect(wrapper.text()).toContain('30.00coin')
     expect(wrapper.get('[data-testid="save-server-cost"]').attributes('disabled')).toBeDefined()
     await wrapper.get('[data-testid="monthly-server-cost"]').setValue('600')
-    expect(wrapper.text()).toContain('$19.35')
+    expect(wrapper.text()).toContain('19.35coin')
     wrapper.unmount()
   })
 

@@ -39,7 +39,7 @@ const usageState = (): OllamaCloudUsageState => ({
       plan: 'max',
       five_hour: { used_percent: 5.6, reset_at: '2026-07-23T03:00:00Z' },
       seven_day: { used_percent: 14.2, reset_at: '2026-07-29T00:00:00Z' },
-      balance: '$0',
+      balance: '0coin',
       models: [
         { model: 'gpt-oss:120b-cloud', window: 'five_hour', requests: 2 },
         { model: 'gpt-oss:120b-cloud', window: 'seven_day', requests: 12 }
@@ -104,7 +104,7 @@ describe('OllamaCloudUsageCell', () => {
     expect(query.classes()).toEqual(expect.arrayContaining(['text-blue-600', 'hover:bg-blue-50']))
     expect(query.text()).toContain('admin.accounts.usageWindow.activeQuery')
     expect(wrapper.text()).not.toContain('max')
-    expect(wrapper.text()).not.toContain('$0')
+    expect(wrapper.text()).not.toContain('0coin')
     expect(wrapper.text()).not.toContain('gpt-oss:120b-cloud')
   })
 

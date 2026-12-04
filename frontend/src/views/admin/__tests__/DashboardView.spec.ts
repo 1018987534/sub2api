@@ -191,15 +191,15 @@ describe('admin DashboardView', () => {
   })
 
   it.each([
-    { actual: 315.88, cost: 202, own: 20, lottery: 0, fee: 5.32584, profit: 88.55416, display: '$88.55', color: 'text-emerald-600' },
-    { actual: 315.88, cost: 202, own: 20, lottery: 5, fee: 5.32584, profit: 83.55416, display: '$83.55', color: 'text-emerald-600' },
-    { actual: 315.88, cost: 202, own: 20, lottery: 5, qq: 4, fee: 5.32584, profit: 79.55416, display: '$79.55', color: 'text-emerald-600' },
-    { actual: 10, cost: 5, own: 2, lottery: 0, qq: 4, fee: 0.144, profit: -1.144, display: '-$1.14', color: 'text-red-600' },
-    { actual: 10, cost: 5, own: 2, lottery: 10, fee: 0.144, profit: -7.144, display: '-$7.14', color: 'text-red-600' },
-    { actual: 0, cost: 0, own: 0, lottery: 0, fee: 0, profit: 0, display: '$0.00', color: 'text-emerald-600' },
-    { actual: 251.93, cost: 136.25, own: 3.61, lottery: 0, fee: 4.46976, profit: 107.60024, display: '$107.60', color: 'text-emerald-600' },
-    { actual: 251.93, cost: 136.25, own: 3.61, lottery: 0, fee: 4.46976, serverCost: 20, profit: 87.60024, display: '$87.60', color: 'text-emerald-600' },
-    { actual: 251.93, cost: 136.25, own: 3.61, lottery: 5, qq: 4, fee: 4.46976, serverCost: 20, profit: 78.60024, display: '$78.60', color: 'text-emerald-600' }
+    { actual: 315.88, cost: 202, own: 20, lottery: 0, fee: 5.32584, profit: 88.55416, display: '88.55coin', color: 'text-emerald-600' },
+    { actual: 315.88, cost: 202, own: 20, lottery: 5, fee: 5.32584, profit: 83.55416, display: '83.55coin', color: 'text-emerald-600' },
+    { actual: 315.88, cost: 202, own: 20, lottery: 5, qq: 4, fee: 5.32584, profit: 79.55416, display: '79.55coin', color: 'text-emerald-600' },
+    { actual: 10, cost: 5, own: 2, lottery: 0, qq: 4, fee: 0.144, profit: -1.144, display: '-1.14coin', color: 'text-red-600' },
+    { actual: 10, cost: 5, own: 2, lottery: 10, fee: 0.144, profit: -7.144, display: '-7.14coin', color: 'text-red-600' },
+    { actual: 0, cost: 0, own: 0, lottery: 0, fee: 0, profit: 0, display: '0.00coin', color: 'text-emerald-600' },
+    { actual: 251.93, cost: 136.25, own: 3.61, lottery: 0, fee: 4.46976, profit: 107.60024, display: '107.60coin', color: 'text-emerald-600' },
+    { actual: 251.93, cost: 136.25, own: 3.61, lottery: 0, fee: 4.46976, serverCost: 20, profit: 87.60024, display: '87.60coin', color: 'text-emerald-600' },
+    { actual: 251.93, cost: 136.25, own: 3.61, lottery: 5, qq: 4, fee: 4.46976, serverCost: 20, profit: 78.60024, display: '78.60coin', color: 'text-emerald-600' }
   ])('shows daily profit including QQ rewards, withdrawal fees and server cost ($display)', async ({ actual, cost, own, lottery, qq = 0, fee, serverCost = 0, profit, display, color }) => {
     getSnapshotV2.mockResolvedValueOnce({
       stats: { ...createDashboardStats(), today_actual_cost: actual, today_account_cost: cost, today_admin_actual_cost: own, today_lottery_cost: lottery, today_qq_reward_cost: qq, today_withdrawal_fee: fee, today_server_cost_usd: serverCost, today_profit: profit },
@@ -215,13 +215,13 @@ describe('admin DashboardView', () => {
     expect(wrapper.get('[data-testid="today-profit"]').text()).toBe(display)
     expect(wrapper.get('[data-testid="today-profit"]').classes()).toContain(color)
     const breakdown = wrapper.get('[data-testid="today-profit-breakdown"]').text()
-    expect(breakdown).toContain(`admin.dashboard.actual $${actual.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.accountCost $${cost.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.adminSelfUsage $${own.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.lotteryCost $${lottery.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.qqRewardCost $${qq.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.withdrawalFee $${fee.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.dailyServerCost $${serverCost.toFixed(2)}`)
+    expect(breakdown).toContain(`admin.dashboard.actual ${actual.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.accountCost ${cost.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.adminSelfUsage ${own.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.lotteryCost ${lottery.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.qqRewardCost ${qq.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.withdrawalFee ${fee.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.dailyServerCost ${serverCost.toFixed(2)}coin`)
     wrapper.unmount()
   })
 
@@ -242,8 +242,8 @@ describe('admin DashboardView', () => {
   })
 
   it.each([
-    { todayExpense: 3.25, monthExpense: 12.5, todayProfit: 76.30416, monthProfit: 241.3, todayDisplay: '$76.30', monthDisplay: '$241.30' },
-    { todayExpense: 0, monthExpense: 0, todayProfit: 79.55416, monthProfit: 253.8, todayDisplay: '$79.55', monthDisplay: '$253.80' }
+    { todayExpense: 3.25, monthExpense: 12.5, todayProfit: 76.30416, monthProfit: 241.3, todayDisplay: '76.30coin', monthDisplay: '241.30coin' },
+    { todayExpense: 0, monthExpense: 0, todayProfit: 79.55416, monthProfit: 253.8, todayDisplay: '79.55coin', monthDisplay: '253.80coin' }
   ])('shows affiliate rebates beside the existing cost split ($todayDisplay)', async ({ todayExpense, monthExpense, todayProfit, monthProfit, todayDisplay, monthDisplay }) => {
     getSnapshotV2.mockResolvedValueOnce({
       stats: { ...createDashboardStats(), today_actual_cost: 315.88, today_account_cost: 202,
@@ -260,11 +260,11 @@ describe('admin DashboardView', () => {
     } } })
     await flushPromises()
     const today = wrapper.get('[data-testid="today-profit-breakdown"]').text()
-    expect(today).toContain(`admin.dashboard.affiliateRebateCost $${todayExpense.toFixed(2)}`)
-    expect(today).toContain('admin.dashboard.salesAccountCost $194.00')
-    expect(today).toContain('admin.dashboard.selfAccountCost $8.00')
-    expect(today).toContain('admin.dashboard.qqRewardCost $4.00')
-    expect(wrapper.get('[data-testid="month-profit-breakdown"]').text()).toContain(`admin.dashboard.affiliateRebateCost $${monthExpense.toFixed(2)}`)
+    expect(today).toContain(`admin.dashboard.affiliateRebateCost ${todayExpense.toFixed(2)}coin`)
+    expect(today).toContain('admin.dashboard.salesAccountCost 194.00coin')
+    expect(today).toContain('admin.dashboard.selfAccountCost 8.00coin')
+    expect(today).toContain('admin.dashboard.qqRewardCost 4.00coin')
+    expect(wrapper.get('[data-testid="month-profit-breakdown"]').text()).toContain(`admin.dashboard.affiliateRebateCost ${monthExpense.toFixed(2)}coin`)
     expect(wrapper.get('[data-testid="today-profit"]').text()).toBe(todayDisplay)
     expect(wrapper.get('[data-testid="month-profit"]').text()).toBe(monthDisplay)
     wrapper.unmount()
@@ -287,8 +287,8 @@ describe('admin DashboardView', () => {
   })
 
   it.each([
-    { own: 8.1256789, sales: '$102.49', self: '$8.13', monthOwn: 78.987654, monthSales: '$2,890.85', monthSelf: '$78.99' },
-    { own: 0, sales: '$110.62', self: '$0.00', monthOwn: 0, monthSales: '$2,969.84', monthSelf: '$0.00' }
+    { own: 8.1256789, sales: '102.49coin', self: '8.13coin', monthOwn: 78.987654, monthSales: '2,890.85coin', monthSelf: '78.99coin' },
+    { own: 0, sales: '110.62coin', self: '0.00coin', monthOwn: 0, monthSales: '2,969.84coin', monthSelf: '0.00coin' }
   ])('splits only upstream cost into sales and self-use cost ($self)', async ({ own, sales, self, monthOwn, monthSales, monthSelf }) => {
     getSnapshotV2.mockResolvedValueOnce({
       stats: { ...createDashboardStats(), today_actual_cost: 143.99, today_account_cost: 110.62,
@@ -307,22 +307,22 @@ describe('admin DashboardView', () => {
     const today = wrapper.get('[data-testid="today-profit-breakdown"]').text()
     expect(today).toContain(`admin.dashboard.salesAccountCost ${sales}`)
     expect(today).toContain(`admin.dashboard.selfAccountCost ${self}`)
-    expect(today).toContain('admin.dashboard.adminSelfUsage $1.61')
+    expect(today).toContain('admin.dashboard.adminSelfUsage 1.61coin')
     expect(today).not.toContain('admin.dashboard.accountCost')
     const month = wrapper.get('[data-testid="month-profit-breakdown"]').text()
     expect(month).toContain(`admin.dashboard.salesAccountCost ${monthSales}`)
     expect(month).toContain(`admin.dashboard.selfAccountCost ${monthSelf}`)
-    expect(month).toContain('admin.dashboard.adminSelfUsage $435.42')
+    expect(month).toContain('admin.dashboard.adminSelfUsage 435.42coin')
     expect(month).not.toContain('admin.dashboard.accountCost')
-    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('$12.93')
-    expect(wrapper.get('[data-testid="month-profit"]').text()).toBe('$1,889.27')
+    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('12.93coin')
+    expect(wrapper.get('[data-testid="month-profit"]').text()).toBe('1,889.27coin')
     wrapper.unmount()
   })
 
   it.each([
-    { actual: 1000, actualDisplay: '$1,000.00', cost: 600, own: 100, lottery: 10, qq: 20, fee: 16.2, server: 160, profit: 93.8, display: '$93.80', color: 'text-emerald-600' },
-    { actual: 10, actualDisplay: '$10.00', cost: 12, own: 3, lottery: 0, qq: 4, fee: 0.126, server: 0, profit: -9.126, display: '-$9.13', color: 'text-red-600' },
-    { actual: 0, actualDisplay: '$0.00', cost: 0, own: 0, lottery: 0, qq: 0, fee: 0, server: 0, profit: 0, display: '$0.00', color: 'text-emerald-600' }
+    { actual: 1000, actualDisplay: '1,000.00coin', cost: 600, own: 100, lottery: 10, qq: 20, fee: 16.2, server: 160, profit: 93.8, display: '93.80coin', color: 'text-emerald-600' },
+    { actual: 10, actualDisplay: '10.00coin', cost: 12, own: 3, lottery: 0, qq: 4, fee: 0.126, server: 0, profit: -9.126, display: '-9.13coin', color: 'text-red-600' },
+    { actual: 0, actualDisplay: '0.00coin', cost: 0, own: 0, lottery: 0, qq: 0, fee: 0, server: 0, profit: 0, display: '0.00coin', color: 'text-emerald-600' }
   ])('shows month-to-date profit with its own cost breakdown ($display)', async ({ actual, actualDisplay, cost, own, lottery, qq, fee, server, profit, display, color }) => {
     getSnapshotV2.mockResolvedValueOnce({
       stats: { ...createDashboardStats(), today_lottery_cost: 0, today_withdrawal_fee: 0, today_profit: 0,
@@ -335,17 +335,17 @@ describe('admin DashboardView', () => {
       DateRangePicker: true, Select: true, ModelDistributionChart: true, TokenUsageTrend: true
     } } })
     await flushPromises()
-    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('$0.00')
+    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('0.00coin')
     expect(wrapper.get('[data-testid="month-profit"]').text()).toBe(display)
     expect(wrapper.get('[data-testid="month-profit"]').classes()).toContain(color)
     const breakdown = wrapper.get('[data-testid="month-profit-breakdown"]').text()
     expect(breakdown).toContain(`admin.dashboard.actual ${actualDisplay}`)
-    expect(breakdown).toContain(`admin.dashboard.accountCost $${cost.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.adminSelfUsage $${own.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.lotteryCost $${lottery.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.qqRewardCost $${qq.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.withdrawalFee $${fee.toFixed(2)}`)
-    expect(breakdown).toContain(`admin.dashboard.monthServerCost $${server.toFixed(2)}`)
+    expect(breakdown).toContain(`admin.dashboard.accountCost ${cost.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.adminSelfUsage ${own.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.lotteryCost ${lottery.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.qqRewardCost ${qq.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.withdrawalFee ${fee.toFixed(2)}coin`)
+    expect(breakdown).toContain(`admin.dashboard.monthServerCost ${server.toFixed(2)}coin`)
     wrapper.unmount()
   })
 
@@ -359,7 +359,7 @@ describe('admin DashboardView', () => {
       DateRangePicker: true, Select: true, ModelDistributionChart: true, TokenUsageTrend: true
     } } })
     await flushPromises()
-    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('$12.34')
+    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('12.34coin')
     expect(wrapper.find('[data-testid="month-profit"]').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -421,16 +421,16 @@ describe('admin DashboardView', () => {
     await flushPromises()
     expect(updateDashboardProfitSettings).toHaveBeenCalledWith({ monthly_server_cost_usd: 600 })
     expect(getSnapshotV2).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('$87.60')
-    expect(wrapper.get('[data-testid="today-profit-breakdown"]').text()).toContain('admin.dashboard.dailyServerCost $20.00')
-    expect(wrapper.get('[data-testid="month-profit"]').text()).toBe('$93.80')
-    expect(wrapper.get('[data-testid="month-profit-breakdown"]').text()).toContain('admin.dashboard.monthServerCost $160.00')
+    expect(wrapper.get('[data-testid="today-profit"]').text()).toBe('87.60coin')
+    expect(wrapper.get('[data-testid="today-profit-breakdown"]').text()).toContain('admin.dashboard.dailyServerCost 20.00coin')
+    expect(wrapper.get('[data-testid="month-profit"]').text()).toBe('93.80coin')
+    expect(wrapper.get('[data-testid="month-profit-breakdown"]').text()).toContain('admin.dashboard.monthServerCost 160.00coin')
     wrapper.unmount()
   })
 
   it.each([
-    { rate: 3.2, fee: 9.46816, monthFee: 28.8, profit: 75.41184, monthProfit: 241.2, todayDisplay: '$75.41', monthDisplay: '$241.20' },
-    { rate: 0, fee: 0, monthFee: 0, profit: 84.88, monthProfit: 270, todayDisplay: '$84.88', monthDisplay: '$270.00' }
+    { rate: 3.2, fee: 9.46816, monthFee: 28.8, profit: 75.41184, monthProfit: 241.2, todayDisplay: '75.41coin', monthDisplay: '241.20coin' },
+    { rate: 0, fee: 0, monthFee: 0, profit: 84.88, monthProfit: 270, todayDisplay: '84.88coin', monthDisplay: '270.00coin' }
   ])('refreshes daily/monthly profit and labels after saving a $rate percent fee', async ({ rate, fee, monthFee, profit, monthProfit, todayDisplay, monthDisplay }) => {
     const initial = { ...createDashboardStats(), today_actual_cost: 315.88, today_account_cost: 202,
       today_admin_actual_cost: 20, today_lottery_cost: 5, today_qq_reward_cost: 4, today_withdrawal_fee: 5.32584, today_profit: 79.55416,
@@ -488,7 +488,7 @@ describe('admin DashboardView', () => {
     await flushPromises()
     const chart = wrapper.findComponent({ name: 'Line' })
     expect(chart.props('data').datasets[0].data).toEqual([5])
-    expect(chart.props('options').scales.y.ticks.callback(5)).toBe('$5.00')
+    expect(chart.props('options').scales.y.ticks.callback(5)).toBe('5.00coin')
     resolveTokens({ trend: [{ date: '2026-01-01', user_id: 1, username: 'tokens', email: '', requests: 1, tokens: 100, cost: 1, actual_cost: 1 }] })
     await flushPromises()
     expect(chart.props('data').datasets[0].data).toEqual([5])
