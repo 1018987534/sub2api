@@ -10,6 +10,8 @@
 
 保存分组时立即计算一次。控制实例启动时计算，随后每分钟检查一次，覆盖上游同步、手工改账号倍率、手续费变化、成员增删及软删除。网关实例不启动此任务；不依赖上游探测开关。关闭自动调整后保留最后一次倍率并恢复手工编辑。开启时旧编辑窗口不会覆盖后台已更新的默认倍率。
 
+分组编辑器提交完整表单；未改变的状态、白名单、模型价格和调度映射不应被当成重新发布模型。后端比较归一化后的有效配置，关闭白名单内残留条目、空数组与 nil、定价元数据不会阻塞自动倍率、毛利率或名称等独立设置。真正启用分组、由免费转为收费、改变模型或价格、复制账号时仍校验模型价格；网关每次请求的缺价保护继续生效。回归必须包含已有未定价账号模型的完整编辑提交，并同时验证真正变更配置仍在写入前被拒绝。
+
 自动计算只更新分组默认 `rate_multiplier`，用户专属倍率、高峰叠加规则和独立媒体定价沿用原规则。售价变化、调度缓存 outbox 和既有鉴权缓存失效 outbox 在同一事务提交；正常无变化的检查不改更新时间，也不重复发事件。多实例按分组 ID 排序锁定，管理员关闭开关与自动任务串行处理。日志事件为 `group_auto_rate_updated`，仅记录分组 ID 和旧、新、最高账号倍率。
 
 ## 实现入口
@@ -36,6 +38,7 @@ cd backend
 go generate ./ent
 go generate ./cmd/server
 go test -tags unit ./internal/service ./internal/handler/admin ./internal/handler/dto ./cmd/server -run 'Test.*Group|Test.*Profit|Test.*Cleanup' -count=1
+go test -tags unit ./internal/service -run 'TestAdminGroupUnchangedBillingConfigurationCanSaveAutoRate|TestAdminGroupPricingValidationFollowsConfigurationChanges|TestAdminModelPricingAdmissionBeforeWrites' -count=1
 go test -race ./internal/service -run '^TestGroupAutoRate' -count=1
 cd ../frontend
 pnpm exec vitest run src/views/admin/__tests__/GroupsView.autoRate.spec.ts src/views/admin/__tests__/groupsProfitControl.spec.ts

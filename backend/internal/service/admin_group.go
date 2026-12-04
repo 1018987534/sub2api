@@ -807,7 +807,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 
 	// 渠道缓存里存了 groupID → platform 的映射，改了平台要让它失效（见函数末尾）
 	previousPlatform := group.Platform
-	previousRateMultiplier := group.RateMultiplier
+	previousGroup := group
 	prospective := *group
 	group = &prospective
 
@@ -1162,10 +1162,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
-	if input.Status == StatusActive || previousPlatform != group.Platform || input.ModelAllowlist != nil ||
-		input.ModelPricing != nil || input.LongContextPricingEnabled != nil || input.DefaultMappedModel != nil ||
-		input.MessagesDispatchModelConfig != nil || input.RequireOAuthOnly != nil || len(input.CopyAccountsFromGroupIDs) > 0 ||
-		(input.RateMultiplier != nil && previousRateMultiplier == 0) {
+	if groupModelPricingConfigurationChanged(previousGroup, group) || len(input.CopyAccountsFromGroupIDs) > 0 {
 		if err := s.validateActiveGroupModelPricing(ctx, group, accountIDsToCopy); err != nil {
 			return nil, err
 		}

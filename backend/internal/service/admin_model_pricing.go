@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -15,6 +17,70 @@ import (
 func (s *adminServiceImpl) validatesActiveModelPricing(group *Group) bool {
 	return s.modelPricingResolver != nil && group.IsActive() && group.RateMultiplier != 0 &&
 		(s.cfg == nil || s.cfg.RunMode != config.RunModeSimple)
+}
+
+// The editor submits the complete group, including unchanged billing fields.
+// Revalidate publication only when the effective model/billing configuration
+// changes; legacy unpriced models must not block unrelated group settings.
+func groupModelPricingConfigurationChanged(before, after *Group) bool {
+	if (!before.IsActive() && after.IsActive()) || before.Platform != after.Platform ||
+		(before.RateMultiplier == 0 && after.RateMultiplier != 0) ||
+		before.LongContextPricingEnabled != after.LongContextPricingEnabled ||
+		before.RequireOAuthOnly != after.RequireOAuthOnly {
+		return true
+	}
+	previous, prospective := *before, *after
+	sanitizeGroupMessagesDispatchFields(&previous)
+	sanitizeGroupMessagesDispatchFields(&prospective)
+	if previous.DefaultMappedModel != prospective.DefaultMappedModel ||
+		!reflect.DeepEqual(normalizeOpenAIMessagesDispatchModelConfig(previous.MessagesDispatchModelConfig),
+			normalizeOpenAIMessagesDispatchModelConfig(prospective.MessagesDispatchModelConfig)) {
+		return true
+	}
+	if before.ModelAllowlist.Enabled != after.ModelAllowlist.Enabled {
+		return true
+	}
+	if before.ModelAllowlist.Enabled {
+		models := func(cfg GroupModelAllowlist) []string {
+			out := make([]string, 0, len(cfg.Models))
+			for _, model := range cfg.Models {
+				if model = strings.ToLower(strings.TrimSpace(model)); model != "" {
+					out = append(out, model)
+				}
+			}
+			slices.Sort(out)
+			return slices.Compact(out)
+		}
+		if !slices.Equal(models(before.ModelAllowlist), models(after.ModelAllowlist)) {
+			return true
+		}
+	}
+	if reflect.DeepEqual(before.ModelPricing, after.ModelPricing) {
+		return false
+	}
+	previousPricing, previousErr := normalizeGroupModelPricing(before.Platform, before.ModelPricing)
+	prospectivePricing, prospectiveErr := normalizeGroupModelPricing(after.Platform, after.ModelPricing)
+	for _, pricing := range [][]ChannelModelPricing{previousPricing, prospectivePricing} {
+		for i := range pricing {
+			entry := &pricing[i]
+			entry.CreatedAt, entry.UpdatedAt = time.Time{}, time.Time{}
+			if entry.BillingMode == "" {
+				entry.BillingMode = BillingModeToken
+			}
+			if len(entry.Intervals) == 0 {
+				entry.Intervals = nil
+			}
+			if len(entry.ReasoningEffortMultipliers) == 0 {
+				entry.ReasoningEffortMultipliers = nil
+			}
+			for j := range entry.Intervals {
+				interval := &entry.Intervals[j]
+				interval.ID, interval.PricingID = 0, 0
+				interval.CreatedAt, interval.UpdatedAt = time.Time{}, time.Time{}
+			}
+		}
+	}
+	return previousErr != nil || prospectiveErr != nil || !reflect.DeepEqual(previousPricing, prospectivePricing)
 }
 
 func concretePricingModel(model string) bool {
