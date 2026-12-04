@@ -12,6 +12,7 @@ func RegisterQQActivityRoutes(v1 *gin.RouterGroup, h *handler.QQActivityHandler,
 		return
 	}
 	v1.POST("/qq-activity/bridge", h.Bridge)
+	v1.GET("/qq-bot/group-rates", h.QQBotGroupRates)
 	user := v1.Group("/qq-activity", gin.HandlerFunc(jwt), middleware.BackendModeUserGuard(settings), limits.Global(), gin.HandlerFunc(audit))
 	user.GET("/current", h.Current)
 	user.GET("/binding", h.Binding)

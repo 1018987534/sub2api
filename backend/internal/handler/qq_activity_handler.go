@@ -24,6 +24,7 @@ type QQActivityHandler struct {
 	store        *qqactivity.Store
 	tokenFile    string
 	emailService *service.EmailService
+	groupRates   func(context.Context) ([]qqactivity.PublicGroupRate, error)
 }
 
 func NewQQActivityHandler(db *sql.DB, authCache service.APIKeyAuthCacheInvalidator, billingCache *service.BillingCacheService, cfg *config.Config, emailService *service.EmailService) *QQActivityHandler {
@@ -35,7 +36,7 @@ func NewQQActivityHandler(db *sql.DB, authCache service.APIKeyAuthCacheInvalidat
 			_ = billingCache.InvalidateUserBalance(ctx, id)
 		}
 	})
-	return &QQActivityHandler{store: store, tokenFile: filepath.Join(cfg.Pricing.DataDir, "qq-activity-bridge.token"), emailService: emailService}
+	return &QQActivityHandler{store: store, tokenFile: filepath.Join(cfg.Pricing.DataDir, "qq-activity-bridge.token"), emailService: emailService, groupRates: store.PublicGroupRates}
 }
 
 func (h *QQActivityHandler) Binding(c *gin.Context) {
