@@ -18,6 +18,8 @@ python3 -B ops/dmit-ovh-migration/rehearse-ingress.py
 
 `prepare-site` 可在本地生成 WireGuard、Nginx、Compose 模板和摘要。示例拓扑使用文档 IP 和占位公钥。实际节点使用预先分配并检查冲突的专用 WireGuard 地址。Nginx 按 Cloudflare 官方地址和批次密钥验证整站 Worker，使用固定 WireGuard 对端识别入口节点。证书私钥、运行凭据和授权规则保存在受限目录。
 
+VMISS-01 的 `gateway-origin.xiaohondou.com` 另承载既有 Quantumult X 订阅转发。其私有精确路径由服务器上的 `/etc/nginx/snippets/qx-subscription-relay.conf` 独立维护，vhost 在 TLS server 结束前单独 include。生产配置生成器保留已有的这条 include；重复、嵌套、放在 HTTP server 或其它节点时拒绝生成。订阅地址和转发正文不进入仓库。改动源站配置后，同时核对订阅 GET/HEAD、拒绝其它方法、非订阅路径仍受原鉴权保护，并在手机刷新确认；主站健康不能替代订阅验收。
+
 同一批次从建立链路持续到接管。已有 `run-id`、`links.json`、`source.json`、`data.json`、`ingress.json` 和 `worker.json` 时直接复用。重建隔离应用候选时使用相同批次和正式 `main` 的 Linux amd64 内嵌前端制品。
 
 ```bash

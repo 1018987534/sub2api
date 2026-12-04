@@ -18,6 +18,7 @@ APP_TRANSFER = '/api/v1/client-downloads/transfer'
 MANIFEST = '/downloads/clients/manifest.json'
 ROOT = '/var/www/html'
 FLAG_DIR = '/var/lib/sub2api-ingress'
+QX_RELAY_SNIPPET = '/etc/nginx/snippets/qx-subscription-relay.conf'
 
 
 def site_paths(node):
@@ -35,6 +36,18 @@ def tls_block(text, host):
 def replace_tls(text, host, content):
     prefix, opening, _ = tls_block(text, host)
     return prefix + opening + content.rstrip() + '\n}\n'
+
+
+def origin_includes(text, node):
+    """Retain the independently managed relay without importing private URLs."""
+    if QX_RELAY_SNIPPET not in text:
+        return []
+    _, _, block = tls_block(text, ORIGIN[node])
+    directive = f'include {QX_RELAY_SNIPPET};'
+    if (node != 'vmiss-us-01' or text.count(QX_RELAY_SNIPPET) != 1 or
+            not block.rstrip().endswith(f'\n    {directive}\n}}')):
+        raise ValueError('unexpected Quantumult X relay include placement')
+    return [directive]
 
 
 def patch_tls(text, host, transform):
@@ -122,7 +135,8 @@ map $sub2_wg_ingress $sub2_private_allowed {
     if node == OVH:
         trusted_origin += static_locations(source, target, '$sub2_origin_allowed', run)
     slots[SITES + origin] = replace_tls(original[SITES + origin], origin,
-                                       tls(origin, '/etc/letsencrypt/live/' + origin, [trusted_origin]))
+                                       tls(origin, '/etc/letsencrypt/live/' + origin,
+                                           [trusted_origin, *origin_includes(original[SITES + origin], node)]))
     if node == DMIT:
         legacy = live_paths(proxy(f'{target}:{PORT}', '$sub2_legacy_client', bind=source), run)
         for name, count in ((HOST, 1), (CONTROL, 5)):
