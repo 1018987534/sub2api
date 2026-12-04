@@ -345,6 +345,11 @@ func ProfitControlEnabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldProfitControlEnabled, v))
 }
 
+// AutoRateEnabled applies equality check predicate on the "auto_rate_enabled" field. It's identical to AutoRateEnabledEQ.
+func AutoRateEnabled(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoRateEnabled, v))
+}
+
 // ProfitMinMargin applies equality check predicate on the "profit_min_margin" field. It's identical to ProfitMinMarginEQ.
 func ProfitMinMargin(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldProfitMinMargin, v))
@@ -2603,6 +2608,16 @@ func ProfitControlEnabledEQ(v bool) predicate.Group {
 // ProfitControlEnabledNEQ applies the NEQ predicate on the "profit_control_enabled" field.
 func ProfitControlEnabledNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldProfitControlEnabled, v))
+}
+
+// AutoRateEnabledEQ applies the EQ predicate on the "auto_rate_enabled" field.
+func AutoRateEnabledEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoRateEnabled, v))
+}
+
+// AutoRateEnabledNEQ applies the NEQ predicate on the "auto_rate_enabled" field.
+func AutoRateEnabledNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAutoRateEnabled, v))
 }
 
 // ProfitMinMarginEQ applies the EQ predicate on the "profit_min_margin" field.

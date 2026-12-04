@@ -1260,6 +1260,13 @@ export default {
         peakMultiplier: 'Peak multiplier',
         multiplierHint: 'Applies to token billing multiplier; image tokens in token billing are also affected. 0 means peak token requests are billed at 0x.'
       },
+      autoRate: {
+        enable: 'Adjust group multiplier automatically',
+        badge: 'Auto',
+        disabledHint: 'Off by default. Uses the manually configured multiplier until enabled, then uses the margin and buffer below.',
+        enabledHint: 'Uses the highest cost among bound accounts, including purchase fees and paused accounts. Recalculates on save and checks every minute. Empty groups or invalid costs keep the current rate. Maintain account costs manually or enable upstream rate sync.',
+        formula: 'Group rate = highest account cost ÷ (1 − minimum gross margin − safety buffer), rounded up to 4 decimal places. Example: 0.35 cost, 30% margin and 0% buffer give 0.50.'
+      },
       profitControl: {
         enable: 'Enable profit control',
         enabledHint: 'Scheduling only admits accounts whose account multiplier ≤ the request\'s effective downstream multiplier × (1 − min margin − safety buffer). Account multipliers may be maintained manually or synchronized from probes; existing ordering, stickiness and breakers keep working among qualified accounts. Image/video scheduling is not covered yet.',

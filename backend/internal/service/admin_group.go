@@ -518,9 +518,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		profitSafetyBuffer = *input.ProfitSafetyBuffer
 	}
 	// 利润控制与高峰倍率同一收口顺序：先按平台归一化（不支持的平台重置），再校验。
-	profitControlEnabled, profitMinMargin, profitSafetyBuffer := NormalizeProfitControlConfig(platform, input.ProfitControlEnabled, profitMinMargin, profitSafetyBuffer)
-	if err := ValidateProfitControlConfig(platform, profitControlEnabled, profitMinMargin, profitSafetyBuffer); err != nil {
-		return nil, err
+	profitControlEnabled, autoRateEnabled, profitMinMargin, profitSafetyBuffer := normalizeGroupProfitConfig(platform, input.ProfitControlEnabled, input.AutoRateEnabled, profitMinMargin, profitSafetyBuffer)
+	if err := ValidateGroupProfitConfig(platform, profitControlEnabled, autoRateEnabled, profitMinMargin, profitSafetyBuffer); err != nil {
+		return nil, infraerrors.BadRequest("INVALID_GROUP_PROFIT_CONFIG", err.Error())
 	}
 
 	// 校验降级分组
@@ -618,6 +618,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		PeakEnd:                         peakEnd,
 		PeakRateMultiplier:              peakRateMultiplier,
 		ProfitControlEnabled:            profitControlEnabled,
+		AutoRateEnabled:                 autoRateEnabled,
 		ProfitMinMargin:                 profitMinMargin,
 		ProfitSafetyBuffer:              profitSafetyBuffer,
 		ImagePrice1K:                    imagePrice1K,
@@ -698,6 +699,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		group.AccountCount = int64(len(accountIDsToCopy))
 	}
 
+	if err := syncGroupAutoRate(ctx, s.groupRepo, s.authCacheInvalidator, group); err != nil {
+		return nil, err
+	}
 	return group, nil
 }
 
@@ -940,6 +944,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if input.ProfitControlEnabled != nil {
 		group.ProfitControlEnabled = *input.ProfitControlEnabled
 	}
+	if input.AutoRateEnabled != nil {
+		group.AutoRateEnabled = *input.AutoRateEnabled
+	}
 	if input.ProfitMinMargin != nil {
 		group.ProfitMinMargin = *input.ProfitMinMargin
 	}
@@ -948,9 +955,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	// 利润控制与高峰同一收口：按合并后的最终平台归一化（转到不支持平台时静默重置），
 	// 再对合并后的最终配置统一校验，防止部分字段更新拼出非法组合入库。
-	group.ProfitControlEnabled, group.ProfitMinMargin, group.ProfitSafetyBuffer = NormalizeProfitControlConfig(group.Platform, group.ProfitControlEnabled, group.ProfitMinMargin, group.ProfitSafetyBuffer)
-	if err := ValidateProfitControlConfig(group.Platform, group.ProfitControlEnabled, group.ProfitMinMargin, group.ProfitSafetyBuffer); err != nil {
-		return nil, err
+	group.ProfitControlEnabled, group.AutoRateEnabled, group.ProfitMinMargin, group.ProfitSafetyBuffer = normalizeGroupProfitConfig(group.Platform, group.ProfitControlEnabled, group.AutoRateEnabled, group.ProfitMinMargin, group.ProfitSafetyBuffer)
+	if err := ValidateGroupProfitConfig(group.Platform, group.ProfitControlEnabled, group.AutoRateEnabled, group.ProfitMinMargin, group.ProfitSafetyBuffer); err != nil {
+		return nil, infraerrors.BadRequest("INVALID_GROUP_PROFIT_CONFIG", err.Error())
 	}
 	if input.ImagePrice1K != nil {
 		group.ImagePrice1K = normalizePrice(input.ImagePrice1K)
@@ -1214,6 +1221,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
+	if err := syncGroupAutoRate(ctx, s.groupRepo, s.authCacheInvalidator, group); err != nil {
+		return nil, err
+	}
 	return group, nil
 }
 

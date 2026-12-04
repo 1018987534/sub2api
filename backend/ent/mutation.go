@@ -22263,6 +22263,7 @@ type GroupMutation struct {
 	reasoning_effort_mappings               *[]domain.ReasoningEffortMapping
 	appendreasoning_effort_mappings         []domain.ReasoningEffortMapping
 	profit_control_enabled                  *bool
+	auto_rate_enabled                       *bool
 	profit_min_margin                       *float64
 	addprofit_min_margin                    *float64
 	profit_safety_buffer                    *float64
@@ -25651,6 +25652,42 @@ func (m *GroupMutation) ResetProfitControlEnabled() {
 	m.profit_control_enabled = nil
 }
 
+// SetAutoRateEnabled sets the "auto_rate_enabled" field.
+func (m *GroupMutation) SetAutoRateEnabled(b bool) {
+	m.auto_rate_enabled = &b
+}
+
+// AutoRateEnabled returns the value of the "auto_rate_enabled" field in the mutation.
+func (m *GroupMutation) AutoRateEnabled() (r bool, exists bool) {
+	v := m.auto_rate_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutoRateEnabled returns the old "auto_rate_enabled" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAutoRateEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutoRateEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutoRateEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutoRateEnabled: %w", err)
+	}
+	return oldValue.AutoRateEnabled, nil
+}
+
+// ResetAutoRateEnabled resets all changes to the "auto_rate_enabled" field.
+func (m *GroupMutation) ResetAutoRateEnabled() {
+	m.auto_rate_enabled = nil
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (m *GroupMutation) SetProfitMinMargin(f float64) {
 	m.profit_min_margin = &f
@@ -26177,7 +26214,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 70)
+	fields := make([]string, 0, 71)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26379,6 +26416,9 @@ func (m *GroupMutation) Fields() []string {
 	if m.profit_control_enabled != nil {
 		fields = append(fields, group.FieldProfitControlEnabled)
 	}
+	if m.auto_rate_enabled != nil {
+		fields = append(fields, group.FieldAutoRateEnabled)
+	}
 	if m.profit_min_margin != nil {
 		fields = append(fields, group.FieldProfitMinMargin)
 	}
@@ -26530,6 +26570,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.ReasoningEffortMappings()
 	case group.FieldProfitControlEnabled:
 		return m.ProfitControlEnabled()
+	case group.FieldAutoRateEnabled:
+		return m.AutoRateEnabled()
 	case group.FieldProfitMinMargin:
 		return m.ProfitMinMargin()
 	case group.FieldProfitSafetyBuffer:
@@ -26679,6 +26721,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldReasoningEffortMappings(ctx)
 	case group.FieldProfitControlEnabled:
 		return m.OldProfitControlEnabled(ctx)
+	case group.FieldAutoRateEnabled:
+		return m.OldAutoRateEnabled(ctx)
 	case group.FieldProfitMinMargin:
 		return m.OldProfitMinMargin(ctx)
 	case group.FieldProfitSafetyBuffer:
@@ -27162,6 +27206,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetProfitControlEnabled(v)
+		return nil
+	case group.FieldAutoRateEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutoRateEnabled(v)
 		return nil
 	case group.FieldProfitMinMargin:
 		v, ok := value.(float64)
@@ -27907,6 +27958,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldProfitControlEnabled:
 		m.ResetProfitControlEnabled()
+		return nil
+	case group.FieldAutoRateEnabled:
+		m.ResetAutoRateEnabled()
 		return nil
 	case group.FieldProfitMinMargin:
 		m.ResetProfitMinMargin()

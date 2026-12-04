@@ -306,6 +306,9 @@ func (Group) Fields() []ent.Field {
 		field.Bool("profit_control_enabled").
 			Default(false).
 			Comment("是否启用利润控制：调度时仅允许账号计费倍率满足毛利率要求的账号进入候选池"),
+		field.Bool("auto_rate_enabled").
+			Default(false).
+			Comment("按绑定账号最高成本倍率及分组毛利率和安全缓冲自动调整默认倍率"),
 		field.Float("profit_min_margin").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(0).

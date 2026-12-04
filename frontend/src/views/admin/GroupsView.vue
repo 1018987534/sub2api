@@ -261,10 +261,13 @@
             </div>
           </template>
 
-          <template #cell-rate_multiplier="{ value }">
+          <template #cell-rate_multiplier="{ value, row }">
             <span class="text-sm text-gray-700 dark:text-gray-300"
               >{{ value }}x</span
             >
+            <span v-if="row.auto_rate_enabled" class="badge badge-primary ml-1">
+              {{ t("admin.groups.autoRate.badge") }}
+            </span>
           </template>
 
           <template #cell-is_exclusive="{ value }">
@@ -605,6 +608,7 @@
           }}</label>
           <input
             v-model.number="createForm.rate_multiplier"
+            :disabled="createForm.auto_rate_enabled"
             type="number"
             step="0.001"
             min="0.001"
@@ -1222,9 +1226,24 @@
           </div>
         </div>
 
-        <!-- 分组利润控制（五个平台 token 请求） -->
-        <div v-if="isProfitControlPlatform(createForm.platform)" class="border-t pt-4">
+        <!-- 自动调价与分组利润控制共用毛利率配置 -->
+        <div v-if="isAutoRatePlatform(createForm.platform)" class="border-t pt-4">
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input
+              v-model="createForm.auto_rate_enabled"
+              type="checkbox"
+              class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              data-testid="create-auto-rate"
+            />
+            <span>{{ t("admin.groups.autoRate.enable") }}</span>
+          </label>
+          <p class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+            {{ createForm.auto_rate_enabled ? t("admin.groups.autoRate.enabledHint") : t("admin.groups.autoRate.disabledHint") }}
+          </p>
+          <p v-if="createForm.auto_rate_enabled" class="mb-3 text-xs font-medium text-blue-600 dark:text-blue-400">
+            {{ t("admin.groups.autoRate.formula") }}
+          </p>
+          <label v-if="isProfitControlPlatform(createForm.platform)" class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
             <input
               v-model="createForm.profit_control_enabled"
               type="checkbox"
@@ -1232,7 +1251,7 @@
             />
             <span>{{ t("admin.groups.profitControl.enable") }}</span>
           </label>
-          <p class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+          <p v-if="isProfitControlPlatform(createForm.platform)" class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
             {{
               createForm.profit_control_enabled
                 ? t("admin.groups.profitControl.enabledHint")
@@ -1240,7 +1259,7 @@
             }}
           </p>
           <div
-            v-if="createForm.profit_control_enabled"
+            v-if="createForm.profit_control_enabled || createForm.auto_rate_enabled"
             class="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2"
           >
             <div>
@@ -2212,6 +2231,7 @@
           }}</label>
           <input
             v-model.number="editForm.rate_multiplier"
+            :disabled="editForm.auto_rate_enabled"
             type="number"
             step="0.001"
             min="0.001"
@@ -2830,9 +2850,24 @@
           </div>
         </div>
 
-        <!-- 分组利润控制（五个平台 token 请求） -->
-        <div v-if="isProfitControlPlatform(editForm.platform)" class="border-t pt-4">
+        <!-- 自动调价与分组利润控制共用毛利率配置 -->
+        <div v-if="isAutoRatePlatform(editForm.platform)" class="border-t pt-4">
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input
+              v-model="editForm.auto_rate_enabled"
+              type="checkbox"
+              class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              data-testid="edit-auto-rate"
+            />
+            <span>{{ t("admin.groups.autoRate.enable") }}</span>
+          </label>
+          <p class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+            {{ editForm.auto_rate_enabled ? t("admin.groups.autoRate.enabledHint") : t("admin.groups.autoRate.disabledHint") }}
+          </p>
+          <p v-if="editForm.auto_rate_enabled" class="mb-3 text-xs font-medium text-blue-600 dark:text-blue-400">
+            {{ t("admin.groups.autoRate.formula") }}
+          </p>
+          <label v-if="isProfitControlPlatform(editForm.platform)" class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
             <input
               v-model="editForm.profit_control_enabled"
               type="checkbox"
@@ -2840,7 +2875,7 @@
             />
             <span>{{ t("admin.groups.profitControl.enable") }}</span>
           </label>
-          <p class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+          <p v-if="isProfitControlPlatform(editForm.platform)" class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
             {{
               editForm.profit_control_enabled
                 ? t("admin.groups.profitControl.enabledHint")
@@ -2848,7 +2883,7 @@
             }}
           </p>
           <div
-            v-if="editForm.profit_control_enabled"
+            v-if="editForm.profit_control_enabled || editForm.auto_rate_enabled"
             class="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2"
           >
             <div>
@@ -4286,6 +4321,7 @@ import { createModelAllowlistCandidatesTracker } from "./modelAllowlistCandidate
 import { normalizeSupportedModelScopesForPlatform } from "./groupsSupportedModelScopes";
 import {
   isProfitControlPlatform,
+  isAutoRatePlatform,
   profitPercentToDecimal,
   profitDecimalToPercent,
   validateProfitControlFormState,
@@ -4935,6 +4971,7 @@ const createForm = reactive({
   peak_rate_multiplier: 1.0,
   // 分组利润控制（五个 token 平台）；界面按百分比输入，提交时转小数
   profit_control_enabled: false,
+  auto_rate_enabled: false,
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
@@ -5304,6 +5341,7 @@ const editForm = reactive({
   peak_rate_multiplier: 1.0,
   // 分组利润控制（五个 token 平台）；界面按百分比输入，提交时转小数
   profit_control_enabled: false,
+  auto_rate_enabled: false,
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
@@ -5777,6 +5815,7 @@ const closeCreateModal = () => {
   createForm.peak_end = "";
   createForm.peak_rate_multiplier = 1.0;
   createForm.profit_control_enabled = false;
+  createForm.auto_rate_enabled = false;
   createForm.profit_min_margin_percent = 0;
   createForm.profit_safety_buffer_percent = 0;
   createForm.claude_code_only = false;
@@ -5946,6 +5985,8 @@ const handleCreateGroup = async () => {
       profit_control_enabled:
         isProfitControlPlatform(createForm.platform) &&
         createForm.profit_control_enabled,
+      auto_rate_enabled:
+        isAutoRatePlatform(createForm.platform) && createForm.auto_rate_enabled,
       profit_min_margin: percentToDecimal(createForm.profit_min_margin_percent),
       profit_safety_buffer: percentToDecimal(
         createForm.profit_safety_buffer_percent,
@@ -6089,6 +6130,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.peak_end = group.peak_end ?? "";
   editForm.peak_rate_multiplier = group.peak_rate_multiplier ?? 1.0;
   editForm.profit_control_enabled = group.profit_control_enabled ?? false;
+  editForm.auto_rate_enabled = group.auto_rate_enabled ?? false;
   editForm.profit_min_margin_percent = decimalToPercent(
     group.profit_min_margin ?? 0,
   );
@@ -6183,6 +6225,7 @@ const closeEditModal = () => {
   editForm.peak_end = "";
   editForm.peak_rate_multiplier = 1.0;
   editForm.profit_control_enabled = false;
+  editForm.auto_rate_enabled = false;
   editForm.profit_min_margin_percent = 0;
   editForm.profit_safety_buffer_percent = 0;
   editForm.min_cache_rate_percent = 0;
@@ -6324,6 +6367,8 @@ const handleUpdateGroup = async () => {
       profit_control_enabled:
         isProfitControlPlatform(editForm.platform) &&
         editForm.profit_control_enabled,
+      auto_rate_enabled:
+        isAutoRatePlatform(editForm.platform) && editForm.auto_rate_enabled,
       profit_min_margin: percentToDecimal(editForm.profit_min_margin_percent),
       profit_safety_buffer: percentToDecimal(
         editForm.profit_safety_buffer_percent,
@@ -6706,6 +6751,9 @@ watch(
     }
     if (!isProfitControlPlatform(newVal)) {
       createForm.profit_control_enabled = false;
+    }
+    if (!isAutoRatePlatform(newVal)) {
+      createForm.auto_rate_enabled = false;
       createForm.profit_min_margin_percent = 0;
       createForm.profit_safety_buffer_percent = 0;
     }
@@ -6767,6 +6815,9 @@ watch(
     }
     if (!isProfitControlPlatform(newVal)) {
       editForm.profit_control_enabled = false;
+    }
+    if (!isAutoRatePlatform(newVal)) {
+      editForm.auto_rate_enabled = false;
       editForm.profit_min_margin_percent = 0;
       editForm.profit_safety_buffer_percent = 0;
     }

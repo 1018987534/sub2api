@@ -150,6 +150,8 @@ const (
 	FieldReasoningEffortMappings = "reasoning_effort_mappings"
 	// FieldProfitControlEnabled holds the string denoting the profit_control_enabled field in the database.
 	FieldProfitControlEnabled = "profit_control_enabled"
+	// FieldAutoRateEnabled holds the string denoting the auto_rate_enabled field in the database.
+	FieldAutoRateEnabled = "auto_rate_enabled"
 	// FieldProfitMinMargin holds the string denoting the profit_min_margin field in the database.
 	FieldProfitMinMargin = "profit_min_margin"
 	// FieldProfitSafetyBuffer holds the string denoting the profit_safety_buffer field in the database.
@@ -298,6 +300,7 @@ var Columns = []string{
 	FieldMaxReasoningEffortOverLimit,
 	FieldReasoningEffortMappings,
 	FieldProfitControlEnabled,
+	FieldAutoRateEnabled,
 	FieldProfitMinMargin,
 	FieldProfitSafetyBuffer,
 	FieldMinCacheRate,
@@ -448,6 +451,8 @@ var (
 	DefaultReasoningEffortMappings []domain.ReasoningEffortMapping
 	// DefaultProfitControlEnabled holds the default value on creation for the "profit_control_enabled" field.
 	DefaultProfitControlEnabled bool
+	// DefaultAutoRateEnabled holds the default value on creation for the "auto_rate_enabled" field.
+	DefaultAutoRateEnabled bool
 	// DefaultProfitMinMargin holds the default value on creation for the "profit_min_margin" field.
 	DefaultProfitMinMargin float64
 	// DefaultProfitSafetyBuffer holds the default value on creation for the "profit_safety_buffer" field.
@@ -752,6 +757,11 @@ func ByMaxReasoningEffortOverLimit(opts ...sql.OrderTermOption) OrderOption {
 // ByProfitControlEnabled orders the results by the profit_control_enabled field.
 func ByProfitControlEnabled(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldProfitControlEnabled, opts...).ToFunc()
+}
+
+// ByAutoRateEnabled orders the results by the auto_rate_enabled field.
+func ByAutoRateEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAutoRateEnabled, opts...).ToFunc()
 }
 
 // ByProfitMinMargin orders the results by the profit_min_margin field.

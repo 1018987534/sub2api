@@ -1247,16 +1247,20 @@ func init() {
 	groupDescProfitControlEnabled := groupFields[63].Descriptor()
 	// group.DefaultProfitControlEnabled holds the default value on creation for the profit_control_enabled field.
 	group.DefaultProfitControlEnabled = groupDescProfitControlEnabled.Default.(bool)
+	// groupDescAutoRateEnabled is the schema descriptor for auto_rate_enabled field.
+	groupDescAutoRateEnabled := groupFields[64].Descriptor()
+	// group.DefaultAutoRateEnabled holds the default value on creation for the auto_rate_enabled field.
+	group.DefaultAutoRateEnabled = groupDescAutoRateEnabled.Default.(bool)
 	// groupDescProfitMinMargin is the schema descriptor for profit_min_margin field.
-	groupDescProfitMinMargin := groupFields[64].Descriptor()
+	groupDescProfitMinMargin := groupFields[65].Descriptor()
 	// group.DefaultProfitMinMargin holds the default value on creation for the profit_min_margin field.
 	group.DefaultProfitMinMargin = groupDescProfitMinMargin.Default.(float64)
 	// groupDescProfitSafetyBuffer is the schema descriptor for profit_safety_buffer field.
-	groupDescProfitSafetyBuffer := groupFields[65].Descriptor()
+	groupDescProfitSafetyBuffer := groupFields[66].Descriptor()
 	// group.DefaultProfitSafetyBuffer holds the default value on creation for the profit_safety_buffer field.
 	group.DefaultProfitSafetyBuffer = groupDescProfitSafetyBuffer.Default.(float64)
 	// groupDescMinCacheRate is the schema descriptor for min_cache_rate field.
-	groupDescMinCacheRate := groupFields[66].Descriptor()
+	groupDescMinCacheRate := groupFields[67].Descriptor()
 	// group.DefaultMinCacheRate holds the default value on creation for the min_cache_rate field.
 	group.DefaultMinCacheRate = groupDescMinCacheRate.Default.(float64)
 	idempotencyrecordMixin := schema.IdempotencyRecord{}.Mixin()

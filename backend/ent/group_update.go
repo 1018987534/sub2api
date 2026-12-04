@@ -1210,6 +1210,20 @@ func (_u *GroupUpdate) SetNillableProfitControlEnabled(v *bool) *GroupUpdate {
 	return _u
 }
 
+// SetAutoRateEnabled sets the "auto_rate_enabled" field.
+func (_u *GroupUpdate) SetAutoRateEnabled(v bool) *GroupUpdate {
+	_u.mutation.SetAutoRateEnabled(v)
+	return _u
+}
+
+// SetNillableAutoRateEnabled sets the "auto_rate_enabled" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAutoRateEnabled(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetAutoRateEnabled(*v)
+	}
+	return _u
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (_u *GroupUpdate) SetProfitMinMargin(v float64) *GroupUpdate {
 	_u.mutation.ResetProfitMinMargin()
@@ -1968,6 +1982,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.ProfitControlEnabled(); ok {
 		_spec.SetField(group.FieldProfitControlEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AutoRateEnabled(); ok {
+		_spec.SetField(group.FieldAutoRateEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.ProfitMinMargin(); ok {
 		_spec.SetField(group.FieldProfitMinMargin, field.TypeFloat64, value)
@@ -3474,6 +3491,20 @@ func (_u *GroupUpdateOne) SetNillableProfitControlEnabled(v *bool) *GroupUpdateO
 	return _u
 }
 
+// SetAutoRateEnabled sets the "auto_rate_enabled" field.
+func (_u *GroupUpdateOne) SetAutoRateEnabled(v bool) *GroupUpdateOne {
+	_u.mutation.SetAutoRateEnabled(v)
+	return _u
+}
+
+// SetNillableAutoRateEnabled sets the "auto_rate_enabled" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAutoRateEnabled(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAutoRateEnabled(*v)
+	}
+	return _u
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (_u *GroupUpdateOne) SetProfitMinMargin(v float64) *GroupUpdateOne {
 	_u.mutation.ResetProfitMinMargin()
@@ -4262,6 +4293,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.ProfitControlEnabled(); ok {
 		_spec.SetField(group.FieldProfitControlEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AutoRateEnabled(); ok {
+		_spec.SetField(group.FieldAutoRateEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.ProfitMinMargin(); ok {
 		_spec.SetField(group.FieldProfitMinMargin, field.TypeFloat64, value)

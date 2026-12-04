@@ -912,6 +912,20 @@ func (_c *GroupCreate) SetNillableProfitControlEnabled(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetAutoRateEnabled sets the "auto_rate_enabled" field.
+func (_c *GroupCreate) SetAutoRateEnabled(v bool) *GroupCreate {
+	_c.mutation.SetAutoRateEnabled(v)
+	return _c
+}
+
+// SetNillableAutoRateEnabled sets the "auto_rate_enabled" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAutoRateEnabled(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetAutoRateEnabled(*v)
+	}
+	return _c
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (_c *GroupCreate) SetProfitMinMargin(v float64) *GroupCreate {
 	_c.mutation.SetProfitMinMargin(v)
@@ -1263,6 +1277,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultProfitControlEnabled
 		_c.mutation.SetProfitControlEnabled(v)
 	}
+	if _, ok := _c.mutation.AutoRateEnabled(); !ok {
+		v := group.DefaultAutoRateEnabled
+		_c.mutation.SetAutoRateEnabled(v)
+	}
 	if _, ok := _c.mutation.ProfitMinMargin(); !ok {
 		v := group.DefaultProfitMinMargin
 		_c.mutation.SetProfitMinMargin(v)
@@ -1484,6 +1502,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.ProfitControlEnabled(); !ok {
 		return &ValidationError{Name: "profit_control_enabled", err: errors.New(`ent: missing required field "Group.profit_control_enabled"`)}
+	}
+	if _, ok := _c.mutation.AutoRateEnabled(); !ok {
+		return &ValidationError{Name: "auto_rate_enabled", err: errors.New(`ent: missing required field "Group.auto_rate_enabled"`)}
 	}
 	if _, ok := _c.mutation.ProfitMinMargin(); !ok {
 		return &ValidationError{Name: "profit_min_margin", err: errors.New(`ent: missing required field "Group.profit_min_margin"`)}
@@ -1788,6 +1809,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ProfitControlEnabled(); ok {
 		_spec.SetField(group.FieldProfitControlEnabled, field.TypeBool, value)
 		_node.ProfitControlEnabled = value
+	}
+	if value, ok := _c.mutation.AutoRateEnabled(); ok {
+		_spec.SetField(group.FieldAutoRateEnabled, field.TypeBool, value)
+		_node.AutoRateEnabled = value
 	}
 	if value, ok := _c.mutation.ProfitMinMargin(); ok {
 		_spec.SetField(group.FieldProfitMinMargin, field.TypeFloat64, value)
@@ -3010,6 +3035,18 @@ func (u *GroupUpsert) SetProfitControlEnabled(v bool) *GroupUpsert {
 // UpdateProfitControlEnabled sets the "profit_control_enabled" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateProfitControlEnabled() *GroupUpsert {
 	u.SetExcluded(group.FieldProfitControlEnabled)
+	return u
+}
+
+// SetAutoRateEnabled sets the "auto_rate_enabled" field.
+func (u *GroupUpsert) SetAutoRateEnabled(v bool) *GroupUpsert {
+	u.Set(group.FieldAutoRateEnabled, v)
+	return u
+}
+
+// UpdateAutoRateEnabled sets the "auto_rate_enabled" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAutoRateEnabled() *GroupUpsert {
+	u.SetExcluded(group.FieldAutoRateEnabled)
 	return u
 }
 
@@ -4344,6 +4381,20 @@ func (u *GroupUpsertOne) SetProfitControlEnabled(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateProfitControlEnabled() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateProfitControlEnabled()
+	})
+}
+
+// SetAutoRateEnabled sets the "auto_rate_enabled" field.
+func (u *GroupUpsertOne) SetAutoRateEnabled(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoRateEnabled(v)
+	})
+}
+
+// UpdateAutoRateEnabled sets the "auto_rate_enabled" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAutoRateEnabled() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoRateEnabled()
 	})
 }
 
@@ -5853,6 +5904,20 @@ func (u *GroupUpsertBulk) SetProfitControlEnabled(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateProfitControlEnabled() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateProfitControlEnabled()
+	})
+}
+
+// SetAutoRateEnabled sets the "auto_rate_enabled" field.
+func (u *GroupUpsertBulk) SetAutoRateEnabled(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoRateEnabled(v)
+	})
+}
+
+// UpdateAutoRateEnabled sets the "auto_rate_enabled" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAutoRateEnabled() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoRateEnabled()
 	})
 }
 

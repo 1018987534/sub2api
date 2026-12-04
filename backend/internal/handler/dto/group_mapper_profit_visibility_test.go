@@ -7,11 +7,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-// profitControlJSONFields 是分组利润控制的三个 JSON 字段。它们与同响应中的
+// profitControlJSONFields 是分组利润控制及自动调价的内部 JSON 字段。它们与同响应中的
 // rate_multiplier 相乘即可反推出运营方的上游采购成本上限，属于内部经营信息，
 // 只能出现在管理员 DTO 中。
 var profitControlJSONFields = []string{
 	"profit_control_enabled",
+	"auto_rate_enabled",
 	"profit_min_margin",
 	"profit_safety_buffer",
 }
@@ -24,6 +25,7 @@ func profitControlServiceGroup() *service.Group {
 		RateMultiplier:       2.0,
 		Status:               service.StatusActive,
 		ProfitControlEnabled: true,
+		AutoRateEnabled:      true,
 		ProfitMinMargin:      0.3,
 		ProfitSafetyBuffer:   0.05,
 	}

@@ -178,9 +178,10 @@ type AdminGroup struct {
 	FreeOpenAIFast bool `json:"free_openai_fast"`
 
 	// 分组利润控制（五个 token 平台分组可启用；margin/buffer 为小数存储）。
-	// 仅管理员可见：这三个字段与同响应中的 rate_multiplier 相乘即可反推出
+	// 仅管理员可见：利润参数与同响应中的 rate_multiplier 相乘即可反推出
 	// 运营方的上游成本上限，属于内部经营信息，不得下放到 dto.Group。
 	ProfitControlEnabled bool                          `json:"profit_control_enabled"`
+	AutoRateEnabled      bool                          `json:"auto_rate_enabled"`
 	ProfitMinMargin      float64                       `json:"profit_min_margin"`
 	ProfitSafetyBuffer   float64                       `json:"profit_safety_buffer"`
 	MinCacheRate         float64                       `json:"min_cache_rate"`
