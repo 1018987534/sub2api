@@ -259,28 +259,27 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
 		cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
 	}
-	// In upstream pricing modes, keep the higher of the two token quotes.
+	// The configured source chooses the starting quote. All actual models in the
+	// request/mapping/response chain participate in maximum token-cost billing.
 	pricedModels := billingModels
 	baselineBillingModel := firstUsageBillingModel(billingModels)
-	if responseModel := responseModelBillingDeclaration(
-		input.BillingModelSource,
-		result.UpstreamResponseModel,
-		result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
-			result.AudioUsage != nil || result.SearchCount > 0,
-	); responseModel != "" && !strings.EqualFold(responseModel, baselineBillingModel) {
-		if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(ctx, responseModel, apiKey); identified {
-			responseModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(responseModel))
-			responseCost, responseErr := calculateCost(responseModels, customerTier)
-			// 基线定价源以 baselineBillingModel 为准：它正是 calculateOpenAIRecordUsageCost
-			// 内部做渠道定价判断时使用的模型，且"首候选有渠道价"必然意味着首候选就是实际
-			// 定价基准（有渠道价就一定能算出价，循环不会落到后续候选）。
-			baselineChannelPriced := s.resolveOpenAIChannelPricing(ctx, baselineBillingModel, apiKey) != nil
-			if responseErr == nil && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
+	comparisonModels := maximumTokenBillingModels(input.ChannelUsageFields, baselineBillingModel,
+		result.Model, result.UpstreamModel, result.BillingModel, result.UpstreamResponseModel, result.UpstreamResponseModelConflict,
+		result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil)
+	comparisonModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, comparisonModels)
+	for _, candidate := range comparisonModels {
+		if strings.EqualFold(candidate, baselineBillingModel) {
+			continue
+		}
+		if identified, _ := s.hasIdentifiedOpenAIResponsePricing(ctx, candidate, apiKey); identified {
+			candidateModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(candidate))
+			candidateCost, candidateErr := calculateCost(candidateModels, customerTier)
+			if candidateErr == nil && responseModelBillingAdoptable(cost, candidateCost) {
 				logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
-					baselineBillingModel, responseModel, cost, responseCost)
-				cost = responseCost
-				pricedModels = responseModels
+					baselineBillingModel, candidate, cost, candidateCost)
+				cost = candidateCost
+				pricedModels = candidateModels
+				baselineBillingModel = candidate
 			}
 		}
 	}
@@ -521,8 +520,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，
-// 并回传它是否解析到了渠道级定价（供 responseModelBillingAdoptable 的跨定价源守卫使用，
-// 避免为此再解析一次）。
+// 并回传它是否解析到了分组/渠道级定价。每个候选独立应用其覆盖价后再做完整报价比较。
 // 只接受管理员为该模型显式配置的渠道定价，或价格表中能被确定性识别的条目；
 // 刻意不接受按子串猜出来的系列兜底价，否则上游随便编一个含 "haiku" 的名字就能把
 // 计费拉到最便宜的系列价上。详见 responseModelBillingDeclaration。

@@ -336,8 +336,9 @@ func TestResponseModelBillingDeclaration(t *testing.T) {
 		want        string
 	}{
 		{name: "opted_in_and_clean", source: BillingModelSourceResponse, model: " claude-sonnet-4 ", want: "claude-sonnet-4"},
-		{name: "other_source_never_looks_at_response", source: BillingModelSourceChannelMapped, model: "claude-sonnet-4"},
-		{name: "empty_source_never_looks_at_response", source: "", model: "claude-sonnet-4"},
+		{name: "mapped_source_considers_response", source: BillingModelSourceChannelMapped, model: "claude-sonnet-4", want: "claude-sonnet-4"},
+		{name: "empty_source_considers_response", source: "", model: "claude-sonnet-4", want: "claude-sonnet-4"},
+		{name: "requested_source_considers_response", source: BillingModelSourceRequested, model: "claude-sonnet-4", want: "claude-sonnet-4"},
 		{name: "upstream_source_considers_response", source: BillingModelSourceUpstream, model: "claude-sonnet-4", want: "claude-sonnet-4"},
 		{name: "in_stream_conflict_rejected", source: BillingModelSourceResponse, model: "claude-sonnet-4", conflict: true},
 		{name: "media_billed_request_rejected", source: BillingModelSourceResponse, model: "claude-sonnet-4", mediaBilled: true},
@@ -466,12 +467,10 @@ func TestResponseModelBillingAdoptable(t *testing.T) {
 		return &CostBreakdown{TotalCost: total, ActualCost: total}
 	}
 	tests := []struct {
-		name                  string
-		baseline              *CostBreakdown
-		response              *CostBreakdown
-		baselineChannelPriced bool
-		responseChannelPriced bool
-		want                  bool
+		name     string
+		baseline *CostBreakdown
+		response *CostBreakdown
+		want     bool
 	}{
 		{name: "cheaper_keeps_baseline", baseline: cost(1), response: cost(0.5)},
 		{name: "equal_keeps_baseline", baseline: cost(1), response: cost(1)},
@@ -481,9 +480,7 @@ func TestResponseModelBillingAdoptable(t *testing.T) {
 		{name: "zeroing_a_billable_request_rejected", baseline: cost(1), response: cost(0)},
 		{name: "negative_cost_rejected_as_zeroing", baseline: cost(1), response: cost(-1)},
 		{name: "already_zero_baseline_unaffected", baseline: cost(0), response: cost(0)},
-		{name: "channel_priced_baseline_to_global_rejected", baseline: cost(1), response: cost(2), baselineChannelPriced: true},
-		{name: "channel_priced_on_both_sides_adopted", baseline: cost(1), response: cost(2), baselineChannelPriced: true, responseChannelPriced: true, want: true},
-		{name: "global_baseline_to_channel_priced_adopted", baseline: cost(1), response: cost(2), responseChannelPriced: true, want: true},
+		{name: "free_customer_still_uses_higher_raw_quote", baseline: &CostBreakdown{TotalCost: 1}, response: &CostBreakdown{TotalCost: 2}, want: true},
 		{name: "per_request_baseline_rejected", baseline: &CostBreakdown{BillingMode: string(BillingModePerRequest), ActualCost: 1}, response: cost(2)},
 		{name: "per_request_response_rejected", baseline: cost(1), response: &CostBreakdown{BillingMode: string(BillingModePerRequest), ActualCost: 2}},
 		{name: "nil_baseline_rejected", response: cost(0.5)},
@@ -493,7 +490,7 @@ func TestResponseModelBillingAdoptable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, tt.want, responseModelBillingAdoptable(
-				tt.baseline, tt.response, tt.baselineChannelPriced, tt.responseChannelPriced,
+				tt.baseline, tt.response,
 			))
 		})
 	}
@@ -586,7 +583,7 @@ func TestOpenAIGatewayServiceRecordUsage_ResponseModelSkippedForSearchSurcharged
 
 // --- 渠道配置透传 ---
 
-func TestGrokResponseAuditDefaultSourceKeepsCost(t *testing.T) {
+func TestGrokResponseAuditDefaultSourceUsesMaximumCost(t *testing.T) {
 	tokens := UsageTokens{InputTokens: 20, OutputTokens: 10}
 	record := func(t *testing.T, source, responseModel string) float64 {
 		t.Helper()
@@ -632,7 +629,11 @@ func TestGrokResponseAuditDefaultSourceKeepsCost(t *testing.T) {
 			require.Greater(t, baseline, 0.0)
 			require.InDelta(t, baseline, withAlias, 1e-12)
 			require.InDelta(t, baseline, withCheaper, 1e-12)
-			require.InDelta(t, baseline, withFaster, 1e-12)
+			billing := newOpenAIRecordUsageServiceForTest(&openAIRecordUsageLogRepoStub{}, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil).billingService
+			fasterQuote, err := billing.CalculateCost("grok-4.7-fast", tokens, 1.1)
+			require.NoError(t, err)
+			require.Greater(t, fasterQuote.ActualCost, baseline)
+			require.InDelta(t, fasterQuote.ActualCost, withFaster, 1e-12)
 		})
 	}
 }

@@ -745,8 +745,8 @@ const statusEditOptions = computed(() => [
 ])
 
 const billingModelSourceOptions = computed(() => [
-  { value: 'channel_mapped', label: t('admin.channels.form.billingModelSourceChannelMapped', 'Bill by channel-mapped model') },
-  { value: 'requested', label: t('admin.channels.form.billingModelSourceRequested', 'Bill by requested model') },
+  { value: 'channel_mapped', label: t('admin.channels.form.billingModelSourceChannelMapped', 'Channel-mapped baseline (maximum quote)') },
+  { value: 'requested', label: t('admin.channels.form.billingModelSourceRequested', 'Requested-model baseline (maximum quote)') },
   { value: 'upstream', label: t('admin.channels.form.billingModelSourceUpstream') },
   { value: 'response_model', label: t('admin.channels.form.billingModelSourceResponse') }
 ])

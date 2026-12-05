@@ -22,8 +22,8 @@ func TestOpenAIGatewayServiceRecordUsage_UpstreamResponseUsesHigherCost(t *testi
 		{name: "terra_to_luna", sent: terra, response: luna, source: BillingModelSourceUpstream, want: terra},
 		{name: "unknown_response", sent: luna, response: "gpt-unpriced", source: BillingModelSourceUpstream, want: luna},
 		{name: "conflicting_response", sent: luna, response: terra, source: BillingModelSourceUpstream, want: luna, conflict: true},
-		{name: "fixed_request_price", sent: luna, response: terra, source: BillingModelSourceRequested, want: luna},
-		{name: "fixed_mapped_price", sent: luna, response: terra, source: BillingModelSourceChannelMapped, want: luna},
+		{name: "requested_baseline_still_takes_maximum", sent: luna, response: terra, source: BillingModelSourceRequested, want: terra},
+		{name: "mapped_baseline_still_takes_maximum", sent: luna, response: terra, source: BillingModelSourceChannelMapped, want: terra},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := &openAIRecordUsageLogRepoStub{inserted: true}

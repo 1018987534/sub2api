@@ -628,6 +628,9 @@ func TestOpenAIGatewayServiceRecordUsage_DeepSeekAccountStatsUsesRequestPricingA
 				require.WithinDuration(t, time.Now(), log.CreatedAt, time.Minute)
 				require.False(t, log.CreatedAt.Equal(slot.pricingAt), "request pricing time must differ from record creation")
 				customerTotal := 1000*inputPrice + 500*outputPrice + 1000*cachePrice
+				if upstreamTotal := model.offPeakCost * slot.multiplier; upstreamTotal > customerTotal {
+					customerTotal = upstreamTotal
+				}
 				require.InDelta(t, customerTotal, log.TotalCost, 1e-12)
 				require.InDelta(t, customerTotal*0.8, log.ActualCost, 1e-12)
 				require.Equal(t, 1, userRepo.deductCalls)
@@ -1855,9 +1858,9 @@ func TestOpenAIGatewayServiceRecordUsage_ResponsesMappedBillingModelHonorsBillin
 			wantBillingModel:   "gpt-5.5",
 		},
 		{
-			name:               "requested overrides mapped billing model",
+			name:               "requested baseline takes the higher mapped model",
 			billingModelSource: BillingModelSourceRequested,
-			wantBillingModel:   "gpt-5.4",
+			wantBillingModel:   "gpt-5.5",
 		},
 	}
 

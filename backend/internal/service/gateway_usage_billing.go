@@ -718,19 +718,32 @@ type recordUsageCoreInput struct {
 // responseModelBillingCostEpsilon keeps equal-price quotes on the baseline.
 const responseModelBillingCostEpsilon = 1e-12
 
-// Upstream pricing modes can compare an unambiguous response declaration.
-// Fixed request/mapping prices and non-token usage stay on the baseline.
-func responseModelBillingDeclaration(source, responseModel string, conflict, mediaBilled bool) string {
-	if (source != BillingModelSourceUpstream && source != BillingModelSourceResponse) || conflict || mediaBilled {
+// The source selects the baseline, never an exemption from higher token quotes.
+// An ambiguous response declaration and non-token usage remain ineligible.
+func responseModelBillingDeclaration(_ string, responseModel string, conflict, mediaBilled bool) string {
+	if conflict || mediaBilled {
 		return ""
 	}
 	return strings.TrimSpace(responseModel)
 }
 
-// Compare whole token quotes for the same usage, without replacing an explicit
-// group/channel price with a global catalog price. The legacy token calculator
-// leaves BillingMode empty; configured non-token modes always label it.
-func responseModelBillingAdoptable(baseline, response *CostBreakdown, baselineChannelPriced, responseChannelPriced bool) bool {
+// maximumTokenBillingModels preserves the actual request/mapping/response chain.
+// Alias expansion is only for pricing lookup; callers must still admit each
+// candidate through identified pricing and platform-specific compatibility rules.
+func maximumTokenBillingModels(fields ChannelUsageFields, baseline, model, upstreamModel, billingModel, responseModel string, conflict, nonTokenUsage bool) []string {
+	if nonTokenUsage {
+		return nil
+	}
+	return usageBillingModelCandidates(baseline, fields.OriginalModel, fields.ChannelMappedModel,
+		model, upstreamModel, billingModel,
+		responseModelBillingDeclaration(fields.BillingModelSource, responseModel, conflict, false))
+}
+
+// Compare complete quotes for identical usage, tier, time, reasoning and user
+// multiplier. Each model independently keeps Group > Channel > Catalog pricing.
+// A zero customer multiplier still selects the higher raw quote without charging.
+// The legacy token calculator leaves BillingMode empty; other modes label it.
+func responseModelBillingAdoptable(baseline, response *CostBreakdown) bool {
 	if baseline == nil || response == nil {
 		return false
 	}
@@ -738,11 +751,11 @@ func responseModelBillingAdoptable(baseline, response *CostBreakdown, baselineCh
 		(response.BillingMode != "" && response.BillingMode != string(BillingModeToken)) {
 		return false
 	}
-	return (!baselineChannelPriced || responseChannelPriced) &&
-		response.ActualCost > baseline.ActualCost+responseModelBillingCostEpsilon
+	return response.ActualCost > baseline.ActualCost+responseModelBillingCostEpsilon ||
+		(response.ActualCost == baseline.ActualCost && response.TotalCost > baseline.TotalCost+responseModelBillingCostEpsilon)
 }
 
-// logResponseModelBillingApplied 记录一次实际生效的响应模型计费切换。
+// logResponseModelBillingApplied 记录映射或响应模型引起的实际取高计费切换。
 func logResponseModelBillingApplied(component string, account *Account, requestID, baselineModel, responseModel string, baselineCost, responseCost *CostBreakdown) {
 	baselineModel = strings.TrimSpace(baselineModel)
 	responseModel = strings.TrimSpace(responseModel)
@@ -753,7 +766,7 @@ func logResponseModelBillingApplied(component string, account *Account, requestI
 		"component", component,
 		"request_id", strings.TrimSpace(requestID),
 		"baseline_model", baselineModel,
-		"response_model", responseModel,
+		"selected_model", responseModel,
 	}
 	if baselineCost != nil && responseCost != nil {
 		attrs = append(attrs, "baseline_cost", baselineCost.TotalCost, "billed_cost", responseCost.TotalCost,
@@ -762,7 +775,7 @@ func logResponseModelBillingApplied(component string, account *Account, requestI
 	if account != nil {
 		attrs = append(attrs, "platform", account.Platform, "account_id", account.ID)
 	}
-	slog.Info("billing.response_model_applied", attrs...)
+	slog.Info("billing.model_max_cost_applied", attrs...)
 }
 
 // recordUsageCore 是 RecordUsage 的核心实现。
@@ -804,21 +817,20 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	// 计算费用
 	cost := s.calculateRecordUsageCost(ctx, result, apiKey, billingModel, multiplier, imageMultiplier, pricingAt)
-	// In upstream pricing modes, keep the higher of the two token quotes.
-	if responseModel := responseModelBillingDeclaration(
-		input.BillingModelSource,
-		result.UpstreamResponseModel,
-		result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.AudioUsage != nil || result.SearchCount > 0 || result.CacheStorageTokenHours > 0,
-	); responseModel != "" && !strings.EqualFold(responseModel, strings.TrimSpace(billingModel)) {
-		if identified, responseChannelPriced := s.hasIdentifiedResponseModelPricing(ctx, responseModel, apiKey); identified {
-			responseCost := s.calculateRecordUsageCost(ctx, result, apiKey, responseModel, multiplier, imageMultiplier, pricingAt)
-			baselineChannelPriced := s.resolveChannelPricing(ctx, billingModel, apiKey) != nil
-			if responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
-				// billingModel 到此为止只是定价查表的入参，后续流程只消费 cost，
-				// 因此这里不改写它，改由日志记录实际生效的计费基准。
-				logResponseModelBillingApplied("service.gateway", account, result.RequestID, billingModel, responseModel, cost, responseCost)
-				cost = responseCost
+	// Compare every identified model in the chain, including unmapped/no-channel
+	// traffic. Search surcharges remain additive and are quoted exactly once.
+	pricedModel := billingModel
+	for _, candidate := range maximumTokenBillingModels(input.ChannelUsageFields, billingModel,
+		result.Model, result.UpstreamModel, "", result.UpstreamResponseModel, result.UpstreamResponseModelConflict,
+		result.ImageCount > 0 || result.AudioUsage != nil || result.CacheStorageTokenHours > 0) {
+		if strings.EqualFold(candidate, pricedModel) {
+			continue
+		}
+		if identified, _ := s.hasIdentifiedResponseModelPricing(ctx, candidate, apiKey); identified {
+			candidateCost := s.calculateRecordUsageCost(ctx, result, apiKey, candidate, multiplier, imageMultiplier, pricingAt)
+			if responseModelBillingAdoptable(cost, candidateCost) {
+				logResponseModelBillingApplied("service.gateway", account, result.RequestID, pricedModel, candidate, cost, candidateCost)
+				cost, pricedModel = candidateCost, candidate
 			}
 		}
 	}

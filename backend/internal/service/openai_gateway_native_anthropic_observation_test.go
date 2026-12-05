@@ -167,7 +167,7 @@ func TestNativeAnthropicResponseObservationRespectsBillingSource(t *testing.T) {
 				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 				userRepo := &openAIRecordUsageUserRepoStub{}
 				usageSvc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
-				cheaper, pricier, cheapCost, baselineCost := orderedResponseBillingModels(t, usageSvc.billingService,
+				cheaper, pricier, _, baselineCost := orderedResponseBillingModels(t, usageSvc.billingService,
 					UsageTokens{InputTokens: 20, OutputTokens: 10}, openAICheapFixtureModel, openAIPriceyFixtureModel)
 				resp, _ := nativeObservationResponse(t, stream, cheaper, "standard", false, false, false)
 				upstream := &httpUpstreamRecorder{resp: resp}
@@ -185,10 +185,9 @@ func TestNativeAnthropicResponseObservationRespectsBillingSource(t *testing.T) {
 					ChannelUsageFields: ChannelUsageFields{ChannelID: 9, OriginalModel: pricier, ChannelMappedModel: pricier, BillingModelSource: source},
 				}))
 				wantCost := baselineCost
-				if source == BillingModelSourceResponse {
-					wantCost = cheapCost
-				}
 				require.NotNil(t, usageRepo.lastLog)
+				require.Equal(t, pricier, usageRepo.lastLog.RequestedModel)
+				require.Equal(t, cheaper, optionalStringValue(usageRepo.lastLog.UpstreamResponseModel))
 				require.InDelta(t, wantCost.ActualCost, usageRepo.lastLog.ActualCost, 1e-12)
 				require.InDelta(t, wantCost.ActualCost, userRepo.lastAmount, 1e-12)
 			})

@@ -1649,8 +1649,8 @@ func TestOpenAIResponsesWebSocket_CtxPoolAppliesPerTurnMappingAndPreservesReques
 	require.Equal(t, "gpt-5.6-terra", got.logs[1].RequestedModel)
 	require.NotNil(t, got.logs[1].ModelMappingChain)
 	require.Equal(t, "gpt-5.6-terra→gpt-5.6-sol", *got.logs[1].ModelMappingChain)
-	require.InDelta(t, 16e-6, got.logs[1].TotalCost, 1e-12,
-		"BillingModelSourceRequested must use the client model before channel mapping")
+	require.InDelta(t, 40e-6, got.logs[1].TotalCost, 1e-12,
+		"requested-model baseline must still take the higher channel-mapped quote without changing the audit model")
 }
 
 func TestOpenAIWSTurnBillingModelPreservesImagePricingModel(t *testing.T) {
