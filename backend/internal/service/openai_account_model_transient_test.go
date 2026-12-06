@@ -46,7 +46,10 @@ func TestOpenAIModelTransient_ThirdFailureCreatesFortyFiveSecondModelBlock(t *te
 	assert.Equal(t, 3, decision.FailureStreak)
 	assert.Equal(t, 45*time.Second, decision.Cooldown)
 	assert.True(t, state.isBlocked(35, "gpt-5.5", now.Add(40*time.Second)))
-	assert.False(t, state.isBlocked(35, "gpt-5.5", now.Add(48*time.Second)))
+	assert.True(t, state.isBlocked(35, "gpt-5.5", now.Add(48*time.Second)), "an open circuit awaits verified recovery")
+	assert.False(t, state.isCooling(35, "gpt-5.5", now.Add(48*time.Second)))
+	state.recordRecoverySuccess(35, "gpt-5.5")
+	assert.False(t, state.isBlocked(35, "gpt-5.5", now.Add(49*time.Second)))
 }
 
 func TestOpenAIModelTransient_BlockIsIsolatedByModel(t *testing.T) {

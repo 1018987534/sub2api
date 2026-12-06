@@ -366,6 +366,8 @@
                 <span class="shrink-0 text-xs tabular-nums text-gray-500 dark:text-gray-400">
                   {{ t('admin.dashboard.firstTokenPoolCounts', { total: group.metrics.length - group.pausedCount, fast: group.fastCount, slow: group.slowCount }) }}
                   <span v-if="group.pausedCount"> · {{ t('admin.dashboard.firstTokenPausedCount', { count: group.pausedCount }) }}</span>
+                  <span v-if="group.fallbackCount"> · {{ t('admin.dashboard.firstTokenFallbackCount', { count: group.fallbackCount }) }}</span>
+                  <span v-if="group.unhealthyCount"> · {{ t('admin.dashboard.firstTokenUnhealthyCount', { count: group.unhealthyCount }) }}</span>
                 </span>
               </div>
               <div class="divide-y divide-gray-100 md:hidden dark:divide-dark-700">
@@ -374,10 +376,12 @@
                     <div class="min-w-0">
                       <div class="truncate font-medium text-gray-900 dark:text-white" :title="metric.account_name">{{ metric.account_name }}</div>
                       <div class="text-xs text-gray-400">#{{ metric.account_id }}</div>
+                      <div v-if="metric.inference_unhealthy" class="mt-1 break-words text-xs text-red-600 dark:text-red-400" data-testid="inference-health-detail">{{ firstTokenHealthDetail(metric) }}</div>
+                      <div v-if="metric.intelligence_fallback" class="mt-1 break-words text-xs text-amber-600">{{ metric.fallback_models?.join(', ') }}</div>
                     </div>
                     <div class="flex shrink-0 items-center gap-2">
-                      <span class="inline-flex items-center gap-1.5 text-sm font-medium" :class="metric.is_fast_pool ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
-                        <span class="h-2 w-2 rounded-full" :class="metric.is_fast_pool ? 'bg-emerald-500' : 'bg-amber-500'" aria-hidden="true"></span>
+                      <span class="inline-flex items-center gap-1.5 text-sm font-medium" :class="firstTokenPoolTone(metric)">
+                        <span class="h-2 w-2 rounded-full" :class="metric.inference_unhealthy ? 'bg-red-500' : (metric.is_fast_pool && !metric.intelligence_fallback ? 'bg-emerald-500' : 'bg-amber-500')" aria-hidden="true"></span>
                         {{ firstTokenPoolLabel(metric) }}
                       </span>
                       <button
@@ -452,6 +456,8 @@
                       <td class="px-3 py-2.5">
                         <div class="truncate font-medium text-gray-900 dark:text-white" :title="metric.account_name">{{ metric.account_name }}</div>
                         <div class="text-xs text-gray-400">#{{ metric.account_id }}</div>
+                        <div v-if="metric.inference_unhealthy" class="mt-1 break-words text-xs text-red-600 dark:text-red-400" data-testid="inference-health-detail">{{ firstTokenHealthDetail(metric) }}</div>
+                        <div v-if="metric.intelligence_fallback" class="mt-1 break-words text-xs text-amber-600">{{ metric.fallback_models?.join(', ') }}</div>
                       </td>
                       <td data-testid="first-token-prediction" class="px-3 py-2.5 font-mono font-semibold" :class="metric.is_fast_pool ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
                         {{ metric.has_prediction ? formatDuration(totalDurationScore(metric)) : t('admin.dashboard.firstTokenPendingSample') }}
@@ -460,8 +466,8 @@
                         {{ totalDurationPercentiles(metric) }}
                       </td>
                       <td class="px-3 py-2.5" data-testid="first-token-pool">
-                        <span class="inline-flex items-center gap-1.5 font-medium" :class="metric.is_fast_pool ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
-                          <span class="h-2 w-2 shrink-0 rounded-full" :class="metric.is_fast_pool ? 'bg-emerald-500' : 'bg-amber-500'" aria-hidden="true"></span>
+                        <span class="inline-flex items-center gap-1.5 font-medium" :class="firstTokenPoolTone(metric)">
+                          <span class="h-2 w-2 shrink-0 rounded-full" :class="metric.inference_unhealthy ? 'bg-red-500' : (metric.is_fast_pool && !metric.intelligence_fallback ? 'bg-emerald-500' : 'bg-amber-500')" aria-hidden="true"></span>
                           {{ firstTokenPoolLabel(metric) }}
                         </span>
                       </td>
@@ -709,6 +715,8 @@ interface FirstTokenGroupSection {
   fastCount: number
   slowCount: number
   pausedCount: number
+  fallbackCount: number
+  unhealthyCount: number
   costEffectivenessEnabled: boolean
 }
 
@@ -720,10 +728,12 @@ const firstTokenGroupSections = computed<FirstTokenGroupSection[]>(() => {
       : [{ group_id: 0, group_name: t('admin.dashboard.firstTokenUngrouped') }]
     for (const group of groups) {
       const name = group.group_name || `#${group.group_id}`
-      const section = sections.get(group.group_id) ?? { id: group.group_id, name, metrics: [], fastCount: 0, slowCount: 0, pausedCount: 0, costEffectivenessEnabled: group.cost_effectiveness_enabled ?? fastPoolPrioritySettings.value.cost_effectiveness_group_ids?.includes(group.group_id) ?? false }
-      section.metrics.push({ ...metric, intelligence_blocked: group.intelligence_blocked, intelligence_exempt: group.intelligence_exempt })
-      if (group.intelligence_blocked) section.pausedCount += 1
-      else if (metric.is_fast_pool) section.fastCount += 1
+      const section = sections.get(group.group_id) ?? { id: group.group_id, name, metrics: [], fastCount: 0, slowCount: 0, pausedCount: 0, fallbackCount: 0, unhealthyCount: 0, costEffectivenessEnabled: group.cost_effectiveness_enabled ?? fastPoolPrioritySettings.value.cost_effectiveness_group_ids?.includes(group.group_id) ?? false }
+      section.metrics.push({ ...metric, intelligence_blocked: group.intelligence_blocked, intelligence_exempt: group.intelligence_exempt, intelligence_fallback: group.intelligence_fallback, fallback_models: group.fallback_models })
+      if (group.intelligence_fallback) section.fallbackCount += 1
+      if (metric.inference_unhealthy) section.unhealthyCount += 1
+      if (group.intelligence_blocked && !group.intelligence_fallback) section.pausedCount += 1
+      else if (metric.is_fast_pool && !metric.inference_unhealthy) section.fastCount += 1
       else section.slowCount += 1
       sections.set(group.group_id, section)
     }
@@ -814,6 +824,8 @@ const visibleFirstTokenGroups = computed(() => {
 })
 
 const firstTokenPoolLabel = (metric: AccountFirstTokenLatencyMetric) => {
+  if (metric.inference_unhealthy) return t('admin.dashboard.firstTokenInferenceUnhealthy')
+  if (metric.intelligence_fallback) return t('admin.dashboard.firstTokenIntelligenceFallback')
   if (metric.intelligence_blocked) return t('admin.dashboard.firstTokenIntelligenceBlocked')
   if (metric.intelligence_exempt) return t('admin.dashboard.firstTokenIntelligenceExempt')
   if (metric.is_fast_pool) return t('admin.dashboard.firstTokenFastPool')
@@ -825,6 +837,24 @@ const firstTokenPoolLabel = (metric: AccountFirstTokenLatencyMetric) => {
     })
   }
   return t('admin.dashboard.firstTokenSlowPool')
+}
+
+const firstTokenPoolTone = (metric: AccountFirstTokenLatencyMetric): string => {
+  if (metric.inference_unhealthy) return 'text-red-600 dark:text-red-400'
+  return metric.is_fast_pool && !metric.intelligence_fallback ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+}
+
+const firstTokenHealthDetail = (metric: AccountFirstTokenLatencyMetric): string => {
+  const now = Date.now()
+  const failures = (metric.inference_health ?? [])
+    .filter(state => state.open || new Date(state.block_until).getTime() > now)
+    .map(state => t('admin.dashboard.firstTokenInferenceHealthDetail', {
+      model: state.model + ' / ' + state.protocol,
+      status: state.status_code,
+      count: state.failure_streak,
+      next: formatFirstTokenUpdatedAt(state.open ? state.next_probe_at : state.block_until)
+    })).join('；')
+  return failures + '；' + t('admin.dashboard.firstTokenInferenceLastSuccess', { time: metric.inference_last_success_at ? formatFirstTokenUpdatedAt(metric.inference_last_success_at) : '-' })
 }
 
 const totalDurationScore = (metric: AccountFirstTokenLatencyMetric): number => metric.normal_total_ms ?? metric.predicted_ms

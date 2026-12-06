@@ -524,6 +524,10 @@ type OpenAIGatewayService struct {
 	openaiCodexTicketCancel      context.CancelFunc
 	openaiCodexTicketDone        chan struct{}
 	openaiCodexTicketStopped     bool
+	inferenceRecoveryMu          sync.Mutex
+	inferenceRecoveryCancel      context.CancelFunc
+	inferenceRecoveryDone        chan struct{}
+	inferenceRecoveryStopped     bool
 }
 
 // NewOpenAIGatewayService creates a new OpenAIGatewayService
@@ -605,6 +609,7 @@ func NewOpenAIGatewayService(
 	}
 	svc.logOpenAIWSModeBootstrap()
 	svc.StartOpenAICodexTicketHarvester()
+	svc.StartInferenceHealthRecovery()
 	return svc
 }
 

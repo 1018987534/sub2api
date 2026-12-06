@@ -95,7 +95,10 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	body []byte,
 	promptCacheKey string,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (inferenceResult *OpenAIForwardResult, inferenceErr error) {
+	defer func(model string) {
+		s.observeInferenceHealth(ctx, c, account, model, "chat_completions", inferenceResult, inferenceErr)
+	}(requestedInferenceModel(body))
 	return s.forwardAsChatCompletions(ctx, c, account, body, promptCacheKey, defaultMappedModel, false)
 }
 

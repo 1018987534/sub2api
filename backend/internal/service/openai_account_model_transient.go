@@ -134,11 +134,24 @@ func (s *openAIAccountModelTransientState) recordSuccess(accountID int64, model 
 		return
 	}
 	s.mu.Lock()
+	// A late user completion cannot reopen a circuit opened by newer failures.
+	if entry, ok := s.entries[key]; ok && entry.failureStreak >= 3 {
+		s.mu.Unlock()
+		return
+	}
 	delete(s.entries, key)
 	s.mu.Unlock()
 }
 
 func (s *openAIAccountModelTransientState) isBlocked(accountID int64, model string, now time.Time) bool {
+	return s.blockedAt(accountID, model, now, true)
+}
+
+func (s *openAIAccountModelTransientState) isCooling(accountID int64, model string, now time.Time) bool {
+	return s.blockedAt(accountID, model, now, false)
+}
+
+func (s *openAIAccountModelTransientState) blockedAt(accountID int64, model string, now time.Time, requireRecovery bool) bool {
 	key, ok := openAIAccountModelTransientKey(accountID, model)
 	if s == nil || !ok {
 		return false
@@ -159,7 +172,17 @@ func (s *openAIAccountModelTransientState) isBlocked(accountID int64, model stri
 	}
 	entry.lastTouched = now
 	s.entries[key] = entry
-	return !entry.blockUntil.IsZero() && now.Before(entry.blockUntil)
+	return (requireRecovery && entry.failureStreak >= 3) || (!entry.blockUntil.IsZero() && now.Before(entry.blockUntil))
+}
+
+func (s *openAIAccountModelTransientState) recordRecoverySuccess(accountID int64, model string) {
+	key, ok := openAIAccountModelTransientKey(accountID, model)
+	if s == nil || !ok {
+		return
+	}
+	s.mu.Lock()
+	delete(s.entries, key)
+	s.mu.Unlock()
 }
 
 func (s *openAIAccountModelTransientState) size() int {

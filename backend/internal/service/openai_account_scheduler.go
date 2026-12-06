@@ -1615,6 +1615,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	// Warm the short-lived 24-hour cache-rate snapshot in one query so the
 	// per-candidate compatibility checks below do not turn into N queries.
 	s.warmGroupCacheRateStats(ctx, accounts, req)
+	ctx = s.service.withInferenceHealthSnapshot(ctx, accounts)
 	// Local free-tier soft gate on the Grok scheduling path only (not admin probe).
 	accounts = s.filterGrokFreeQuotaAccounts(ctx, accounts)
 	if len(accounts) == 0 {
@@ -2030,6 +2031,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(ctx context.C
 func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) (bool, string) {
 	if account == nil {
 		return false, "account_nil"
+	}
+	if s != nil && s.service != nil && s.service.inferenceHealthBlocked(ctx, account, req) {
+		return false, "inference_unhealthy"
 	}
 	if s != nil && s.service != nil && s.service.intelligenceAccountBlockedForGroup(ctx, account, req.GroupID, time.Now()) {
 		return false, "intelligence_isolated"

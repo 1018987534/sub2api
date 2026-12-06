@@ -63,6 +63,9 @@ func firstTokenProbeAllowedForNewScheduling(eligible bool, stickyAccountID, stic
 }
 
 type AccountFirstTokenLatencyMetric struct {
+	InferenceLastSuccessAt       *time.Time                      `json:"inference_last_success_at,omitempty"`
+	InferenceUnhealthy           bool                            `json:"inference_unhealthy,omitempty"`
+	InferenceHealth              []InferenceHealthState          `json:"inference_health,omitempty"`
 	AccountID                    int64                           `json:"account_id"`
 	AccountName                  string                          `json:"account_name"`
 	RequestedModel               string                          `json:"requested_model,omitempty"`
@@ -89,11 +92,13 @@ type AccountFirstTokenLatencyMetric struct {
 }
 
 type AccountFirstTokenLatencyGroup struct {
-	GroupID                  int64  `json:"group_id"`
-	GroupName                string `json:"group_name"`
-	IntelligenceBlocked      bool   `json:"intelligence_blocked,omitempty"`
-	IntelligenceExempt       bool   `json:"intelligence_exempt,omitempty"`
-	CostEffectivenessEnabled bool   `json:"cost_effectiveness_enabled"`
+	IntelligenceFallback     bool     `json:"intelligence_fallback,omitempty"`
+	FallbackModels           []string `json:"fallback_models,omitempty"`
+	GroupID                  int64    `json:"group_id"`
+	GroupName                string   `json:"group_name"`
+	IntelligenceBlocked      bool     `json:"intelligence_blocked,omitempty"`
+	IntelligenceExempt       bool     `json:"intelligence_exempt,omitempty"`
+	CostEffectivenessEnabled bool     `json:"cost_effectiveness_enabled"`
 }
 
 // AccountCacheRateMinContextTokens excludes short, often one-off requests from
@@ -246,6 +251,7 @@ func (s *RateLimitService) AccountFirstTokenLatencyMetrics(ctx context.Context, 
 			cacheRate = float64(accountCache.CacheReadTokens) / float64(accountCache.CacheRateDenominator)
 		}
 		metrics = append(metrics, AccountFirstTokenLatencyMetric{
+			InferenceLastSuccessAt:       account.LastUsedAt,
 			AccountID:                    account.ID,
 			AccountName:                  account.Name,
 			PredictedMS:                  stat.PredictedMS,
@@ -268,6 +274,9 @@ func (s *RateLimitService) AccountFirstTokenLatencyMetrics(ctx context.Context, 
 			CacheReadTokens:              accountCache.CacheReadTokens,
 			CacheRateDenominator:         accountCache.CacheRateDenominator,
 		})
+	}
+	if err := s.annotateInferenceHealth(ctx, metrics, accountByID); err != nil {
+		return nil, err
 	}
 	sort.SliceStable(metrics, func(i, j int) bool {
 		if metrics[i].HasPrediction != metrics[j].HasPrediction {

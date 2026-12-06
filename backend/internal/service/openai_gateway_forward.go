@@ -19,7 +19,10 @@ import (
 )
 
 // Forward forwards request to OpenAI API
-func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (inferenceResult *OpenAIForwardResult, inferenceErr error) {
+	defer func(model string) {
+		s.observeInferenceHealth(ctx, c, account, model, "responses", inferenceResult, inferenceErr)
+	}(requestedInferenceModel(body))
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {

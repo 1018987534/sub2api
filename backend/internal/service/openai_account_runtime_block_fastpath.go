@@ -488,6 +488,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountModelRuntimeBlocked(account *Accou
 		return false
 	}
 	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, requestedModel)
+	if s.inferenceHealthStore() != nil {
+		return state.isCooling(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
+	}
 	return state.isBlocked(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
 }
 

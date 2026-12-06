@@ -698,6 +698,7 @@ func provideCleanup(
 			{"OpenAICodexTicketHarvester", func() error {
 				if openAIGateway != nil {
 					openAIGateway.StopOpenAICodexTicketHarvester()
+					openAIGateway.StopInferenceHealthRecovery()
 				}
 				return nil
 			}},
