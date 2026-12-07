@@ -123,7 +123,7 @@ func (s *GatewayService) WithModelPricingAdmission(ctx context.Context, key *API
 			return nil
 		}
 		result := &ForwardResult{Model: model, UpstreamModel: upstreamModel}
-		billingModel := s.recordUsageBillingModel(ctx, key, result, fields)
+		billingModel := s.recordUsageBillingModel(ctx, key, account, result, fields)
 		if s.resolver.hasUsablePrice(ctx, key, nil, billingModel) {
 			return nil
 		}

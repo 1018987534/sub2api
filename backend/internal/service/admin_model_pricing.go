@@ -241,7 +241,7 @@ func (s *adminServiceImpl) validatePublishedModelPrice(ctx context.Context, grou
 	} else {
 		gateway := GatewayService{resolver: resolver, billingService: resolver.billingService}
 		result := &ForwardResult{Model: routeModel, UpstreamModel: upstream}
-		billingModel := gateway.recordUsageBillingModel(ctx, groupKey, result, fields)
+		billingModel := gateway.recordUsageBillingModel(ctx, groupKey, account, result, fields)
 		if resolver.hasUsablePrice(ctx, groupKey, nil, billingModel) {
 			return nil
 		}

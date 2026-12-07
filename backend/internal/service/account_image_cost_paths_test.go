@@ -33,13 +33,13 @@ func TestSyncedImageRateSurvivesSchedulerHydration(t *testing.T) {
 	snapshot := NewSchedulerSnapshotService(&snapshotHydrationCache{accounts: map[int64]*Account{1: full}}, nil, nil, nil, nil)
 	projected := &Account{ID: 1} // Scheduling metadata intentionally omits cost configuration.
 	openAI := &OpenAIGatewayService{schedulerSnapshot: snapshot}
-	hydrated, err := openAI.hydrateSelectedAccount(context.Background(), projected)
+	selection, err := openAI.newSelectionResult(context.Background(), nil, projected, false, nil, nil)
 	require.NoError(t, err)
-	require.InDelta(t, 0.004072, accountImageCostSnapshot(hydrated, true).RateMultiplier, 1e-12)
+	require.InDelta(t, 0.004072, accountImageCostSnapshot(selection.Account, true).RateMultiplier, 1e-12)
 	gateway := &GatewayService{schedulerSnapshot: snapshot}
-	hydrated, err = gateway.hydrateSelectedAccount(context.Background(), projected)
+	selection, err = gateway.newSelectionResult(context.Background(), nil, projected, false, nil, nil)
 	require.NoError(t, err)
-	require.InDelta(t, 0.004072, accountImageCostSnapshot(hydrated, true).RateMultiplier, 1e-12)
+	require.InDelta(t, 0.004072, accountImageCostSnapshot(selection.Account, true).RateMultiplier, 1e-12)
 }
 
 func TestBatchImageSyncedCostSubmissionAndSettlement(t *testing.T) {

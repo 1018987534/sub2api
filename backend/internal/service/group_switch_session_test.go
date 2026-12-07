@@ -245,7 +245,7 @@ func TestOpenAIGroupSwitchRetainsProfitAndProxyGates(t *testing.T) {
 					proxyID := int64(7)
 					accounts[1].ProxyID = &proxyID
 					svc.getOpenAIProxyStreamCircuit().settings.failureThreshold = 1
-					svc.getOpenAIProxyStreamCircuit().recordFailure(proxyID, time.Now())
+					svc.getOpenAIProxyStreamCircuit().recordFailure(openAIProxyStreamCircuitKey{accountID: accounts[1].ID, proxyID: proxyID}, time.Now())
 				}
 				selection, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "conversation", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
 				require.NoError(t, err)
