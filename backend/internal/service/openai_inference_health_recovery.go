@@ -101,6 +101,12 @@ func (s *OpenAIGatewayService) runInferenceHealthProbe(parent context.Context, c
 	if err != nil || account == nil || !isFirstTokenPriorityAccount(account) || !account.IsSchedulable() {
 		return "deferred"
 	}
+	if openAIInferenceModelNotListed(account, claim.Model, claim.Protocol, time.Now()) {
+		// Keep the exact incident dormant (the leased completion defers it)
+		// without a synthetic success or a new inference request. A relisting
+		// or an expired catalog lets the original recovery run again.
+		return "model_not_listed"
+	}
 	slot, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 	if err != nil || slot == nil || !slot.Acquired {
 		return "deferred"

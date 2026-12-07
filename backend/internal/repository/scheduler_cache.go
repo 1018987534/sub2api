@@ -1585,6 +1585,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
+	metadata.SetSchedulerInferenceCatalog(&account, time.Now())
 	// Media admission runs on this projection before full-account hydration.
 	// Preserve the live JWT tier precedence without copying tokens to metadata.
 	if account.IsGrokOAuth() {

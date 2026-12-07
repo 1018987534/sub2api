@@ -62,7 +62,9 @@ func TestAccountModelSyncFollowsLiveModelsAndKeepsAliases(t *testing.T) {
 	repo := &modelSyncTestRepo{account: account, applied: true}
 	svc := NewAccountModelSyncService(repo, nil)
 	defer svc.Stop()
-	svc.fetch = func(context.Context, *Account) ([]string, error) { return []string{"kept", " added ", "added"}, nil }
+	svc.fetch = func(context.Context, *Account) ([]string, []string, error) {
+		return []string{"kept", " added ", "added"}, nil, nil
+	}
 	snapshot, err := svc.Sync(context.Background(), 7, true)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"kept": "kept", "added": "added", "alias": "custom-target"}, repo.mapping)
@@ -92,7 +94,7 @@ func TestAccountModelSyncFailureKeepsWhitelistAndLastSuccess(t *testing.T) {
 			repo := &modelSyncTestRepo{account: a, applied: true}
 			svc := NewAccountModelSyncService(repo, nil)
 			defer svc.Stop()
-			svc.fetch = func(context.Context, *Account) ([]string, error) { return test.models, test.err }
+			svc.fetch = func(context.Context, *Account) ([]string, []string, error) { return test.models, nil, test.err }
 			_, err := svc.Sync(context.Background(), 1, false)
 			require.Error(t, err)
 			require.Nil(t, repo.mapping)
@@ -111,7 +113,10 @@ func TestAccountModelSyncDisabledAndStaleResults(t *testing.T) {
 	svc := NewAccountModelSyncService(repo, nil)
 	defer svc.Stop()
 	calls := 0
-	svc.fetch = func(context.Context, *Account) ([]string, error) { calls++; return []string{"gemini-test"}, nil }
+	svc.fetch = func(context.Context, *Account) ([]string, []string, error) {
+		calls++
+		return []string{"gemini-test"}, nil, nil
+	}
 	_, err := svc.Sync(context.Background(), 1, true)
 	require.ErrorIs(t, err, ErrModelSyncChanged)
 	require.Zero(t, calls)

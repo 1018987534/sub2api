@@ -96,6 +96,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (inferenceResult *OpenAIForwardResult, inferenceErr error) {
+	c.Set(inferenceBridgeModelKey, "")
 	defer func(model string) {
 		s.observeInferenceHealth(ctx, c, account, model, "chat_completions", inferenceResult, inferenceErr)
 	}(requestedInferenceModel(body))
@@ -206,6 +207,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// derive a stable seed from the final upstream model family.
 	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	c.Set(inferenceBridgeModelKey, upstreamModel)
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

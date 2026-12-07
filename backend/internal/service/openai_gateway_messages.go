@@ -33,6 +33,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (inferenceResult *OpenAIForwardResult, inferenceErr error) {
+	c.Set(inferenceBridgeModelKey, "")
 	defer func(model string) {
 		s.observeInferenceHealth(ctx, c, account, model, "messages", inferenceResult, inferenceErr)
 	}(requestedInferenceModel(body))
@@ -101,6 +102,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// 2. Model mapping
 	billingModel := resolveOpenAIForwardModel(account, normalizedModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	c.Set(inferenceBridgeModelKey, upstreamModel)
 	if err := validateGPT61RawEffort(body, upstreamModel); err != nil {
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

@@ -571,7 +571,8 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 		return 0, nil, "", nil
 	}
-	if requestedModel != "" && !supportsOpenAIRequestModel(account, requestedModel, requireCompact) {
+	if openAIRequestModelNotListed(account, requestedModel, requireCompact, requiredCapability) ||
+		(requestedModel != "" && !supportsOpenAIRequestModel(account, requestedModel, requireCompact)) {
 		return 0, nil, "", nil
 	}
 	if !account.SupportsOpenAIEndpointCapability(requiredCapability) {
@@ -610,7 +611,8 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 			return 0, nil, "", nil
 		}
-		if requestedModel != "" && !supportsOpenAIRequestModel(latest, requestedModel, requireCompact) {
+		if openAIRequestModelNotListed(latest, requestedModel, requireCompact, requiredCapability) ||
+			(requestedModel != "" && !supportsOpenAIRequestModel(latest, requestedModel, requireCompact)) {
 			return 0, nil, "", nil
 		}
 		if !latest.SupportsOpenAIEndpointCapability(requiredCapability) {

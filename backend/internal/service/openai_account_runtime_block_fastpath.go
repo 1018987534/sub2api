@@ -164,6 +164,10 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	if account.Platform == PlatformOpenAI && isOpenAIUpstreamModelCapabilityFailure(statusCode, responseBody) {
 		return false
 	}
+	if statusCode >= 500 && shouldCooldownOpenAITransientUpstreamError(statusCode, responseBody) &&
+		openAIInferenceModelNotListed(account, firstRequestedModel(canonicalModel), "responses", time.Now()) {
+		return false
+	}
 	// Team 联动熔断必须先于 model-not-found 与账户级临时不可调度规则的早退。
 	if s.rateLimitService != nil {
 		s.rateLimitService.maybeHandleOpenAITeamLinkedError(stateCtx, account, statusCode, responseBody)

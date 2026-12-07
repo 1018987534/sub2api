@@ -21,7 +21,12 @@ func (s *RateLimitService) annotateInferenceHealth(ctx context.Context, metrics 
 	}
 	now := time.Now()
 	for i := range metrics {
-		metrics[i].InferenceHealth = states[metrics[i].AccountID]
+		account := accounts[metrics[i].AccountID]
+		for _, state := range states[metrics[i].AccountID] {
+			if !openAIInferenceModelNotListed(account, state.Model, state.Protocol, now) {
+				metrics[i].InferenceHealth = append(metrics[i].InferenceHealth, state)
+			}
+		}
 		sort.Slice(metrics[i].InferenceHealth, func(a, b int) bool {
 			l, r := metrics[i].InferenceHealth[a], metrics[i].InferenceHealth[b]
 			if l.Model != r.Model {
@@ -65,7 +70,8 @@ func (s *RateLimitService) annotateInferenceHealth(ctx context.Context, metrics 
 					continue
 				}
 				for _, state := range other.InferenceHealth {
-					if !state.Blocks(now) || seen[state.Model] || !supportsOpenAIRequestModel(accounts[metrics[i].AccountID], state.Model, false) {
+					if !state.Blocks(now) || seen[state.Model] || !supportsOpenAIRequestModel(accounts[metrics[i].AccountID], state.Model, false) ||
+						openAIInferenceModelNotListed(accounts[metrics[i].AccountID], state.Model, state.Protocol, now) {
 						continue
 					}
 					ownBlocked := false
@@ -89,7 +95,8 @@ func (s *RateLimitService) annotateInferenceHealth(ctx context.Context, metrics 
 							}
 						}
 						account := accounts[candidate.AccountID]
-						if !member || account == nil || !account.IsSchedulable() || !supportsOpenAIRequestModel(account, state.Model, false) {
+						if !member || account == nil || !account.IsSchedulable() || !supportsOpenAIRequestModel(account, state.Model, false) ||
+							openAIInferenceModelNotListed(account, state.Model, state.Protocol, now) {
 							continue
 						}
 						blocked := false

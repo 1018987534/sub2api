@@ -1,0 +1,144 @@
+package service
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The model-follow job already makes authenticated discovery requests. Keep its
+// raw IDs separate from the merged mapping, which may contain unsent aliases.
+type OpenAIInferenceCatalog struct {
+	Binding string   `json:"binding"`
+	Models  []string `json:"models"`
+}
+
+func verifiedOpenAIInferenceCatalogModels(body []byte) []string {
+	fields, entries, err := modelCatalogEntries(body, "data")
+	if err != nil || len(entries) == 0 || len(entries) > 512 {
+		return nil
+	}
+	// The general model picker tolerates more formats. Negative evidence must
+	// come from a complete standard list, not a page or a partial error.
+	if raw := string(fields["has_more"]); raw != "" && raw != "false" {
+		return nil
+	}
+	for _, name := range []string{"error", "next", "next_page", "next_cursor", "next_page_token", "nextPageToken"} {
+		if raw := string(fields[name]); raw != "" && raw != "null" && raw != `""` {
+			return nil
+		}
+	}
+	models := make([]string, 0, len(entries))
+	for _, raw := range entries {
+		var item struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &item) != nil || item.ID == "" || strings.TrimSpace(item.ID) != item.ID || strings.Contains(item.ID, "*") {
+			return nil
+		}
+		models = append(models, item.ID)
+	}
+	return models
+}
+
+func openAIInferenceCatalogBinding(a *Account) string {
+	// Evidence must describe the same account and upstream route. Restrict the
+	// negative signal to model-following, unfiltered, direct Responses accounts;
+	// other transport/auth configurations keep their existing behavior.
+	if a == nil || !a.IsOpenAIApiKey() || !AutomaticModelSyncEnabled(a) || a.ParentAccountID != nil || a.ProxyID != nil ||
+		!a.IsOpenAIPassthroughEnabled() || a.IsOpenAIPassthroughModelFilterEnabled() ||
+		a.GetExtraString("openai_responses_mode") != "force_responses" || a.IsHeaderOverrideEnabled() {
+		return ""
+	}
+	key := a.GetOpenAIProtocolAPIKey()
+	base := a.GetOpenAIFormatBaseURL()
+	if key == "" || base == "" || a.ID <= 0 {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(strconv.FormatInt(a.ID, 10) + "\x00" + base + "\x00" + key))
+	return hex.EncodeToString(digest[:])
+}
+
+func (a *Account) freshOpenAIInferenceCatalog(now time.Time) []string {
+	if a == nil {
+		return nil
+	}
+	if a.SchedulerInferenceCatalogUntil.After(now) {
+		return a.SchedulerInferenceCatalogModels
+	}
+	if a.Extra[UpstreamModelSyncSnapshotKey] == nil {
+		return nil
+	}
+	snapshot := modelSyncSnapshot(a)
+	if snapshot.InferenceCatalog == nil || snapshot.Status != "ok" || snapshot.LastSuccessAt == nil || snapshot.LastSuccessAt.After(now) ||
+		!snapshot.LastSuccessAt.Add(upstreamModelSyncInterval+2*time.Minute).After(now) {
+		return nil
+	}
+	if binding := openAIInferenceCatalogBinding(a); binding == "" || binding != snapshot.InferenceCatalog.Binding {
+		return nil
+	}
+	return snapshot.InferenceCatalog.Models
+}
+
+// SetSchedulerInferenceCatalog projects only verified IDs and expiry, never
+// the credential binding, into the compact shared scheduler account metadata.
+func (a *Account) SetSchedulerInferenceCatalog(full *Account, now time.Time) {
+	models := full.freshOpenAIInferenceCatalog(now)
+	if len(models) > 0 {
+		snapshot := modelSyncSnapshot(full)
+		if snapshot.LastSuccessAt != nil {
+			a.SchedulerInferenceCatalogUntil = snapshot.LastSuccessAt.Add(upstreamModelSyncInterval + 2*time.Minute)
+			a.SchedulerInferenceCatalogModels = models
+		}
+	}
+}
+
+func openAIInferenceModelNotListed(account *Account, upstreamModel, protocol string, now time.Time) bool {
+	if protocol != "responses" || upstreamModel == "" || IsGPTImageGenerationModel(upstreamModel) {
+		return false
+	}
+	models := account.freshOpenAIInferenceCatalog(now)
+	if len(models) == 0 {
+		return false // An empty, unavailable or expired directory is not negative evidence.
+	}
+	// Restrict this to the proven configuration conflict: an explicit alias is
+	// present locally but passthrough sends its unlisted name, not the listed
+	// target. An unrelated unlisted ID may be a valid unadvertised model.
+	aliasTarget := ""
+	for public, target := range account.GetModelMapping() {
+		if strings.EqualFold(public, upstreamModel) {
+			if (aliasTarget != "" && !strings.EqualFold(aliasTarget, target)) || strings.EqualFold(public, target) {
+				return false
+			}
+			aliasTarget = target
+		}
+	}
+	if aliasTarget == "" {
+		return false
+	}
+	targetListed := false
+	for _, model := range models {
+		// Health keys predate this rule and normalize case. A case variant is
+		// positive evidence rather than a reason to dismiss a real failure.
+		if strings.EqualFold(model, upstreamModel) {
+			return false
+		}
+		targetListed = targetListed || strings.EqualFold(model, aliasTarget)
+	}
+	return targetListed
+}
+
+func (a *Account) HasFreshOpenAIInferenceCatalog(now time.Time) bool {
+	return len(a.freshOpenAIInferenceCatalog(now)) > 0
+}
+
+func openAIRequestModelNotListed(account *Account, model string, requireCompact bool, capability OpenAIEndpointCapability) bool {
+	if account == nil || (capability != "" && capability != OpenAIEndpointCapabilityResponses) ||
+		(account.Extra[UpstreamModelSyncSnapshotKey] == nil && len(account.SchedulerInferenceCatalogModels) == 0) {
+		return false
+	}
+	return openAIInferenceModelNotListed(account, resolveOpenAIAccountUpstreamModelForRequest(account, model, requireCompact), "responses", time.Now())
+}

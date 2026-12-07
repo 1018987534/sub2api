@@ -92,6 +92,47 @@ func TestInferenceHealthFencesExpiredLeaseAndNewFailure(t *testing.T) {
 	require.Zero(t, shared[1][0].RecoverySuccesses)
 }
 
+func TestInferenceHealthUnlistedDefersOnlyClaimedDimension(t *testing.T) {
+	mr, _, cache := newTotalLatencyTestCache(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mr.SetTime(now)
+	key := service.InferenceHealthKey{AccountID: 1, Model: "fixture-unlisted", Protocol: "responses"}
+	other := service.InferenceHealthKey{AccountID: 1, Model: "fixture-listed", Protocol: "responses"}
+	for i := 0; i < 3; i++ {
+		_, err := cache.RecordInferenceFailure(ctx, key, fmt.Sprint(i), 503, 0)
+		require.NoError(t, err)
+		_, err = cache.RecordInferenceFailure(ctx, other, fmt.Sprint(i), 502, 3*time.Minute)
+		require.NoError(t, err)
+	}
+	mr.SetTime(now.Add(61 * time.Second))
+	claims, err := cache.ClaimInferenceHealthProbes(ctx, 2, 45*time.Second)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	require.Equal(t, key, claims[0].InferenceHealthKey)
+	state, err := cache.CompleteInferenceHealthProbe(ctx, claims[0], "model_not_listed")
+	require.NoError(t, err)
+	require.True(t, state.Open)
+	require.Equal(t, 3, state.FailureStreak)
+	require.Equal(t, claims[0].LastFailureAt, state.LastFailureAt)
+	require.Equal(t, claims[0].Generation, state.Generation)
+	require.True(t, state.LastSuccessAt.IsZero())
+	require.Zero(t, state.RecoverySuccesses)
+	require.Empty(t, state.LeaseToken)
+	require.True(t, state.NextProbeAt.After(now.Add(61*time.Second)))
+	all, err := cache.GetInferenceHealth(ctx, []int64{key.AccountID})
+	require.NoError(t, err)
+	require.Len(t, all[key.AccountID], 2)
+	for _, state := range all[key.AccountID] {
+		if state.InferenceHealthKey == other {
+			require.Equal(t, 502, state.StatusCode)
+			require.Equal(t, 3, state.FailureStreak)
+			require.True(t, state.Open)
+			require.WithinDuration(t, now.Add(3*time.Minute), state.NextProbeAt, time.Millisecond)
+		}
+	}
+}
+
 func TestInferenceHealthFailureBackoffAndDimensions(t *testing.T) {
 	mr, _, cache := newTotalLatencyTestCache(t)
 	ctx := context.Background()

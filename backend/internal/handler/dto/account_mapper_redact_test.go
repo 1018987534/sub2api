@@ -129,6 +129,14 @@ func TestAccountFromServiceShallow_NilCredentialsOmitsStatus(t *testing.T) {
 	require.Nil(t, got.CredentialsStatus)
 }
 
+func TestAccountFromServiceShallow_RedactsInferenceCatalogBinding(t *testing.T) {
+	raw := map[string]any{"status": "ok", "inference_catalog": map[string]any{"binding": "private-observation", "models": []string{"fixture"}}}
+	a := &service.Account{ID: 1, Extra: map[string]any{service.UpstreamModelSyncSnapshotKey: raw}}
+	got := AccountFromServiceShallow(a)
+	require.Equal(t, map[string]any{"status": "ok"}, got.Extra[service.UpstreamModelSyncSnapshotKey])
+	require.Contains(t, raw, "inference_catalog")
+}
+
 func TestAccountFromService_RedactsGrokModelDiagnostics(t *testing.T) {
 	src := &service.Account{
 		ID: 25, Name: "grok", Platform: service.PlatformGrok, Type: service.AccountTypeOAuth,

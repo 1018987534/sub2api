@@ -50,6 +50,8 @@ type InferenceHealthStore interface {
 type inferenceHealthContextKey struct{}
 type inferenceHealthProbeContextKey struct{}
 
+const inferenceBridgeModelKey = "inference_health_bridge_model"
+
 func (s *RateLimitService) inferenceHealthStore() InferenceHealthStore {
 	if s == nil {
 		return nil
@@ -114,7 +116,13 @@ func (s *OpenAIGatewayService) inferenceHealthBlocked(ctx context.Context, accou
 		ctx = s.withInferenceHealthSnapshot(ctx, []Account{*account})
 		states, _ = ctx.Value(inferenceHealthContextKey{}).(map[int64][]InferenceHealthState)
 	}
-	model := strings.ToLower(canonicalOpenAIAccountSchedulingModel(account, req.RequestedModel))
+	model := canonicalOpenAIAccountSchedulingModel(account, req.RequestedModel)
+	if req.RequiredCapability == OpenAIEndpointCapabilityChatCompletions && account.HasFreshOpenAIInferenceCatalog(time.Now()) {
+		// Chat/Messages bridge to Responses, but unlike raw passthrough they
+		// apply the account alias. Don't look up a circuit for the raw alias.
+		model = normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, req.RequestedModel, ""))
+	}
+	model = strings.ToLower(model)
 	protocol := inferenceProtocol(account, string(req.RequiredCapability))
 	for _, state := range states[account.ID] {
 		if state.Model == model && state.Protocol == protocol && state.Blocks(time.Now()) {
@@ -139,7 +147,16 @@ func (s *OpenAIGatewayService) observeInferenceHealth(ctx context.Context, c *gi
 	if model == "" {
 		return
 	}
-	key := InferenceHealthKey{AccountID: account.ID, Model: strings.ToLower(canonicalOpenAIAccountSchedulingModel(account, model)), Protocol: inferenceProtocol(account, protocol)}
+	upstreamModel := canonicalOpenAIAccountSchedulingModel(account, model)
+	if protocol == "responses" && isOpenAIResponsesCompactPath(c) {
+		upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, model, true)
+	}
+	if c != nil && protocol != "responses" && account.HasFreshOpenAIInferenceCatalog(time.Now()) {
+		if sent := c.GetString(inferenceBridgeModelKey); sent != "" {
+			upstreamModel = sent
+		}
+	}
+	key := InferenceHealthKey{AccountID: account.ID, Model: strings.ToLower(upstreamModel), Protocol: inferenceProtocol(account, protocol)}
 	if len(key.Model) > 512 {
 		return
 	}
@@ -153,6 +170,9 @@ func (s *OpenAIGatewayService) observeInferenceHealth(ctx context.Context, c *gi
 	}
 	status, _, eligible := classifyOpenAIInferenceHealthFailure(forwardErr)
 	if !eligible {
+		return
+	}
+	if openAIInferenceModelNotListed(account, key.Model, key.Protocol, time.Now()) {
 		return
 	}
 	id := ""

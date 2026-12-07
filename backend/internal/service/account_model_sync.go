@@ -26,14 +26,15 @@ const (
 var ErrModelSyncChanged = infraerrors.Conflict("UPSTREAM_MODEL_SYNC_CHANGED", "账号配置已变化，请刷新后重试模型同步")
 
 type UpstreamModelSyncSnapshot struct {
-	Status        string     `json:"status"`
-	LastAttemptAt time.Time  `json:"last_attempt_at"`
-	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
-	NextSyncAt    time.Time  `json:"next_sync_at"`
-	ModelCount    int        `json:"model_count"`
-	Added         int        `json:"added"`
-	Removed       int        `json:"removed"`
-	Error         string     `json:"error,omitempty"`
+	Status           string                  `json:"status"`
+	LastAttemptAt    time.Time               `json:"last_attempt_at"`
+	LastSuccessAt    *time.Time              `json:"last_success_at,omitempty"`
+	NextSyncAt       time.Time               `json:"next_sync_at"`
+	ModelCount       int                     `json:"model_count"`
+	Added            int                     `json:"added"`
+	Removed          int                     `json:"removed"`
+	Error            string                  `json:"error,omitempty"`
+	InferenceCatalog *OpenAIInferenceCatalog `json:"inference_catalog,omitempty"`
 }
 
 type AccountModelSyncRepository interface {
@@ -120,7 +121,7 @@ func followedModelMapping(a *Account, models []string) (map[string]string, int, 
 type AccountModelSyncService struct {
 	accounts AccountRepository
 	store    AccountModelSyncRepository
-	fetch    func(context.Context, *Account) ([]string, error)
+	fetch    func(context.Context, *Account) (models []string, inferenceCatalog []string, err error)
 	ctx      context.Context
 	cancel   context.CancelFunc
 	start    sync.Once
@@ -134,7 +135,13 @@ func NewAccountModelSyncService(accounts AccountRepository, test *AccountTestSer
 	store, _ := accounts.(AccountModelSyncRepository)
 	s := &AccountModelSyncService{accounts: accounts, store: store, ctx: ctx, cancel: cancel}
 	if test != nil {
-		s.fetch = test.FetchUpstreamSupportedModels
+		s.fetch = func(ctx context.Context, a *Account) ([]string, []string, error) {
+			models, body, err := test.fetchUpstreamModelList(ctx, a)
+			if err == nil && openAIInferenceCatalogBinding(a) != "" {
+				return models, verifiedOpenAIInferenceCatalogModels(body), nil
+			}
+			return models, nil, err
+		}
 	}
 	return s
 }
@@ -229,7 +236,7 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		models, fetchErr := s.fetch(requestCtx, account)
+		models, catalog, fetchErr := s.fetch(requestCtx, account)
 		validModels := make([]string, 0, len(models))
 		for _, model := range models {
 			model = strings.TrimSpace(model)
@@ -239,6 +246,7 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		}
 		models = validModels
 		snapshot := modelSyncSnapshot(account)
+		snapshot.InferenceCatalog = nil
 		now := time.Now().UTC().Truncate(time.Second)
 		snapshot.LastAttemptAt, snapshot.NextSyncAt = now, now.Add(upstreamModelSyncInterval)
 		snapshot.Status, snapshot.Error = "ok", ""
@@ -259,6 +267,9 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 			mapping = nil
 		} else {
 			snapshot.LastSuccessAt, snapshot.ModelCount = &now, len(mapping)
+			if binding := openAIInferenceCatalogBinding(account); binding != "" && len(catalog) != 0 {
+				snapshot.InferenceCatalog = &OpenAIInferenceCatalog{Binding: binding, Models: catalog}
+			}
 		}
 		applied, err := s.store.ApplyModelSync(ctx, account, mapping, &snapshot)
 		if err != nil {

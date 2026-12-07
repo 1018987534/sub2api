@@ -108,7 +108,7 @@ func (r *accountRepository) ApplyModelSync(ctx context.Context, account *service
 		if err := tx.Commit(); err != nil {
 			return false, err
 		}
-		if mapping != nil {
+		if mapping != nil || account.HasFreshOpenAIInferenceCatalog(time.Now()) {
 			r.syncSchedulerAccountSnapshot(ctx, account.ID)
 		}
 		return true, nil
@@ -154,7 +154,7 @@ func (r *accountRepository) applyModelSyncInTx(ctx context.Context, account *ser
 	if err != nil || count == 0 {
 		return false, err
 	}
-	if mapping != nil {
+	if mapping != nil || account.HasFreshOpenAIInferenceCatalog(time.Now()) {
 		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil); err != nil {
 			return false, err
 		}

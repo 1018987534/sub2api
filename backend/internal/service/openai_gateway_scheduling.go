@@ -440,6 +440,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 			return "quota_auto_pause"
 		}
 	}
+	if openAIRequestModelNotListed(account, requestedModel, requireCompact, requiredCapability) {
+		return "upstream_model_not_listed"
+	}
 	if requestedModel != "" && !supportsOpenAIRequestModel(account, requestedModel, requireCompact) {
 		return "model_not_supported"
 	}
