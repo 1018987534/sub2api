@@ -32,7 +32,8 @@ func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 			failoverErr.RequestScopedTransient ||
 			failoverErr.RetryableOnSameAccount ||
 			failoverErr.Scope == GatewayFailureScopeRequest ||
-			failoverErr.Scope == GatewayFailureScopeProvider {
+			failoverErr.Scope == GatewayFailureScopeProvider ||
+			isOpenAIUpstreamModelCapabilityFailure(failoverErr.StatusCode, failoverErr.ResponseBody) {
 			return failoverErr.StatusCode, failoverErr.ResponseBody, false
 		}
 		if failoverErr.StatusCode == http.StatusTooManyRequests || failoverErr.StatusCode >= http.StatusInternalServerError {
