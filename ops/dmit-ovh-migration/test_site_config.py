@@ -44,6 +44,25 @@ class SiteConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "secrets are not accepted"):
             site.candidates(self.layout)
 
+    def test_usage_compression_is_exact_uri_control_origin_only(self):
+        files = site.candidates(self.layout)
+        expected = {f"{site.OVH}/{name}" for name in (
+            "server-origin.inc", "private-listeners.conf", "server-apex-legacy.inc")}
+        compressed = {name for name, text in files.items() if "gzip_types application/json;" in text}
+        self.assertEqual(compressed, expected)
+        for name in expected:
+            text = files[name]
+            self.assertEqual(text.count("location = /api/v1/admin/usage {"), 1)
+            self.assertEqual(text.count("gzip_types application/json;"), 1)
+            self.assertIn("gzip_proxied any;", text)
+            self.assertIn("gzip_vary on;", text)
+            self.assertNotIn("gzip_types *", text)
+            self.assertNotIn("gzip_types text/event-stream", text)
+        forward = site.proxy(site.APP, "$http_x_real_ip", site.OVH)
+        locations = site.application_locations("if ($fixture = 0) { return 403; }", forward)
+        self.assertEqual(locations.count(forward.strip().splitlines()[0]), 2)
+        self.assertEqual(locations.count("if ($fixture = 0) { return 403; }"), 2)
+
     def test_render_refuses_overwrite_and_records_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "bundle"

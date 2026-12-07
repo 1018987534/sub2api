@@ -170,6 +170,17 @@ def location(path, *lines):
     return f"location {path} {{\n{body(*lines)}\n}}\n"
 
 
+def application_locations(*lines):
+    # Compress the complete usage-list JSON at the control origin, before the
+    # relay/edge hop. Keep the same auth, query and forwarding directives as /.
+    # The exact URI and MIME allowlist leave model streams and other APIs alone.
+    return location(
+        "= /api/v1/admin/usage", *lines,
+        "gzip on;", "gzip_types application/json;", "gzip_proxied any;",
+        "gzip_vary on;", "gzip_min_length 1024;", "gzip_comp_level 3;",
+    ) + location("/", *lines)
+
+
 def vhost_guard(host):
     return f"open_file_cache off;\nif ($host != {host}) {{ return 421; }}\nif (-f {RUN}/maintenance) {{ return 503; }}"
 
@@ -177,9 +188,12 @@ def vhost_guard(host):
 def public_origin(node, port, peers):
     forward = (proxy(APP, "$sub2_public_client", OVH) if node == OVH else
                proxy(f"{peers[OVH][0]}:{port}", "$sub2_public_client", bind=peers[node][0]))
+    guard = "if ($sub2_origin_allowed = 0) { return 403; }"
+    forwarding = (application_locations(guard, forward) if node == OVH else
+                  location("/", guard, forward))
     return (vhost_guard(ORIGIN[node]) + "\n" +
             location("= /health/ready", "if ($sub2_health_allowed = 0) { return 403; }", forward) +
-            location("/", "if ($sub2_origin_allowed = 0) { return 403; }", forward))
+            forwarding)
 
 
 def private_listeners(port, peers):
@@ -192,7 +206,7 @@ server {{
     listen {peers[OVH][0]}:{port} default_server;
     server_name {HOST};
     client_max_body_size 256m;
-{body(vhost_guard(HOST), location('/', "if ($sub2_wg_ingress = '') { return 403; }", proxy(APP, '$http_x_real_ip', '$sub2_wg_ingress')))}
+{body(vhost_guard(HOST), application_locations("if ($sub2_wg_ingress = '') { return 403; }", proxy(APP, '$http_x_real_ip', '$sub2_wg_ingress')))}
 }}
 server {{
     listen {OPS} default_server;
@@ -259,8 +273,8 @@ def candidates(document):
         files[f"{node}/http-scope.conf"] = shared_nginx(peers)
         files[f"{node}/server-origin.inc"] = public_origin(node, http_port, peers)
     files[f"{OVH}/private-listeners.conf"] = private_listeners(http_port, peers)
-    files[f"{OVH}/server-apex-legacy.inc"] = vhost_guard(HOST) + "\n" + location(
-        "/", "if ($sub2_cf_peer = 0) { return 403; }", proxy(APP, "$http_cf_connecting_ip", OVH))
+    files[f"{OVH}/server-apex-legacy.inc"] = vhost_guard(HOST) + "\n" + application_locations(
+        "if ($sub2_cf_peer = 0) { return 403; }", proxy(APP, "$http_cf_connecting_ip", OVH))
     files[f"{OVH}/server-runtime.inc"] = vhost_guard(CONTROL) + "\n" + location(
         "= " + RUNTIME_URI, "if ($sub2_cf_peer = 0) { return 403; }", proxy(APP, "$http_cf_connecting_ip", OVH)) + location("/", "return 404;")
     files[f"{OVH}/compose.json"] = json.dumps(compose(network), indent=2) + "\n"

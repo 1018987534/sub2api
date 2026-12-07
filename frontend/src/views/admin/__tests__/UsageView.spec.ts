@@ -303,6 +303,92 @@ describe('admin UsageView route filters', () => {
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ user_id: 42 }), expect.anything())
     expect(wrapper.find('[data-test="user-filter-label"]').text()).toBe('42')
   })
+
+  it('refreshes details once without awaiting stats or charts and bypasses only the stats cache', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    try {
+      vi.advanceTimersByTime(120)
+      await flushPromises()
+      for (const mock of [list, getStats, getModelStats, getSnapshotV2, listIngressNodes]) mock.mockClear()
+      getStats.mockImplementationOnce(() => new Promise(() => {}))
+      getModelStats.mockImplementationOnce(() => new Promise(() => {}))
+      getSnapshotV2.mockImplementationOnce(() => new Promise(() => {}))
+      const result = { items: [{ id: 101, actual_cost: 0.0000123456, total_cost: 0.0012345678 }], total: 21 }
+      list.mockResolvedValueOnce(result)
+      const vm = wrapper.vm as any
+      vm.refreshData()
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(getStats).toHaveBeenCalledTimes(1)
+      expect(getModelStats).toHaveBeenCalledTimes(1)
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      expect(listIngressNodes).toHaveBeenCalledTimes(1)
+      expect(list.mock.calls[0][0]).toMatchObject({ page: 1, page_size: 20, exact_total: false, sort_by: 'created_at', sort_order: 'desc' })
+      expect(getStats.mock.calls[0][0]).toHaveProperty('nocache', 1)
+      await flushPromises()
+      expect(vm.loading).toBe(false)
+      expect(vm.usageLogs).toEqual(result.items)
+      expect(vm.pagination.total).toBe(21)
+    } finally { wrapper.unmount() }
+  })
+
+  it('preserves filters, local date boundaries, sorting and pagination on refresh', async () => {
+    routeQuery.start_date = '2026-11-01'
+    routeQuery.end_date = '2026-11-01'
+    const wrapper = mountRouteFilteredUsageView()
+    try {
+      vi.advanceTimersByTime(120)
+      await flushPromises()
+      const vm = wrapper.vm as any
+      Object.assign(vm.filters, { model: 'fixture+model', group_id: 9, request_type: 'stream', billing_type: 0, billing_mode: 'token' })
+      vm.handleSort('model', 'asc')
+      await flushPromises()
+      vm.handlePageChange(3)
+      await flushPromises()
+      list.mockClear()
+      vm.refreshData()
+      await flushPromises()
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(list.mock.calls[0][0]).toMatchObject({ page: 3, page_size: 20, sort_by: 'model', sort_order: 'asc', exact_total: false,
+        start_date: '2026-11-01', end_date: '2026-11-01', model: 'fixture+model', group_id: 9, request_type: 'stream', billing_type: 0, billing_mode: 'token' })
+      vm.handlePageSizeChange(50)
+      await flushPromises()
+      expect(list.mock.lastCall?.[0]).toMatchObject({ page: 1, page_size: 50, sort_by: 'model', sort_order: 'asc' })
+    } finally { wrapper.unmount() }
+  })
+
+  it('ignores superseded responses and clears loading on empty results or failures', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.advanceTimersByTime(120)
+      await flushPromises()
+      const vm = wrapper.vm as any
+      let oldResolve!: (value: unknown) => void
+      list.mockImplementationOnce(() => new Promise(resolve => { oldResolve = resolve }))
+      vm.refreshData()
+      const oldSignal = list.mock.lastCall?.[1].signal as AbortSignal
+      const current = { items: [{ id: 202 }], total: 1 }
+      list.mockResolvedValueOnce(current)
+      vm.handlePageChange(2)
+      await flushPromises()
+      expect(oldSignal.aborted).toBe(true)
+      oldResolve({ items: [{ id: 101 }], total: 99 })
+      await flushPromises()
+      expect(vm.usageLogs).toEqual(current.items)
+      expect(vm.pagination.total).toBe(1)
+      list.mockResolvedValueOnce({ items: [], total: 0 })
+      vm.refreshData()
+      await flushPromises()
+      expect(vm.usageLogs).toEqual([])
+      expect(vm.pagination.total).toBe(0)
+      list.mockRejectedValueOnce(new Error('fixture query failure'))
+      vm.refreshData()
+      await flushPromises()
+      expect(vm.loading).toBe(false)
+      expect(vm.usageLogs).toEqual([])
+      expect(error).toHaveBeenCalledWith('Failed to load usage logs:', expect.any(Error))
+    } finally { wrapper.unmount(); error.mockRestore() }
+  })
 })
 
 describe('admin UsageView native compaction filter', () => {
