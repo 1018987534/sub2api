@@ -117,13 +117,16 @@ func (s *OpenAIGatewayService) inferenceHealthBlocked(ctx context.Context, accou
 		states, _ = ctx.Value(inferenceHealthContextKey{}).(map[int64][]InferenceHealthState)
 	}
 	model := canonicalOpenAIAccountSchedulingModel(account, req.RequestedModel)
-	if req.RequiredCapability == OpenAIEndpointCapabilityChatCompletions && account.HasFreshOpenAIInferenceCatalog(time.Now()) {
+	if req.RequiredCapability == OpenAIEndpointCapabilityChatCompletions {
 		// Chat/Messages bridge to Responses, but unlike raw passthrough they
 		// apply the account alias. Don't look up a circuit for the raw alias.
 		model = normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, req.RequestedModel, ""))
 	}
 	model = strings.ToLower(model)
 	protocol := inferenceProtocol(account, string(req.RequiredCapability))
+	if openAIInferenceModelNotListed(account, model, protocol, time.Now()) {
+		return false // Inapplicable is a capability veto, never a healthy recovery.
+	}
 	for _, state := range states[account.ID] {
 		if state.Model == model && state.Protocol == protocol && state.Blocks(time.Now()) {
 			return true
@@ -151,7 +154,7 @@ func (s *OpenAIGatewayService) observeInferenceHealth(ctx context.Context, c *gi
 	if protocol == "responses" && isOpenAIResponsesCompactPath(c) {
 		upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, model, true)
 	}
-	if c != nil && protocol != "responses" && account.HasFreshOpenAIInferenceCatalog(time.Now()) {
+	if c != nil && protocol != "responses" {
 		if sent := c.GetString(inferenceBridgeModelKey); sent != "" {
 			upstreamModel = sent
 		}

@@ -499,6 +499,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountModelRuntimeBlocked(account *Accou
 		return false
 	}
 	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, requestedModel)
+	if openAIInferenceModelNotListed(account, canonicalModel, inferenceProtocol(account, "responses"), time.Now()) {
+		return false // Preserve old cooldown state but do not apply it to an absent model.
+	}
 	if s.inferenceHealthStore() != nil {
 		return state.isCooling(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
 	}

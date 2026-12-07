@@ -59,7 +59,7 @@ func TestInferenceCatalogIncidentReplay(t *testing.T) {
 		{name: "unknown_catalog", status: 503},
 		{name: "listed_bad_gateway", models: []string{sol, luna}, status: 502},
 		{name: "rotated_key", models: []string{sol}, status: 503, mutate: func(a *Account) { a.Credentials["api_key"] = "fixture-rotated" }},
-		{name: "unconfigured_alias", models: []string{sol}, status: 503, mutate: func(a *Account) {
+		{name: "unconfigured_alias", models: []string{sol}, status: 503, wantAbsent: true, mutate: func(a *Account) {
 			delete(a.Credentials["model_mapping"].(map[string]any), luna)
 		}},
 		{name: "stale_catalog", models: []string{sol}, status: 503, mutate: func(a *Account) {

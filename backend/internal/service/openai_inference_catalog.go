@@ -107,6 +107,7 @@ func (a *Account) freshOpenAIInferenceCatalog(now time.Time) []string {
 // SetSchedulerInferenceCatalog projects only verified IDs and expiry, never
 // the credential binding, into the compact shared scheduler account metadata.
 func (a *Account) SetSchedulerInferenceCatalog(full *Account, now time.Time) {
+	a.SchedulerInferenceCatalog = nil
 	models := full.freshOpenAIInferenceCatalog(now)
 	if len(models) > 0 {
 		snapshot := modelSyncSnapshot(full)
@@ -124,31 +125,19 @@ func openAIInferenceModelNotListed(account *Account, upstreamModel, protocol str
 	if len(models) == 0 {
 		return false // An empty, unavailable or expired directory is not negative evidence.
 	}
-	// Restrict this to the proven configuration conflict: an explicit alias is
-	// present locally but passthrough sends its unlisted name, not the listed
-	// target. An unrelated unlisted ID may be a valid unadvertised model.
-	aliasTarget := ""
-	for public, target := range account.GetModelMapping() {
-		if strings.EqualFold(public, upstreamModel) {
-			if (aliasTarget != "" && !strings.EqualFold(aliasTarget, target)) || strings.EqualFold(public, target) {
-				return false
-			}
-			aliasTarget = target
-		}
-	}
-	if aliasTarget == "" {
-		return false
-	}
-	targetListed := false
+	// Automatic following makes this complete, credential-bound directory the
+	// account's current model set. Passthrough ignores the local mapping, so
+	// an absent actual model is inapplicable even without a leftover alias.
+	// A listed model remains health-eligible: discovery alone does not prove
+	// that its protocol or a particular inference request will succeed.
 	for _, model := range models {
 		// Health keys predate this rule and normalize case. A case variant is
 		// positive evidence rather than a reason to dismiss a real failure.
 		if strings.EqualFold(model, upstreamModel) {
 			return false
 		}
-		targetListed = targetListed || strings.EqualFold(model, aliasTarget)
 	}
-	return targetListed
+	return true
 }
 
 func (a *Account) HasFreshOpenAIInferenceCatalog(now time.Time) bool {
@@ -156,9 +145,15 @@ func (a *Account) HasFreshOpenAIInferenceCatalog(now time.Time) bool {
 }
 
 func openAIRequestModelNotListed(account *Account, model string, requireCompact bool, capability OpenAIEndpointCapability) bool {
-	if account == nil || (capability != "" && capability != OpenAIEndpointCapabilityResponses) ||
+	if account == nil || (capability != "" && capability != OpenAIEndpointCapabilityResponses && capability != OpenAIEndpointCapabilityChatCompletions) ||
 		(account.Extra[UpstreamModelSyncSnapshotKey] == nil && account.SchedulerInferenceCatalog == nil) {
 		return false
 	}
-	return openAIInferenceModelNotListed(account, resolveOpenAIAccountUpstreamModelForRequest(account, model, requireCompact), "responses", time.Now())
+	upstreamModel := resolveOpenAIAccountUpstreamModelForRequest(account, model, requireCompact)
+	if capability == OpenAIEndpointCapabilityChatCompletions {
+		// Chat/Messages converted to Responses apply the mapping before Forward;
+		// the raw Responses passthrough resolution above intentionally does not.
+		upstreamModel = normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, model, ""))
+	}
+	return openAIInferenceModelNotListed(account, upstreamModel, inferenceProtocol(account, string(capability)), time.Now())
 }
