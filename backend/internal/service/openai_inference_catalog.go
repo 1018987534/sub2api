@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,26 @@ import (
 type OpenAIInferenceCatalog struct {
 	Binding string   `json:"binding"`
 	Models  []string `json:"models"`
+}
+
+type SchedulerInferenceCatalog struct {
+	ExpiresAt time.Time `json:"expires_at"`
+	Models    []string  `json:"models"`
+}
+
+// PublicModelSyncSnapshot omits the internal catalog and credential binding.
+func PublicModelSyncSnapshot(value any) any {
+	switch snapshot := value.(type) {
+	case map[string]any:
+		public := maps.Clone(snapshot)
+		delete(public, "inference_catalog")
+		return public
+	case UpstreamModelSyncSnapshot:
+		snapshot.InferenceCatalog = nil
+		return snapshot
+	default:
+		return nil
+	}
 }
 
 func verifiedOpenAIInferenceCatalogModels(body []byte) []string {
@@ -66,8 +87,8 @@ func (a *Account) freshOpenAIInferenceCatalog(now time.Time) []string {
 	if a == nil {
 		return nil
 	}
-	if a.SchedulerInferenceCatalogUntil.After(now) {
-		return a.SchedulerInferenceCatalogModels
+	if projected := a.SchedulerInferenceCatalog; projected != nil && projected.ExpiresAt.After(now) {
+		return projected.Models
 	}
 	if a.Extra[UpstreamModelSyncSnapshotKey] == nil {
 		return nil
@@ -90,8 +111,7 @@ func (a *Account) SetSchedulerInferenceCatalog(full *Account, now time.Time) {
 	if len(models) > 0 {
 		snapshot := modelSyncSnapshot(full)
 		if snapshot.LastSuccessAt != nil {
-			a.SchedulerInferenceCatalogUntil = snapshot.LastSuccessAt.Add(upstreamModelSyncInterval + 2*time.Minute)
-			a.SchedulerInferenceCatalogModels = models
+			a.SchedulerInferenceCatalog = &SchedulerInferenceCatalog{ExpiresAt: snapshot.LastSuccessAt.Add(upstreamModelSyncInterval + 2*time.Minute), Models: models}
 		}
 	}
 }
@@ -137,7 +157,7 @@ func (a *Account) HasFreshOpenAIInferenceCatalog(now time.Time) bool {
 
 func openAIRequestModelNotListed(account *Account, model string, requireCompact bool, capability OpenAIEndpointCapability) bool {
 	if account == nil || (capability != "" && capability != OpenAIEndpointCapabilityResponses) ||
-		(account.Extra[UpstreamModelSyncSnapshotKey] == nil && len(account.SchedulerInferenceCatalogModels) == 0) {
+		(account.Extra[UpstreamModelSyncSnapshotKey] == nil && account.SchedulerInferenceCatalog == nil) {
 		return false
 	}
 	return openAIInferenceModelNotListed(account, resolveOpenAIAccountUpstreamModelForRequest(account, model, requireCompact), "responses", time.Now())

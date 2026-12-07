@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 )
@@ -111,6 +112,11 @@ func accountReadableSnapshotJSON(account *Account) []byte {
 	clone.Credentials = nil
 	clone.Groups = nil
 	clone.AccountGroups = nil
+	clone.SchedulerInferenceCatalog = nil
+	if value, ok := account.Extra[UpstreamModelSyncSnapshotKey]; ok {
+		clone.Extra = maps.Clone(account.Extra)
+		clone.Extra[UpstreamModelSyncSnapshotKey] = PublicModelSyncSnapshot(value)
+	}
 	data, err := json.Marshal(&clone)
 	if err != nil {
 		return nil

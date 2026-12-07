@@ -91,7 +91,7 @@ func TestAccountReadableSnapshot_DenylistTripwire(t *testing.T) {
 	// (refresh_token) not handed out by ResolveOutboundIdentity. Groups/AccountGroups
 	// = relational graphs with back-references that would cycle under encoding/json.
 	stripped := map[string]struct{}{
-		"Credentials": {}, "Groups": {}, "AccountGroups": {},
+		"Credentials": {}, "Groups": {}, "AccountGroups": {}, "SchedulerInferenceCatalog": {},
 	}
 	// Fields intentionally exposed as readable metadata (incl. Extra and Proxy —
 	// the proxy password is already handed out via ResolveOutboundIdentity's URL).
@@ -152,6 +152,18 @@ func TestAccountReadableSnapshot_DenylistTripwire(t *testing.T) {
 	assert.NotNil(t, acct.Credentials, "snapshot must not mutate the source account")
 	assert.NotNil(t, acct.Proxy, "snapshot must not mutate the source account")
 	assert.Len(t, acct.Groups, 1, "snapshot must not mutate the source account's Groups")
+}
+
+func TestAccountReadableSnapshot_OmitsInternalInferenceCatalog(t *testing.T) {
+	a := &Account{SchedulerInferenceCatalog: &SchedulerInferenceCatalog{Models: []string{"internal-model"}},
+		Extra: map[string]any{UpstreamModelSyncSnapshotKey: map[string]any{
+			"status": "ok", "inference_catalog": map[string]any{"binding": "private-observation"},
+		}}}
+	public := string(accountReadableSnapshotJSON(a))
+	require.Contains(t, public, `"status":"ok"`)
+	require.NotContains(t, public, "SchedulerInferenceCatalog")
+	require.NotContains(t, public, "private-observation")
+	require.Contains(t, a.Extra[UpstreamModelSyncSnapshotKey], "inference_catalog")
 }
 
 func TestListPluginAccounts_ExcludesNonActiveDefenseInDepth(t *testing.T) {

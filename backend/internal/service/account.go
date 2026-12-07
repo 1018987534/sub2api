@@ -67,8 +67,7 @@ type Account struct {
 	GroupIDs      []int64
 	Groups        []*Group
 
-	SchedulerInferenceCatalogUntil  time.Time `json:",omitempty"`
-	SchedulerInferenceCatalogModels []string  `json:",omitempty"`
+	SchedulerInferenceCatalog *SchedulerInferenceCatalog `json:",omitempty"`
 
 	// model_mapping 热路径缓存（非持久化字段）
 	modelMappingCache               map[string]string

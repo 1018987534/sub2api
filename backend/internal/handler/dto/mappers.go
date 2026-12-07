@@ -2,7 +2,6 @@
 package dto
 
 import (
-	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -436,14 +435,8 @@ func redactAccountManagedExtra(extra map[string]any) map[string]any {
 		case service.IsOpenAICodexTicketPrivateExtraKey(key):
 			continue
 		case key == service.UpstreamModelSyncSnapshotKey:
-			switch snapshot := value.(type) {
-			case map[string]any:
-				public := maps.Clone(snapshot)
-				delete(public, "inference_catalog")
+			if public := service.PublicModelSyncSnapshot(value); public != nil {
 				redacted[key] = public
-			case service.UpstreamModelSyncSnapshot:
-				snapshot.InferenceCatalog = nil
-				redacted[key] = snapshot
 			}
 		default:
 			redacted[key] = value
