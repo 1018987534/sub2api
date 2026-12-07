@@ -63,6 +63,27 @@ class SiteConfigTests(unittest.TestCase):
         self.assertEqual(locations.count(forward.strip().splitlines()[0]), 2)
         self.assertEqual(locations.count("if ($fixture = 0) { return 403; }"), 2)
 
+    def test_only_finite_usage_json_changes_upstream_buffering(self):
+        files = site.candidates(self.layout)
+        for name in ("server-origin.inc", "private-listeners.conf", "server-apex-legacy.inc"):
+            text = files[f"{site.OVH}/{name}"]
+            start = text.index("location = /api/v1/admin/usage {")
+            end = text.index("\n    location / {", start) if name == "private-listeners.conf" else text.index("\nlocation / {", start)
+            exact, rest = text[start:end], text[end:]
+            self.assertEqual(exact.count("proxy_buffering on;"), 1)
+            self.assertNotIn("proxy_buffering off;", exact)
+            self.assertIn("gzip_comp_level 6;", exact)
+            self.assertIn("proxy_buffering off;", rest)
+            self.assertNotIn("gzip_comp_level", rest)
+            for directive in ("proxy_cache off;", "proxy_request_buffering off;",
+                              "proxy_next_upstream off;", "proxy_read_timeout 7200s;"):
+                self.assertIn(directive, exact)
+                self.assertIn(directive, rest)
+        for node in site.RELAYS:
+            text = files[f"{node}/server-origin.inc"]
+            self.assertNotIn("proxy_buffering on;", text)
+            self.assertNotIn("gzip_comp_level", text)
+
     def test_render_refuses_overwrite_and_records_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "bundle"

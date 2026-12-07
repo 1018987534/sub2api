@@ -171,13 +171,16 @@ def location(path, *lines):
 
 
 def application_locations(*lines):
-    # Compress the complete usage-list JSON at the control origin, before the
-    # relay/edge hop. Keep the same auth, query and forwarding directives as /.
-    # The exact URI and MIME allowlist leave model streams and other APIs alone.
+    # Buffer only this finite JSON response so gzip does not flush on each
+    # unbuffered upstream read. Real payloads at level 3 were larger than the
+    # existing edge encoding; level 6 with buffering preserves that benefit.
+    # Keep auth/forwarding and the ordinary streaming location unchanged.
+    json_lines = tuple(chunk.replace("proxy_buffering off;", "proxy_buffering on;")
+                       for chunk in lines)
     return location(
-        "= /api/v1/admin/usage", *lines,
+        "= /api/v1/admin/usage", *json_lines,
         "gzip on;", "gzip_types application/json;", "gzip_proxied any;",
-        "gzip_vary on;", "gzip_min_length 1024;", "gzip_comp_level 3;",
+        "gzip_vary on;", "gzip_min_length 1024;", "gzip_comp_level 6;",
     ) + location("/", *lines)
 
 
