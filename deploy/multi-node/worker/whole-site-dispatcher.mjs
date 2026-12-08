@@ -1,5 +1,7 @@
 import {
   classifyCountry,
+  isStandardCloudflareOrigin502,
+  isStandardCloudflareOrigin520,
   resolveRoutingNodes,
   selectOrigins,
 } from "./responses-dispatcher.mjs";
@@ -16,6 +18,37 @@ const AUTH = "X-Sub2API-Origin-Auth";
 const NONCE = "X-Sub2API-Edge-Capacity-Nonce";
 const CLIENT_IP = "X-Sub2API-Client-IP";
 const MAX_REPLAY_BYTES = 1024 * 1024;
+const OVH_ORIGIN = ORIGINS["ovh-us-01"];
+const CONNECTION_FAILURE_STATUSES = new Set([521, 522, 523, 525, 526]);
+const RELAY_FAILURE_BACKOFF_MS = 30_000;
+const failedRelays = new Map();
+
+function resetRelayFailures() {
+  failedRelays.clear();
+}
+
+function retryableRead(request) {
+  if (!["GET", "HEAD"].includes(request.method)) return false;
+  const path = new URL(request.url).pathname;
+  return path === "/" || path === "/api/v1/settings/public" ||
+    /^\/(assets|admin|health)(\/|$)/.test(path) ||
+    /^\/(v1\/)?models\/?$/.test(path);
+}
+
+async function connectionRejected(response) {
+  if (response.headers.has("x-request-id") || response.headers.has(NONCE)) return false;
+  return CONNECTION_FAILURE_STATUSES.has(response.status) ||
+    await isStandardCloudflareOrigin502(response) ||
+    await isStandardCloudflareOrigin520(response);
+}
+
+function observedResponse(response, origin, fallback) {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  headers.set("X-Sub2API-Edge-Origin", Object.keys(ORIGINS).find((id) => ORIGINS[id] === origin));
+  if (fallback) headers.set("X-Sub2API-Edge-Fallback", "ovh");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
 
 function unavailable(message) {
   return Response.json({ error: message }, {
@@ -62,6 +95,30 @@ function canRetainBody(request) {
   return /^\d{1,7}$/.test(length) && Number(length) <= MAX_REPLAY_BYTES;
 }
 
+async function canReplayBody(request) {
+  if (canRetainBody(request)) return true;
+  // HTTP/2 JSON requests may omit Content-Length. Retain at most one MiB;
+  // larger uploads keep streaming on the original branch without replay.
+  if (request.headers.has("Content-Length") ||
+    !request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) return false;
+  const reader = request.clone().body.getReader();
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return true;
+      bytes += value.byteLength;
+      if (bytes > MAX_REPLAY_BYTES) {
+        void reader.cancel().catch(() => {});
+        return false;
+      }
+    }
+  } catch {
+    void reader.cancel().catch(() => {});
+    return false;
+  }
+}
+
 function validNodes(nodes) {
   return nodes.length > 0 && nodes.length <= Object.keys(ORIGINS).length &&
     new Set(nodes.map((node) => node.id)).size === nodes.length &&
@@ -73,46 +130,66 @@ export default {
     if (new URL(request.url).hostname !== SITE) {
       return new Response(null, { status: 421 });
     }
-    if (env.ROUTING_CONFIG_URL !== RUNTIME || !env.ROUTING_CONFIG_TOKEN ||
-      !/^[A-Za-z0-9_-]{32,128}$/.test(env.ORIGIN_AUTH_TOKEN ?? "")) {
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(env.ORIGIN_AUTH_TOKEN ?? "")) {
       return unavailable("Routing configuration is unavailable");
     }
 
     const start = Date.now();
     const metadata = {};
-    let nodes;
+    let nodes = [];
     try {
-      nodes = resolveRoutingNodes(env, metadata, context, validNodes);
+      if (env.ROUTING_CONFIG_URL === RUNTIME && env.ROUTING_CONFIG_TOKEN) {
+        nodes = resolveRoutingNodes(env, metadata, context, validNodes);
+      }
     } catch {
-      return unavailable("Routing configuration is temporarily unavailable");
+      metadata.source = "ovh_emergency";
     }
-    if (!validNodes(nodes)) return unavailable("Unexpected routing inventory");
+    if (!validNodes(nodes)) {
+      nodes = [];
+      metadata.source = "ovh_emergency";
+    }
     const timing = Math.max(0, Date.now() - start);
-    // The new control probes asynchronously. A missing sample at startup is
-    // not a failure, but a confirmed failed sample must never get traffic.
-    const origins = selectOrigins(env, crypto, nodes.filter((node) => node.origin_ready !== false), classifyCountry(request.cf));
-    if (!origins.length) return unavailable("No routing origin is available");
+    const origins = selectOrigins(env, crypto, nodes.filter((node) =>
+      node.origin_ready !== false && (failedRelays.get(node.origin) ?? 0) <= Date.now()), classifyCountry(request.cf));
+    const ordinaryOVH = origins[0] === OVH_ORIGIN;
+    // OVH is the control application, not a traffic-limited relay. A stale
+    // monitor, drained relay pool or missing snapshot must never remove this
+    // fixed, authenticated emergency path for any country.
+    if (!origins.includes(OVH_ORIGIN)) origins.push(OVH_ORIGIN);
 
     let pending = request;
+    const replayable = origins.length > 1 && await canReplayBody(request);
     for (const [i, origin] of origins.entries()) {
-      const next = i + 1 < origins.length && canRetainBody(pending) ? pending.clone() : null;
+      const next = i + 1 < origins.length && replayable ? pending.clone() : null;
       const nonce = crypto.randomUUID();
       let response;
       try {
         response = await fetch(originRequest(pending, origin, env, nonce, timing, metadata.source ?? "unknown"));
       } catch {
-        // A disconnected origin may already have processed even a GET (e.g. EasyPay).
+        if (origin !== OVH_ORIGIN) failedRelays.set(origin, Date.now() + RELAY_FAILURE_BACKOFF_MS);
+        if (next && retryableRead(pending)) {
+          pending = next;
+          continue;
+        }
+        // An interrupted write or callback may already have been processed.
+        // The relay is bypassed on subsequent requests, without replaying it.
         if (next?.body) void next.body.cancel().catch(() => {});
         return unavailable("Origin request failed");
       }
-      if (!capacityRejected(response, nonce)) {
+      const capacity = capacityRejected(response, nonce);
+      const connection = await connectionRejected(response);
+      const safeReadFailure = retryableRead(pending) && response.status >= 500;
+      if (!(capacity || connection || safeReadFailure)) {
         if (next?.body) void next.body.cancel().catch(() => {});
-        return response;
+        return observedResponse(response, origin, origin === OVH_ORIGIN && !ordinaryOVH);
       }
+      if (origin !== OVH_ORIGIN) failedRelays.set(origin, Date.now() + RELAY_FAILURE_BACKOFF_MS);
+      if (!next) return observedResponse(response, origin, origin === OVH_ORIGIN && !ordinaryOVH);
       if (response.body) void response.body.cancel().catch(() => {});
-      if (!next) return unavailable("No routing origin has capacity");
       pending = next;
     }
     return unavailable("No routing origin is available");
   },
 };
+
+export { resetRelayFailures };

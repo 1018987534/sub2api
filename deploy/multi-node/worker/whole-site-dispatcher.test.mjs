@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import worker from "./whole-site-dispatcher.mjs";
+import worker, { resetRelayFailures } from "./whole-site-dispatcher.mjs";
 import { resetRoutingConfigCache } from "./responses-dispatcher.mjs";
 
 const runtime = "https://control-origin.xiaohondou.com/api/v1/gateway-routing/runtime";
@@ -24,9 +24,10 @@ function request(path, country, init) {
 
 function setup(t, fetchOrigin, payload = nodes) {
   resetRoutingConfigCache();
+  resetRelayFailures();
   env.ROUTING_CONFIG_SNAPSHOT = JSON.stringify({ schema_version: 1, config_url: runtime, updated_at: 0, nodes: payload });
   const old = globalThis.fetch;
-  t.after(() => { globalThis.fetch = old; resetRoutingConfigCache(); });
+  t.after(() => { globalThis.fetch = old; resetRoutingConfigCache(); resetRelayFailures(); });
   const calls = [];
   globalThis.fetch = async (req, init) => {
     if (req === runtime) {
@@ -118,17 +119,102 @@ test("unknown-length and large uploads are streamed without retention for failov
   }
 });
 
-test("does not use OVH as an implicit CN fallback or send requests to unexpected origins", async (t) => {
+test("OVH covers unavailable, drained and invalid routing pools without trusting unexpected origins", async (t) => {
   for (const payload of [nodes.map((node) => ({ ...node, auto_disabled: node.id !== "ovh-us-01" })),
     nodes.map((node) => ({ ...node, origin_ready: node.id === "ovh-us-01" })),
+    nodes.map((node) => ({ ...node, effective_weight: 0, monitor_stale: true, auto_disabled: true })),
     nodes.map((node) => node.id === "dmit-us-01" ? { ...node, origin: "https://other.example" } : node)]) {
     await t.test("invalid or unavailable pool", async (sub) => {
-      const calls = setup(sub, () => new Response("no"), payload);
-      const result = await worker.fetch(request("/", "CN"), env);
-      assert.equal(result.status, 503);
-      assert.equal(calls.length, 0);
+      const calls = setup(sub, () => new Response("ok"), payload);
+      for (const country of ["CN", "XX", "US"]) {
+        const result = await worker.fetch(request("/", country), env);
+        assert.equal(result.status, 200);
+        assert.equal(calls.at(-1).url, overseas + "/");
+        if (country !== "US" || payload.some((n) => n.auto_disabled || n.monitor_stale)) {
+          assert.equal(result.headers.get("X-Sub2API-Edge-Origin"), "ovh-us-01");
+        }
+      }
+      assert.equal(calls.length, 3);
     });
   }
+});
+
+test("OVH handles an unavailable startup snapshot without waiting for runtime", async (t) => {
+  const calls = setup(t, () => new Response("ok"));
+  delete env.ROUTING_CONFIG_SNAPSHOT;
+  const result = await worker.fetch(request("/v1/responses", "CN", {
+    method: "POST", body: "fixture", headers: { "Content-Length": "7" },
+  }), env);
+  assert.equal(result.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, overseas + "/v1/responses");
+  assert.equal(result.headers.get("X-Sub2API-Edge-Fallback"), "ovh");
+});
+
+test("relays rejecting admission or Cloudflare connections fall through to OVH", async (t) => {
+  for (const kind of ["capacity", "connection"]) {
+    await t.test(kind, async (sub) => {
+      const bodies = [];
+      const calls = setup(sub, async (req) => {
+        bodies.push(await req.text());
+        if (new URL(req.url).origin === overseas) return new Response("processed");
+        return new Response(null, kind === "capacity" ? { status: 503, headers: {
+          "X-Sub2API-Ingress-Reject": "node_capacity",
+          "X-Sub2API-Edge-Capacity-Nonce": req.headers.get("X-Sub2API-Edge-Capacity-Nonce"),
+        } } : { status: 521 });
+      });
+      const result = await worker.fetch(request("/v1/responses", "CN", {
+        method: "POST", body: "fixture", headers: { "Content-Length": "7", Authorization: "Bearer fixture" },
+      }), env);
+      assert.equal(result.status, 200);
+      assert.deepEqual(calls.map((r) => new URL(r.url).origin), [ordinary, overseas]);
+      assert.deepEqual(bodies, ["fixture", "fixture"]);
+      assert.equal(calls[1].headers.get("Authorization"), "Bearer fixture");
+      assert.equal(result.headers.get("X-Sub2API-Edge-Fallback"), "ovh");
+    });
+  }
+});
+
+test("a disconnected relay falls back for reads and is bypassed for the next write", async (t) => {
+  const calls = setup(t, (req) => {
+    if (new URL(req.url).origin !== overseas) throw new Error("connection lost");
+    return new Response("ok");
+  });
+  assert.equal((await worker.fetch(request("/admin/dashboard", "CN"), env)).status, 200);
+  assert.deepEqual(calls.map((r) => new URL(r.url).origin), [ordinary, overseas]);
+  const result = await worker.fetch(request("/v1/responses", "CN", { method: "POST", body: "fixture" }), env);
+  assert.equal(result.status, 200);
+  assert.equal(calls.length, 3);
+  assert.equal(calls.at(-1).url, overseas + "/v1/responses");
+});
+
+test("unknown-length JSON bodies within the bound can fail over without changing bytes", async (t) => {
+  const bodies = [];
+  const calls = setup(t, async (req) => {
+    bodies.push(await req.text());
+    return new URL(req.url).origin === overseas ? new Response("ok") : new Response(null, { status: 521 });
+  });
+  const body = JSON.stringify({ input: "fixture", stream: true });
+  const result = await worker.fetch(request("/v1/responses", "CN", {
+    method: "POST", body, headers: { "Content-Type": "application/json" },
+  }), env);
+  assert.equal(result.status, 200);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(bodies, [body, body]);
+});
+
+test("application model errors are returned once without treating them as relay failures", async (t) => {
+  const calls = setup(t, () => Response.json({ error: "provider failed" }, {
+    status: 503, headers: { "X-Request-ID": "fixture" },
+  }));
+  for (let i = 0; i < 2; i++) {
+    const result = await worker.fetch(request("/v1/responses", "CN", {
+      method: "POST", body: "fixture", headers: { "Content-Length": "7" },
+    }), env);
+    assert.equal(result.status, 503);
+    assert.equal(calls.at(-1).url, ordinary + "/v1/responses");
+  }
+  assert.equal(calls.length, 2);
 });
 
 test("a node removed from the authoritative runtime does not break the remaining routes", async (t) => {

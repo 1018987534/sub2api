@@ -692,6 +692,8 @@ function resetRoutingConfigCache() {
 export {
   classifyCountry,
   fetchRoutingNodes,
+  isStandardCloudflareOrigin502,
+  isStandardCloudflareOrigin520,
   normalizeRuntimeNodes,
   resetRoutingConfigCache,
   resolveRoutingNodes,

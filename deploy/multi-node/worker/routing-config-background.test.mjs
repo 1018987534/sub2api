@@ -133,13 +133,17 @@ test("KV read and write failures do not block or discard memory snapshots", asyn
   assert.equal((await promptly(fixture.request())).status, 201);
 });
 
-test("missing snapshot fails promptly while recovery runs without using static routing", async (t) => {
+test("missing snapshot forwards promptly to fixed OVH while runtime recovers", async (t) => {
   const gate = deferred(); const fixture = setup(t, () => gate.promise, { ROUTING_CONFIG_SNAPSHOT: undefined });
   try {
-    assert.equal((await promptly(fixture.request())).status, 503);
-    assert.equal(fixture.forwarded.length, 0);
+    const response = await promptly(fixture.request());
+    assert.equal(response.status, 201);
+    assert.equal(response.headers.get("X-Sub2API-Edge-Fallback"), "ovh");
+    assert.equal(fixture.forwarded.length, 1);
+    assert.equal(fixture.forwarded[0].url, "https://gateway-ovh-origin.xiaohondou.com/admin/accounts");
   } finally { gate.resolve(Response.json({ nodes })); await fixture.drain(); }
   assert.equal((await fixture.request()).status, 201);
+  assert.equal(fixture.forwarded[1].url, relay + "/admin/accounts");
 });
 
 test("a hung persistent store cannot prevent runtime refresh or hold a business request", async (t) => {
