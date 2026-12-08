@@ -18,7 +18,7 @@ func (transientCooldownAccountRepo) SetOverloaded(context.Context, int64, time.T
 	return nil
 }
 
-func TestHandleOpenAITransientError_BlocksOnlyRequestedModel(t *testing.T) {
+func TestHandleOpenAITransientError_DoesNotSuspendRequestedModel(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	svc.rateLimitService = NewRateLimitService(transientCooldownAccountRepo{}, nil, &config.Config{}, nil, nil)
 	account := &Account{
@@ -33,11 +33,11 @@ func TestHandleOpenAITransientError_BlocksOnlyRequestedModel(t *testing.T) {
 	require.False(t, firstShouldDisable)
 	require.False(t, secondShouldDisable)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
-	require.True(t, svc.isOpenAIAccountModelRuntimeBlocked(account, "gpt-5.5"))
-	require.False(t, svc.isOpenAIAccountModelRuntimeBlocked(account, "gpt-5.6-terra"))
+	require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-5.5", false))
+	require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-5.6-terra", false))
 }
 
-func TestHandleOpenAITransientError_TransientStatusesUseModelScope(t *testing.T) {
+func TestHandleOpenAITransientError_TransientStatusesDoNotSuspendModels(t *testing.T) {
 	for _, statusCode := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 520, 521, 522, 523, 524} {
 		t.Run(http.StatusText(statusCode), func(t *testing.T) {
 			svc := &OpenAIGatewayService{}
@@ -54,7 +54,7 @@ func TestHandleOpenAITransientError_TransientStatusesUseModelScope(t *testing.T)
 			require.False(t, firstShouldDisable)
 			require.False(t, secondShouldDisable)
 			require.False(t, svc.isOpenAIAccountRuntimeBlocked(account), "status %d must not block the whole account", statusCode)
-			require.True(t, svc.isOpenAIAccountModelRuntimeBlocked(account, "gpt-5.5"), "status %d should block the failing model", statusCode)
+			require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-5.5", false), "status %d must leave the model available for the next request", statusCode)
 		})
 	}
 }
@@ -84,9 +84,9 @@ func TestHandleOpenAITransientError_CanonicalModelIsNotMappedTwice(t *testing.T)
 		svc.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusBadGateway, http.Header{}, []byte(`{"error":{"message":"temporary upstream failure"}}`), canonicalModel)
 	}
 
-	require.True(t, svc.isOpenAIAccountModelRuntimeBlocked(account, "public-alias"))
+	require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "public-alias", false))
 	svc.ReportOpenAIAccountScheduleResult(account, canonicalModel, true, nil)
-	require.False(t, svc.isOpenAIAccountModelRuntimeBlocked(account, "public-alias"))
+	require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "public-alias", false))
 }
 
 func TestHandleOpenAITransientError_DoesNotBlockParameter400(t *testing.T) {
@@ -102,7 +102,7 @@ func TestHandleOpenAITransientError_DoesNotBlockParameter400(t *testing.T) {
 
 	require.False(t, shouldDisable)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
-	require.False(t, svc.isOpenAIAccountModelRuntimeBlocked(account, "gpt-5.5"))
+	require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-5.5", false))
 }
 
 func TestHandleOpenAITransientError_HardDisableStillBlocksWholeAccount(t *testing.T) {

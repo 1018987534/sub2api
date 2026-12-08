@@ -128,11 +128,10 @@ func openAIInferenceModelNotListed(account *Account, upstreamModel, protocol str
 	// Automatic following makes this complete, credential-bound directory the
 	// account's current model set. Passthrough ignores the local mapping, so
 	// an absent actual model is inapplicable even without a leftover alias.
-	// A listed model remains health-eligible: discovery alone does not prove
+	// A listed model remains eligible: discovery alone does not prove
 	// that its protocol or a particular inference request will succeed.
 	for _, model := range models {
-		// Health keys predate this rule and normalize case. A case variant is
-		// positive evidence rather than a reason to dismiss a real failure.
+		// A case variant is positive evidence of model availability.
 		if strings.EqualFold(model, upstreamModel) {
 			return false
 		}

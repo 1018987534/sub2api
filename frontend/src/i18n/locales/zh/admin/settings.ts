@@ -491,7 +491,7 @@ export default {
         accountSchedulingThresholdsRangeHint: '整数 1–100（百分比）。仅 OpenAI / Anthropic / Grok。',
         priorityModeTitle: 'OpenAI 调度优先模式',
         firstTokenPriorityTitle: '总耗时快慢池',
-        firstTokenPriorityDescription: '正常总耗时不超过 30 秒连续 3 次进入快池，超过 33 秒连续 3 次退出，30–33 秒保持原池状态；快池低倍率优先，慢池按总耗时优先。仅计入不降智分组的主检测，按账号跨组累计。连续降智达到「降智检测」页面的暂停门槛后，暂停调度至少 20 分钟，期满后才进行恢复检测；仍降智或检测失败时，按 30、40、50 分钟退避重试，之后保持 50 分钟。保留原有耗时、样本和快慢池状态。若某分组只有该账号可用，则仅保留该分组调度，其他分组持续隔离；暂停期满且检测正常后解除限制并继续原有调度。',
+        firstTokenPriorityDescription: '按正常总耗时和已保存的阈值划分快慢池。账号连续降智达到检测门槛后改为备用：所有受保护分组都优先选择正常账号，正常账号不可用或本次请求已失败时才使用降智备用，性价比优先分组同样适用。保留原有耗时、样本和池状态；20 分钟后开始恢复检测，仍异常时按 30、40、50 分钟退避，检测正常后恢复普通优先级。',
         lowRateModeDescription: '按计费倍率优先，并自动启用同倍率内的粘性加权。'
       },
       upstreamBillingProbe: {

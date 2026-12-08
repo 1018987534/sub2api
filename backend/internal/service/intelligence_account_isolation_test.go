@@ -62,12 +62,12 @@ func TestIntelligenceSharedAccountIsolationAndRecovery(t *testing.T) {
 	for _, group := range []Group{g1, g2, g3} {
 		req := OpenAIAccountScheduleRequest{GroupID: &group.ID, Platform: PlatformOpenAI, RequestedModel: "gpt-6.1-sol"}
 		ok, reason := scheduler.isAccountRequestCompatibleReason(ctx, account, req)
-		require.Equal(t, group.ID == 111, ok)
+		require.False(t, ok)
 		if !ok {
 			require.Equal(t, "intelligence_isolated", reason)
 		}
-		require.Equal(t, group.ID == 111, svc.openAIAccountMatchesSchedulingGroup(ctx, account, &group.ID))
-		require.Equal(t, group.ID == 111, svc.recheckSelectedOpenAIAccountFromDB(ctx, account, &group.ID, PlatformOpenAI, "gpt-6.1-sol", false, OpenAIEndpointCapability("")) != nil)
+		require.False(t, svc.openAIAccountMatchesSchedulingGroup(ctx, account, &group.ID))
+		require.Nil(t, svc.recheckSelectedOpenAIAccountFromDB(ctx, account, &group.ID, PlatformOpenAI, "gpt-6.1-sol", false, OpenAIEndpointCapability("")))
 		t.Logf("account=1 group=%d schedulable=%v", group.ID, ok)
 	}
 	for _, test := range []struct {
@@ -89,7 +89,7 @@ func TestIntelligenceSharedAccountIsolationAndRecovery(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	copy := *account
 	copy.Extra = decoded
-	require.False(t, intelligenceAccountBlocked(&copy, &g1.ID, time.Now()))
+	require.True(t, intelligenceAccountBlocked(&copy, &g1.ID, time.Now()))
 	require.True(t, intelligenceAccountBlocked(&copy, &g2.ID, time.Now().Add(time.Hour)))
 	cache.stats = map[int64]FirstTokenLatencyStats{1: {PredictedMS: 1000, SampleCount: 30, ReliableFast: true, UpdatedAt: time.Now()}}
 	metrics, err := svc.rateLimitService.AccountFirstTokenLatencyMetrics(ctx, []Account{*account})
@@ -100,8 +100,8 @@ func TestIntelligenceSharedAccountIsolationAndRecovery(t *testing.T) {
 	require.Equal(t, int64(30), metrics[0].SampleCount)
 	require.True(t, metrics[0].IsFastPool)
 	for _, g := range metrics[0].Groups {
-		require.Equal(t, g.GroupID != 111, g.IntelligenceBlocked)
-		require.Equal(t, g.GroupID == 111, g.IntelligenceExempt)
+		require.True(t, g.IntelligenceBlocked)
+		require.False(t, g.IntelligenceExempt)
 	}
 	until := time.Now().Add(time.Hour)
 	account.TempUnschedulableUntil = &until
@@ -191,8 +191,7 @@ func TestIntelligenceFallbackAfterNormalAccountFails(t *testing.T) {
 
 	_, err = gateway.rateLimitService.settingService.UpdateFastPoolCostEffectivenessGroup(ctx, group.ID, true)
 	require.NoError(t, err)
-	_, err = selectAccount("", excluded)
-	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	requireSelection(paused.ID, "", excluded)
 }
 
 func TestIntelligenceProtectionIgnoresOrdinaryGroups(t *testing.T) {

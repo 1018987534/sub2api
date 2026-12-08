@@ -777,28 +777,25 @@ describe('admin DashboardView', () => {
     await flushPromises()
     const rows = wrapper.findAll('[data-testid="first-token-latency-row"]')
     expect(rows).toHaveLength(2)
-    expect(rows[0].text()).toContain('admin.dashboard.firstTokenIntelligenceExempt')
+    expect(rows[0].text()).toContain('admin.dashboard.firstTokenIntelligenceBlocked')
     expect(rows[1].text()).toContain('admin.dashboard.firstTokenIntelligenceBlocked')
     expect(rows[0].get('button').attributes('disabled')).toBeUndefined()
     expect(rows[1].get('button').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 
-  it('shows inference failure before historical fast-pool status and identifies group fallback', async () => {
+  it('keeps normal accounts ahead of degraded backups in every scheduling strategy', async () => {
     getFirstTokenLatencies.mockResolvedValueOnce({ items: [
-      createFirstTokenMetric({ account_id: 2, account_name: 'qiao', is_fast_pool: true, inference_unhealthy: true, inference_last_success_at: '2026-12-06T10:48:37Z', inference_health: [{ account_id: 2, model: 'gpt-6.2-sol', protocol: 'responses', open: true, failure_streak: 3, status_code: 502, block_until: '2026-12-06T15:00:00Z', next_probe_at: '2026-12-06T15:01:00Z', last_failure_at: '2026-12-06T15:00:00Z', last_success_at: '2026-12-06T10:48:37Z', recovery_successes: 0 }], groups: [{ group_id: 98, group_name: '不降智-特价' }] }),
-      createFirstTokenMetric({ account_id: 1, account_name: 'xiaobai', groups: [{ group_id: 98, group_name: '不降智-特价', intelligence_blocked: true, intelligence_fallback: true, fallback_models: ['gpt-6.2-sol'] }] })
+      createFirstTokenMetric({ account_id: 1, account_name: 'backup', is_fast_pool: true, groups: [{ group_id: 98, group_name: '不降智-特价', intelligence_blocked: true }] }),
+      createFirstTokenMetric({ account_id: 2, account_name: 'normal', is_fast_pool: false, groups: [{ group_id: 98, group_name: '不降智-特价' }] })
     ], total: 2 })
     const wrapper = mount(DashboardView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true, Icon: true, DateRangePicker: true, Select: true, ModelDistributionChart: true, TokenUsageTrend: true, Line: true } } })
     await flushPromises()
     const rows = wrapper.findAll('[data-testid="first-token-latency-row"]')
-    const qiao = rows.find(row => row.text().includes('qiao'))!
-    const xiaobai = rows.find(row => row.text().includes('xiaobai'))!
-    expect(qiao.get('[data-testid="first-token-pool"]').text()).toContain('admin.dashboard.firstTokenInferenceUnhealthy')
-    expect(qiao.get('[data-testid="first-token-pool"]').text()).not.toContain('admin.dashboard.firstTokenFastPool')
-    expect(qiao.get('[data-testid="inference-health-detail"]').text()).toContain('admin.dashboard.firstTokenInferenceLastSuccess')
-    expect(xiaobai.get('[data-testid="first-token-pool"]').text()).toContain('admin.dashboard.firstTokenIntelligenceFallback')
-    expect(xiaobai.text()).toContain('gpt-6.2-sol')
+    expect(rows[0].text()).toContain('normal')
+    expect(rows[1].text()).toContain('backup')
+    expect(rows[1].get('[data-testid="first-token-pool"]').text()).toContain('admin.dashboard.firstTokenIntelligenceBlocked')
+    expect(wrapper.find('[data-testid="inference-health-detail"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

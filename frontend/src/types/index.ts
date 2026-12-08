@@ -979,9 +979,6 @@ export interface AccountFirstTokenLatencyGroup {
 export interface AccountFirstTokenLatencyMetric {
   intelligence_fallback?: boolean
   fallback_models?: string[]
-  inference_unhealthy?: boolean
-  inference_health?: InferenceHealthState[]
-  inference_last_success_at?: string
   intelligence_blocked?: boolean
   intelligence_exempt?: boolean
   account_id: number
@@ -1010,20 +1007,6 @@ export interface AccountFirstTokenLatencyMetric {
 export interface AccountFirstTokenLatencyResponse {
   items: AccountFirstTokenLatencyMetric[]
   total: number
-}
-
-export interface InferenceHealthState {
-  account_id: number
-  model: string
-  protocol: string
-  failure_streak: number
-  status_code: number
-  open: boolean
-  block_until: string
-  next_probe_at: string
-  last_failure_at: string
-  last_success_at: string
-  recovery_successes: number
 }
 
 export interface AccountFirstTokenManualProbeResponse {

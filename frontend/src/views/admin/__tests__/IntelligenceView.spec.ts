@@ -66,7 +66,7 @@ describe('intelligence admin', () => {
     expect(saveIntelligencePauseThreshold).toHaveBeenCalledWith(3)
     expect(saveIntelligenceConfig).not.toHaveBeenCalled()
     expect(save.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('暂停门槛已保存为连续 3 次降智')
+    expect(wrapper.text()).toContain('备用门槛已保存为连续 3 次降智')
     wrapper.unmount()
 
     const reloaded = mountView(); await flushPromises()

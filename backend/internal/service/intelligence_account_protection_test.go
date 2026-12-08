@@ -114,17 +114,12 @@ func TestIntelligenceAccountProtection(t *testing.T) {
 			start := time.Now()
 			paused, err := svc.ProtectDegradedIntelligenceAccount(context.Background(), group, 1, "gpt-6.1-sol", 0)
 			require.NoError(t, err)
-			if scenario == "two" {
+			if scenario != "ordinary_group" && scenario != "pool_disabled" {
 				require.True(t, paused)
 				require.Equal(t, int64(1), repo.pausedID)
 				require.Equal(t, int64(1), cache.resetID)
 				require.WithinDuration(t, start.Add(20*time.Minute), repo.until, time.Second)
-				// The second degraded account is now the last usable one.
-				paused, err = svc.ProtectDegradedIntelligenceAccount(context.Background(), group, 2, "gpt-6.1-sol", 0)
-				require.NoError(t, err)
-				require.False(t, paused)
-				require.Equal(t, int64(1), repo.pausedID)
-				t.Log("two accounts: first scheduling paused=20m; remaining account: unchanged")
+				require.True(t, repo.accounts[0].Schedulable, "quality flag must not globally disable the account")
 			} else {
 				require.False(t, paused)
 				require.Zero(t, repo.pausedID)

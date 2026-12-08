@@ -14,14 +14,14 @@
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div class="min-w-0 flex-1 basis-72">
             <h2 id="pause-threshold-heading" class="text-sm font-semibold">账号自动保护</h2>
-            <p id="pause-threshold-hint" class="preview-note mt-1">所有受保护分组共用此门槛。同一账号跨组累计主检测结果，正常结果或该账号的检测错误会中断连续计数。</p>
+            <p id="pause-threshold-hint" class="preview-note mt-1">所有受保护分组共用此门槛，降智账号仅在正常账号不可用时使用。同一账号跨组累计主检测结果，正常结果或该账号的检测错误会中断连续计数。</p>
           </div>
           <div class="flex flex-wrap items-end gap-2">
             <label class="field w-48">
-              <span>连续降智几次后暂停</span>
+              <span>连续降智几次后转备用</span>
               <input v-model.number="pauseThresholdDraft" data-testid="intelligence-pause-threshold" type="number" min="1" :max="maxPauseThreshold" step="1" required :disabled="savingPauseThreshold" :aria-invalid="pauseThresholdDirty && validPauseThreshold === null" aria-describedby="pause-threshold-hint">
             </label>
-            <button type="submit" class="btn-secondary min-h-10" :disabled="savingPauseThreshold || !pauseThresholdDirty || validPauseThreshold === null">{{ savingPauseThreshold ? '保存中…' : '保存暂停门槛' }}</button>
+            <button type="submit" class="btn-secondary min-h-10" :disabled="savingPauseThreshold || !pauseThresholdDirty || validPauseThreshold === null">{{ savingPauseThreshold ? '保存中…' : '保存备用门槛' }}</button>
           </div>
         </div>
         <p v-if="pauseThresholdDirty && validPauseThreshold === null" class="mt-2 text-xs text-red-600" role="alert">请输入 1 到 {{ maxPauseThreshold }} 之间的整数。</p>
@@ -270,7 +270,7 @@ async function savePauseThreshold() {
     if (disposed) return
     pauseThreshold.value = saved.pause_threshold
     pauseThresholdDraft.value = saved.pause_threshold
-    notice.value = `暂停门槛已保存为连续 ${saved.pause_threshold} 次降智。`
+    notice.value = `备用门槛已保存为连续 ${saved.pause_threshold} 次降智。`
   } catch (e) {
     if (!disposed) pauseThresholdError.value = message(e)
   } finally {

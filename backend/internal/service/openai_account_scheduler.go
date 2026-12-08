@@ -405,6 +405,11 @@ func (s *defaultOpenAIAccountScheduler) attemptPreviousResponseLayer(
 		(req.StickyWeighted && req.PreviousResponseCanMove) {
 		return nil, false, nil
 	}
+	// An immovable continuation can only use its response owner. Treat that
+	// owner as the last available quality tier without relaxing other checks.
+	if !req.PreviousResponseCanMove && req.GroupID != nil {
+		ctx = context.WithValue(ctx, intelligenceFallbackGroupKey{}, *req.GroupID)
+	}
 	selection, err := s.service.selectAccountByPreviousResponseIDForCapability(
 		ctx,
 		req.GroupID,
@@ -1653,7 +1658,6 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	// Warm the short-lived 24-hour cache-rate snapshot in one query so the
 	// per-candidate compatibility checks below do not turn into N queries.
 	s.warmGroupCacheRateStats(ctx, accounts, req)
-	ctx = s.service.withInferenceHealthSnapshot(ctx, accounts)
 	// Local free-tier soft gate on the Grok scheduling path only (not admin probe).
 	accounts = s.filterGrokFreeQuotaAccounts(ctx, accounts)
 	if len(accounts) == 0 {
@@ -1695,11 +1699,8 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 }
 
 func (s *defaultOpenAIAccountScheduler) intelligenceFallbackAccounts(ctx context.Context, req OpenAIAccountScheduleRequest, accounts []Account) []Account {
-	if !req.FirstTokenPriority || req.GroupID == nil || NormalizeOpenAICompatiblePlatform(req.Platform) != PlatformOpenAI ||
+	if req.GroupID == nil || NormalizeOpenAICompatiblePlatform(req.Platform) != PlatformOpenAI ||
 		(strings.TrimSpace(req.PreviousResponseID) != "" && !req.PreviousResponseCanMove) {
-		return nil
-	}
-	if s.service.rateLimitService.fastPoolPrioritySettings(ctx).CostEffectivenessEnabled(*req.GroupID) {
 		return nil
 	}
 	now := time.Now()
@@ -1710,7 +1711,7 @@ func (s *defaultOpenAIAccountScheduler) intelligenceFallbackAccounts(ctx context
 		if _, excluded := req.ExcludedIDs[account.ID]; excluded {
 			continue
 		}
-		if !isFirstTokenPriorityAccount(account) || !intelligenceAccountBlocked(account, req.GroupID, now) ||
+		if !isFirstTokenPriorityAccount(account) || !s.service.intelligenceAccountBlockedForGroup(ctx, account, req.GroupID, now) ||
 			!account.matchesSchedulingGroup(req.GroupID) {
 			continue
 		}
@@ -2072,9 +2073,6 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	}
 	if openAIRequestModelNotListed(account, req.RequestedModel, req.RequireCompact, req.RequiredCapability) {
 		return false, "upstream_model_not_listed"
-	}
-	if s != nil && s.service != nil && s.service.inferenceHealthBlocked(ctx, account, req) {
-		return false, "inference_unhealthy"
 	}
 	if s != nil && s.service != nil && s.service.intelligenceAccountBlockedForGroup(ctx, account, req.GroupID, time.Now()) {
 		return false, "intelligence_isolated"
@@ -2654,9 +2652,13 @@ func (s *OpenAIGatewayService) selectLegacyAccountByPreviousResponse(
 	requiredImageCapability OpenAIImagesCapability,
 	requireCompact bool,
 	platform string,
+	previousResponseCanMove bool,
 ) (*AccountSelectionResult, bool, error) {
 	if strings.TrimSpace(previousResponseID) == "" || platform != PlatformOpenAI {
 		return nil, false, nil
+	}
+	if !previousResponseCanMove && groupID != nil {
+		ctx = context.WithValue(ctx, intelligenceFallbackGroupKey{}, *groupID)
 	}
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
 		return nil, false, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
@@ -2729,7 +2731,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	scheduler := s.getOpenAIAccountScheduler(ctx)
 	if scheduler == nil {
 		decision.Layer = openAIAccountScheduleLayerLoadBalance
-		if selection, hit, err := s.selectLegacyAccountByPreviousResponse(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform); err != nil {
+		if selection, hit, err := s.selectLegacyAccountByPreviousResponse(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove); err != nil {
 			return nil, decision, err
 		} else if hit {
 			decision.Layer = openAIAccountScheduleLayerPreviousResponse
@@ -2976,7 +2978,6 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	}
 	if success {
 		s.openaiOAuth429RetryStartedAt.Delete(accountID)
-		s.clearOpenAIAccountModelTransientState(accountID, normalizeOpenAIAccountModelTransientModel(model))
 	}
 	scheduler := s.getOpenAIAccountScheduler(context.Background())
 	if scheduler == nil {

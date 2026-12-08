@@ -498,7 +498,7 @@ export default {
         accountSchedulingThresholdsRangeHint: 'Integer 1–100 (percent). OpenAI/Anthropic/Grok only.',
         priorityModeTitle: 'OpenAI Scheduling Priority',
         firstTokenPriorityTitle: 'Total-Duration Pools',
-        firstTokenPriorityDescription: 'Enter the fast pool after three totals at or below 30 seconds; leave after three above 33 seconds. Keep the current pool between 30 and 33 seconds. Count primary checks from non-degraded groups across groups for each account. When consecutive degraded results reach the threshold on the intelligence checks page, pause scheduling for at least 20 minutes before recovery probing. Degraded or failed recovery probes back off to 30, 40 and 50 minutes, then stay at 50 minutes. Durations, samples and pool state are preserved. Groups with no alternative may keep using the account; other groups remain isolated until the minimum pause has elapsed and a normal check clears the restriction and resumes the existing pool state.',
+        firstTokenPriorityDescription: 'Saved duration thresholds define the fast and slow pools. Consecutive degraded checks move an account to the backup tier. Every protected group, including cost-priority groups, prefers normal accounts and uses a degraded backup only when normal accounts are unavailable or have failed this request. Duration samples and pool state are preserved. Recovery checks begin after 20 minutes, back off to 30, 40 and 50 minutes on failure, and restore normal priority after a normal result.',
         lowRateModeDescription: 'Prioritize billing rate and automatically use sticky weighting within the same rate tier.'
       },
       upstreamBillingProbe: {

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -200,27 +199,6 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		len(matchTempUnschedulableRules(account, statusCode, responseBody)) > 0
 	if shouldDisable && !modelTempMatched {
 		s.BlockAccountScheduling(account, time.Time{}, "upstream_disable")
-	}
-	// Pool-mode retryable upstream errors are already bounded by the request-local
-	// same-account retry budget. Recording the generic account+model transient
-	// cooldown here would block the next approved retry before that budget is used.
-	poolModeRetryable := account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode)
-	if !shouldDisable && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
-		shouldCooldownOpenAITransientUpstreamError(statusCode, responseBody) && !poolModeRetryable {
-		model := ""
-		if len(canonicalModel) > 0 {
-			model = canonicalModel[0]
-		}
-		decision := s.recordOpenAIAccountModelTransientFailure(account, model, time.Now())
-		if decision.FailureStreak > 0 {
-			slog.Warn("openai_model_transient_state",
-				"account_id", account.ID,
-				"model", openAIAccountModelTransientModel(model),
-				"failure_streak", decision.FailureStreak,
-				"cooldown_ms", decision.Cooldown.Milliseconds(),
-				"block_scope", "account_model",
-			)
-		}
 	}
 	return shouldDisable
 }
@@ -441,18 +419,6 @@ func (s *OpenAIGatewayService) isOpenAIAccountRuntimeBlocked(account *Account) b
 	return false
 }
 
-func (s *OpenAIGatewayService) getOpenAIAccountModelTransientState() *openAIAccountModelTransientState {
-	if s == nil {
-		return nil
-	}
-	s.openaiModelTransientOnce.Do(func() {
-		if s.openaiModelTransient == nil {
-			s.openaiModelTransient = newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax)
-		}
-	})
-	return s.openaiModelTransient
-}
-
 func canonicalOpenAIAccountSchedulingModel(account *Account, requestedModel string) string {
 	model := strings.TrimSpace(requestedModel)
 	if account == nil || model == "" {
@@ -465,47 +431,6 @@ func canonicalOpenAIAccountSchedulingModel(account *Account, requestedModel stri
 		return mapped
 	}
 	return model
-}
-
-func openAIAccountModelTransientModel(canonicalModel string) string {
-	return normalizeOpenAIAccountModelTransientModel(canonicalModel)
-}
-
-func (s *OpenAIGatewayService) recordOpenAIAccountModelTransientFailure(account *Account, canonicalModel string, now time.Time) openAIAccountModelTransientDecision {
-	if s == nil || account == nil {
-		return openAIAccountModelTransientDecision{}
-	}
-	state := s.getOpenAIAccountModelTransientState()
-	if state == nil {
-		return openAIAccountModelTransientDecision{}
-	}
-	return state.recordFailure(account.ID, openAIAccountModelTransientModel(canonicalModel), now)
-}
-
-func (s *OpenAIGatewayService) clearOpenAIAccountModelTransientState(accountID int64, model string) {
-	state := s.getOpenAIAccountModelTransientState()
-	if state == nil {
-		return
-	}
-	state.recordSuccess(accountID, model)
-}
-
-func (s *OpenAIGatewayService) isOpenAIAccountModelRuntimeBlocked(account *Account, requestedModel string) bool {
-	if s == nil || account == nil {
-		return false
-	}
-	state := s.getOpenAIAccountModelTransientState()
-	if state == nil {
-		return false
-	}
-	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, requestedModel)
-	if openAIInferenceModelNotListed(account, canonicalModel, inferenceProtocol(account, "responses"), time.Now()) {
-		return false // Preserve old cooldown state but do not apply it to an absent model.
-	}
-	if s.inferenceHealthStore() != nil {
-		return state.isCooling(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
-	}
-	return state.isBlocked(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
 }
 
 func accountPersistedSchedulingCooldownActive(account *Account) bool {
@@ -581,8 +506,7 @@ func (s *OpenAIGatewayService) clearOpenAIAccountRuntimeBlockIfUnchanged(account
 // isOpenAIAccountRequestRuntimeBlocked treats persisted cooldown fields on the
 // scheduling Account as source of truth. When TempUnschedulableUntil,
 // RateLimitResetAt, and OverloadUntil are all inactive, a stale local account
-// block is dropped with generation+deadline CAS. Model-scoped transient blocks
-// are left alone. This is fail-open if a DB write failed or the snapshot has
+// block is dropped with generation+deadline CAS. Transient upstream errors do not suspend models. This is fail-open if a DB write failed or the snapshot has
 // not caught up yet: empty cooldown fields drop the local account-level block.
 // requireCompact 必须与 Forward 的 /responses/compact 判定同源（两侧都来自
 // IsOpenAIResponsesCompactPath）：门票门控按真正出站的模型名判定，否则 compact
@@ -602,7 +526,7 @@ func (s *OpenAIGatewayService) isOpenAIAccountRequestRuntimeBlocked(account *Acc
 		}
 		s.clearOpenAIAccountRuntimeBlockIfUnchanged(account.ID, snapshot)
 	}
-	return s.isOpenAIAccountModelRuntimeBlocked(account, requestedModel)
+	return false
 }
 
 func (s *OpenAIGatewayService) recordOpenAIOAuth429() {

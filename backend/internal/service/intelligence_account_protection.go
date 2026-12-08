@@ -17,8 +17,6 @@ const intelligenceRecoveryRequiredKey = "intelligence_recovery_required"
 const intelligenceProtectedGroupsKey = "intelligence_protected_groups"
 const intelligenceRecoveredAtKey = "intelligence_recovered_at"
 
-const intelligenceAlternativeMaxIdle = 24 * time.Hour
-
 type intelligenceFallbackGroupKey struct{}
 
 // Exported for repository-owned account-group mutations. Group membership
@@ -98,19 +96,13 @@ func (s *OpenAIGatewayService) intelligenceAccountBlockedForGroup(ctx context.Co
 	if account == nil || groupID == nil || !intelligenceIsolationActive(account, now) {
 		return false
 	}
-	// Newly added memberships may not occur in an older isolation snapshot.
-	// A cost-priority group never admits a paused account or a sole-account
-	// exemption, regardless of how attractive the calculated cost is.
-	if s != nil && s.rateLimitService != nil && s.rateLimitService.fastPoolPrioritySettings(ctx).CostEffectivenessEnabled(*groupID) {
-		return true
-	}
 	if fallbackGroupID, ok := ctx.Value(intelligenceFallbackGroupKey{}).(int64); ok && fallbackGroupID == *groupID {
 		return false
 	}
 	if group := s.intelligenceSchedulingGroup(ctx, account, *groupID); group != nil {
-		return IntelligenceProtectionGroupEligible(group) && intelligenceAccountBlocked(account, groupID, now)
+		return IntelligenceProtectionGroupEligible(group)
 	}
-	return intelligenceAccountBlocked(account, groupID, now)
+	return true
 }
 
 func (s *OpenAIGatewayService) intelligenceSchedulingGroup(ctx context.Context, account *Account, groupID int64) *Group {
@@ -156,7 +148,7 @@ func intelligenceGroupIDList(value any) []int64 {
 }
 
 // ProtectDegradedIntelligenceAccount runs under the global result lock. The
-// account's isolation is shared, but sole-account exceptions are group-specific.
+// quality marker is shared; every protected group retains last-resort access.
 func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Context, group *Group, accountID int64, model string, userID int64) (bool, error) {
 	if s == nil || !IntelligenceProtectionGroupEligible(group) || !s.isFirstTokenPriorityEnabled(ctx) {
 		return false, nil
@@ -196,28 +188,13 @@ func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Co
 		return false, err
 	}
 	now := time.Now()
-	prioritySettings := s.rateLimitService.fastPoolPrioritySettings(ctx)
 	allowed := []int64{}
 	protected := []int64{}
 	restricted := 0
 	for i := range groups {
-		candidateGroup := &groups[i]
-		if !IntelligenceProtectionGroupEligible(candidateGroup) {
-			continue
-		}
-		protected = append(protected, candidateGroup.ID)
-		if prioritySettings.CostEffectivenessEnabled(candidateGroup.ID) {
+		if IntelligenceProtectionGroupEligible(&groups[i]) {
+			protected = append(protected, groups[i].ID)
 			restricted++
-			continue
-		}
-		alternative, err := s.intelligenceGroupHasAlternative(ctx, candidateGroup, accountID, model, userID)
-		if err != nil {
-			return false, err
-		}
-		if alternative {
-			restricted++
-		} else {
-			allowed = append(allowed, candidateGroup.ID)
 		}
 	}
 	if restricted == 0 && !intelligenceIsolationActive(target, now) {
@@ -236,8 +213,8 @@ func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Co
 	} else if err := resetter.ResetForIntelligencePause(ctx, accountID, until); err != nil {
 		return false, err
 	}
-	// Extra updates atomically merge only these keys and invalidate shared
-	// scheduler snapshots. Never remove memberships or globally disable the account.
+	// The shared marker lowers priority in the first selection pass. The fallback
+	// pass still checks all request constraints without removing group membership.
 	err = s.accountRepo.UpdateExtra(ctx, accountID, map[string]any{
 		intelligencePauseUntilKey:       until.Format(time.RFC3339Nano),
 		intelligenceAllowedGroupsKey:    allowed,
@@ -248,36 +225,6 @@ func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Co
 		err = s.clearLegacyIntelligencePause(ctx, accountID, legacyReason)
 	}
 	return err == nil, err
-}
-
-func (s *OpenAIGatewayService) intelligenceGroupHasAlternative(ctx context.Context, group *Group, accountID int64, model string, userID int64) (bool, error) {
-	accounts, err := s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, group.ID, PlatformOpenAI)
-	if err != nil {
-		return false, err
-	}
-	ctx = context.WithValue(ctx, ctxkey.Group, group)
-	ctx = context.WithValue(ctx, ctxkey.UserID, userID)
-	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
-	ctx = s.withOpenAIProfitControlGate(ctx, &group.ID)
-	req := OpenAIAccountScheduleRequest{GroupID: &group.ID, Platform: PlatformOpenAI, RequestedModel: model, FirstTokenPriority: true, MinCacheRate: group.MinCacheRate, RequirePrivacySet: group.RequirePrivacySet}
-	scheduler := &defaultOpenAIAccountScheduler{service: s}
-	scheduler.warmGroupCacheRateStats(ctx, accounts, req)
-	thresholds := s.rateLimitService.settingService.GetAccountSchedulingThresholds(ctx)
-	now := time.Now()
-	cutoff := now.Add(-intelligenceAlternativeMaxIdle)
-	for i := range accounts {
-		account := &accounts[i]
-		// LastUsedAt is updated after completed usage. A new or idle account
-		// can still receive traffic, but cannot be the only evidence of capacity.
-		if account.LastUsedAt == nil || account.LastUsedAt.Before(cutoff) {
-			continue
-		}
-		if account.ID != accountID && account.Platform == PlatformOpenAI && account.IsSchedulable() &&
-			!EvaluateAccountSchedulingThreshold(account, thresholds, now).ShouldPause && scheduler.isAccountRequestCompatible(ctx, account, req) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // A normal attributed check clears the shared intelligence restriction only

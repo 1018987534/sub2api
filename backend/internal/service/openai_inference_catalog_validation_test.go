@@ -93,24 +93,8 @@ func TestInferenceCatalogProjectionAndDormantIncidents(t *testing.T) {
 	metadata.SetSchedulerInferenceCatalog(a, now)
 	require.True(t, openAIRequestModelNotListed(metadata, "fixture-absent", false, OpenAIEndpointCapabilityResponses))
 	require.False(t, openAIInferenceModelNotListed(metadata, "fixture-absent", "responses", now.Add(33*time.Minute)))
-	key := InferenceHealthKey{AccountID: a.ID, Model: "fixture-absent", Protocol: "responses"}
-	claim := InferenceHealthState{InferenceHealthKey: key, FailureStreak: 4, Open: true, Generation: "original"}
-	cache := &modelCapabilityHealthCache{inferenceHealthTestCache: inferenceHealthTestCache{states: map[int64][]InferenceHealthState{a.ID: {claim}}}, seen: map[InferenceHealthKey]map[string]bool{}}
-	rate := &RateLimitService{firstTokenLatencyStatsCache: cache}
-	s := &OpenAIGatewayService{rateLimitService: rate}
-	for range 3 {
-		s.getOpenAIAccountModelTransientState().recordFailure(a.ID, key.Model, now)
-	}
-	require.False(t, s.inferenceHealthBlocked(context.Background(), a, OpenAIAccountScheduleRequest{RequestedModel: key.Model, RequiredCapability: OpenAIEndpointCapabilityResponses}))
-	require.False(t, s.isOpenAIAccountModelRuntimeBlocked(a, key.Model), "old local cooldown is inapplicable without deleting it")
-	require.Equal(t, claim, cache.get(key))
-	require.True(t, s.getOpenAIAccountModelTransientState().isBlocked(a.ID, key.Model, now))
-	a.Credentials["api_key"] = "rotated"
-	metadata.SetSchedulerInferenceCatalog(a, now)
-	require.Nil(t, metadata.SchedulerInferenceCatalog, "reprojection cannot retain stale positive trust")
-	require.True(t, s.inferenceHealthBlocked(context.Background(), a, OpenAIAccountScheduleRequest{RequestedModel: key.Model, RequiredCapability: OpenAIEndpointCapabilityResponses}), "unknown capability restores existing real protection")
-	require.True(t, s.isOpenAIAccountModelRuntimeBlocked(a, key.Model))
-	require.Equal(t, claim, cache.get(key))
+	metadata.SetSchedulerInferenceCatalog(a, now.Add(33*time.Minute))
+	require.False(t, openAIRequestModelNotListed(metadata, "fixture-absent", false, OpenAIEndpointCapabilityResponses))
 }
 
 func TestInferenceCatalogKeepsMappedChatAndOtherProtocolIndependent(t *testing.T) {
@@ -127,18 +111,10 @@ func TestInferenceCatalogKeepsMappedChatAndOtherProtocolIndependent(t *testing.T
 	require.True(t, openAIRequestModelNotListed(metadata, alias, false, OpenAIEndpointCapabilityResponses))
 	require.False(t, openAIInferenceModelNotListed(a, alias, "chat_completions", now))
 
-	rawKey := InferenceHealthKey{AccountID: a.ID, Model: alias, Protocol: "responses"}
-	mappedKey := InferenceHealthKey{AccountID: a.ID, Model: target, Protocol: "responses"}
-	cache := &modelCapabilityHealthCache{inferenceHealthTestCache: inferenceHealthTestCache{states: map[int64][]InferenceHealthState{
-		a.ID: {{InferenceHealthKey: rawKey, FailureStreak: 3, Open: true}},
-	}}, seen: map[InferenceHealthKey]map[string]bool{}}
 	upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: 502, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"bad gateway"}}`))}}
 	limiter := NewRateLimitService(transientCooldownAccountRepo{}, nil, &config.Config{}, nil, nil)
-	limiter.firstTokenLatencyStatsCache = cache
 	s := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream, rateLimitService: limiter}
 	ctx := context.Background()
-	chat := OpenAIAccountScheduleRequest{RequestedModel: alias, RequiredCapability: OpenAIEndpointCapabilityChatCompletions}
-	require.False(t, s.inferenceHealthBlocked(ctx, a, chat))
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	request := []byte(`{"model":"fixture-luna","messages":[{"role":"user","content":"fixture"}]}`)
@@ -148,12 +124,5 @@ func TestInferenceCatalogKeepsMappedChatAndOtherProtocolIndependent(t *testing.T
 	actual, err := io.ReadAll(upstream.lastReq.Body)
 	require.NoError(t, err)
 	require.Contains(t, string(actual), `"model":"gpt-6.1-sol"`)
-	require.Equal(t, 3, cache.get(rawKey).FailureStreak)
-	require.Equal(t, 1, cache.get(mappedKey).FailureStreak)
-	accountSnapshot := a.Extra[UpstreamModelSyncSnapshotKey].(UpstreamModelSyncSnapshot)
-	accountSnapshot.Status = "failed"
-	a.Extra[UpstreamModelSyncSnapshotKey] = accountSnapshot
-	require.False(t, s.inferenceHealthBlocked(ctx, a, chat), "catalog freshness cannot change the actual bridge model")
-	s.observeInferenceHealth(ctx, c, a, alias, "chat_completions", nil, &UpstreamFailoverError{StatusCode: 502, ResponseBody: []byte(`{"error":{"message":"bad gateway"}}`)})
-	require.Equal(t, 3, cache.get(rawKey).FailureStreak)
+
 }
