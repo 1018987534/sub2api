@@ -152,6 +152,11 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 		if lower == "" {
 			return false
 		}
+		// Some upstreams label this transient outage as invalid_request_error.
+		// Match the explicit error message, never echoed request content.
+		if lower == "the service is temporarily unavailable. please retry later." {
+			return true
+		}
 		if strings.Contains(lower, "an error occurred while processing your request") {
 			return true
 		}
