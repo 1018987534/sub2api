@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Credential-free projections; runs over pinned SSH, with read-only SQL only."""
+import argparse
+import base64
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+import hashlib
+import gzip
+import json
+import os
+from pathlib import PurePosixPath
+import re
+import subprocess
+import sys
+from urllib.request import urlopen
+from zoneinfo import ZoneInfo
+
+VERSION = 1
+USAGE_FIELDS = """id user_id api_key_id account_id request_id model requested_model
+upstream_model upstream_response_model upstream_model_mismatch channel_id group_id
+model_mapping_chain billing_tier billing_mode service_tier reasoning_effort billing_type
+subscription_id input_tokens output_tokens cache_creation_tokens cache_read_tokens
+cache_creation_5m_tokens cache_creation_1h_tokens cache_creation_30m_tokens cache_creation_12h_tokens
+image_input_tokens image_output_tokens image_input_cost image_output_cost input_cost
+output_cost cache_creation_cost cache_read_cost total_cost actual_cost rate_multiplier
+account_rate_multiplier account_stats_cost long_context_billing_applied image_count image_size
+image_input_size image_output_size image_size_breakdown media_type video_count video_resolution
+video_duration_seconds duration_ms first_token_ms created_at instance_id ingress_node_id""".split()
+ERROR_FIELDS = """id request_id user_id api_key_id account_id group_id model requested_model
+upstream_model error_phase error_type severity status_code upstream_status_code
+is_business_limited error_source error_owner provider_error_code provider_error_type
+network_error_type duration_ms time_to_first_token_ms auth_latency_ms routing_latency_ms
+upstream_latency_ms response_latency_ms is_count_tokens resolved created_at""".split()
+GROUP_FIELDS = """id name platform status deleted_at created_at updated_at rate_multiplier
+model_pricing model_allowlist long_context_pricing_enabled fallback_group_id
+image_price_1k image_price_2k image_price_4k image_count_billing image_rate_independent
+image_rate_multiplier video_rate_independent video_rate_multiplier video_price_480p
+video_price_720p video_price_1080p video_model_prices audio_realtime_price_per_min
+audio_tts_price_per_million_chars audio_stt_price_per_hour search_price_per_1k
+web_search_price_per_call peak_rate_enabled peak_start peak_end peak_rate_multiplier""".split()
+PRICE_FIELDS = """id channel_id platform models billing_mode input_price output_price
+cache_write_price cache_read_price cache_write_1h_price cache_write_12h_price
+image_input_price image_output_price per_request_price time_pricing fast_multiplier
+flex_multiplier ultrafast_multiplier reasoning_effort_multipliers created_at updated_at""".split()
+INTERVAL_FIELDS = """id pricing_id min_tokens max_tokens tier_label input_price output_price
+cache_write_price cache_read_price cache_write_1h_price cache_write_12h_price
+input_multiplier output_multiplier cache_write_multiplier cache_read_multiplier
+per_request_price sort_order created_at updated_at""".split()
+ATTEMPT_FIELDS = "at_unix_ms account_id kind upstream_status_code stage scope dropped_earlier_attempts".split()
+
+
+def execute(args, data=None, timeout=90):
+    result = subprocess.run(args, input=data, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        error = result.stderr.encode()
+        # Retain safe error codes and SQLSTATE, never a Docker environment or row.
+        state = re.search(r"(?:ERROR:|FATAL:)\s*([^\n]{0,180})", result.stderr)
+        detail = state.group(1) if state else None
+        if detail and any(word in detail.lower() for word in ("password", "token", "secret")):
+            detail = "sensitive server error (redacted)"
+        raise RuntimeError(json.dumps({"stage": args[0], "exit_code": result.returncode,
+                                      "error": detail, "stderr_bytes": len(error),
+                                      "stderr_sha256": hashlib.sha256(error).hexdigest()}))
+    return result.stdout
+
+
+def sql(container, query):
+    return execute(["docker", "exec", "-i", "-e",
+                    "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=30000 -c timezone=UTC -c max_parallel_workers_per_gather=0",
+                    container, "sh", "-ec",
+                    'exec psql -XqAt -v ON_ERROR_STOP=1 --no-password -U "$POSTGRES_USER" -d sub2api'], query)
+
+
+def quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def schema_columns(container):
+    raw = sql(container, "BEGIN READ ONLY; SELECT json_build_object('table',table_name,'column',column_name) "
+              "FROM information_schema.columns WHERE table_schema='public'; COMMIT;")
+    tables = {}
+    for line in raw.splitlines():
+        row = json.loads(line)
+        tables.setdefault(row["table"], set()).add(row["column"])
+    return tables
+
+
+def section(name, table, fields, columns, where="", limit=None, expressions=()):
+    selected = ["t." + field for field in fields if field in columns.get(table, ())]
+    selected.extend(expressions)
+    if not selected:
+        return None
+    bound = " LIMIT " + str(limit) if limit else ""
+    return ("SELECT json_build_object('section'," + quote(name) + ", 'row',row_to_json(q)) FROM (SELECT "
+            + ",".join(selected) + " FROM " + table + " t " + where + bound + ") q;")
+
+
+def runtime(app):
+    doc = json.loads(execute(["docker", "container", "inspect", app]))[0]
+    env = dict(value.split("=", 1) for value in doc.get("Config", {}).get("Env", []) if "=" in value)
+    state = doc.get("State", {})
+    result = {"container": app, "image_id": doc.get("Image"), "started_at": state.get("StartedAt"),
+              "status": state.get("Status"), "health": state.get("Health", {}).get("Status"),
+              "instance_id": env.get("INSTANCE_ID"), "role": env.get("INSTANCE_ROLE")}
+    result["version"] = execute(["docker", "exec", app, "/app/sub2api", "--version"], timeout=15).strip()
+    try:
+        with urlopen("http://127.0.0.1:8080/health/ready", timeout=8) as response:
+            health = json.load(response)
+        result["ready"] = {key: health.get(key) for key in ("status", "instance_id", "instance_role") if key in health}
+    except Exception as error:
+        result["ready_error"] = type(error).__name__
+    # Catalog files are references, not evidence of historical or in-memory rates.
+    workdir = doc.get("Config", {}).get("WorkingDir") or "/app"
+    pricing_dir = env.get("PRICING_DATA_DIR") or str(PurePosixPath(workdir) / "data")
+    paths = [str(PurePosixPath(pricing_dir) / "model_pricing.json")]
+    override = env.get("PRICING_OVERRIDE_FILE")
+    if override:
+        paths.append(override)
+    catalogs = []
+    for path in paths:
+        probe = subprocess.run(["docker", "exec", app, "cat", path], capture_output=True, text=True, timeout=20)
+        if probe.returncode:
+            catalogs.append({"source": "override" if path == override else "catalog", "available": False})
+            continue
+        content = json.loads(probe.stdout, parse_float=str)
+        models = {}
+        if isinstance(content, dict):
+            for model, values in content.items():
+                if isinstance(values, dict):
+                    models[model] = {key: value for key, value in values.items()
+                                     if "cost" in key or key in ("mode", "litellm_provider")}
+        catalogs.append({"source": "override" if path == override else "catalog", "available": True,
+                         "sha256": hashlib.sha256(probe.stdout.encode()).hexdigest(), "models": models})
+    return result, catalogs
+
+
+def collect(args):
+    day = date.fromisoformat(args.date)
+    start = datetime.combine(day, time(), ZoneInfo("Asia/Shanghai"))
+    end = start + timedelta(days=1)
+    now = datetime.now(timezone.utc)
+    if end.astimezone(timezone.utc) > now:
+        raise ValueError("Only a completed Asia/Shanghai calendar day can be audited")
+    columns = schema_columns(args.postgres)
+    for table in ("usage_logs", "ops_error_logs", "users", "groups"):
+        if table not in columns:
+            raise ValueError("Required report table is missing: " + table)
+    for table, fields in {"usage_logs": ("request_id", "api_key_id", "actual_cost", "total_cost", "rate_multiplier", "created_at"),
+                          "ops_error_logs": ("request_id", "created_at", "error_type")}.items():
+        if set(fields) - columns[table]:
+            raise ValueError("Required report columns are missing: " + table)
+    where = "WHERE t.created_at >= " + quote(start.isoformat()) + " AND t.created_at < " + quote(end.isoformat())
+    queries = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL lock_timeout='3s';",
+               "SELECT json_build_object('section','db_snapshot','row',json_build_object("
+               "'captured_at',CURRENT_TIMESTAMP,'database',current_database(),'read_only',current_setting('transaction_read_only'),"
+               "'usage_count',(SELECT count(*) FROM usage_logs t " + where + "),"
+               "'error_count',(SELECT count(*) FROM ops_error_logs t " + where + ")));" ]
+    specs = [
+        ("users", "users", "id username status role created_at deleted_at".split(), "WHERE t.created_at < " + quote(end.isoformat()), ()),
+        ("groups", "groups", GROUP_FIELDS, "", ()),
+        ("accounts", "accounts", "id name platform type status schedulable concurrency priority rate_multiplier rate_limit_reset_at overload_until temp_unschedulable_until expires_at deleted_at updated_at".split(), "", ()),
+        ("suppliers", "upstream_suppliers", "id name status".split(), "", ()),
+        ("account_groups", "account_groups", ["account_id", "group_id", "priority"], "", ()),
+        ("channels", "channels", "id name status billing_model_source restrict_models model_mapping updated_at".split(), "", ()),
+        ("channel_groups", "channel_groups", ["channel_id", "group_id"], "", ()),
+        ("prices", "channel_model_pricing", PRICE_FIELDS, "", ()),
+        ("intervals", "channel_pricing_intervals", INTERVAL_FIELDS, "", ()),
+        ("usage", "usage_logs", USAGE_FIELDS, where + " ORDER BY t.created_at,t.id", ()),
+    ]
+    if "credentials" in columns.get("accounts", ()):
+        expr = "CASE WHEN jsonb_typeof(t.credentials->'model_mapping')='object' THEN (SELECT jsonb_agg(k) FROM jsonb_object_keys(t.credentials->'model_mapping') k) END AS configured_models"
+        supplier = "t.extra->>'upstream_supplier_id' AS supplier_id" if "extra" in columns["accounts"] else "NULL AS supplier_id"
+        name, table, fields, filt, _ = specs[2]
+        specs[2] = (name, table, fields, filt, (expr, supplier))
+    attempts = ()
+    if "upstream_errors" in columns["ops_error_logs"]:
+        pairs = ",".join(quote(field) + ", e->" + quote(field) for field in ATTEMPT_FIELDS)
+        attempts = ("(SELECT jsonb_agg(jsonb_build_object(" + pairs + ")) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.upstream_errors::jsonb)='array' THEN t.upstream_errors::jsonb ELSE '[]'::jsonb END) e) AS attempts",)
+    specs.append(("errors", "ops_error_logs", ERROR_FIELDS, where + " ORDER BY t.created_at,t.id", attempts))
+    for name, table, fields, filt, expressions in specs:
+        query = section(name, table, fields, columns, filt,
+                        args.max_rows + 1 if name in ("usage", "errors") else None, expressions)
+        if query:
+            queries.append(query)
+    queries.append("COMMIT;")
+    raw = sql(args.postgres, "\n".join(queries))
+    data = {name: [] for name, *_ in specs}
+    for line in raw.splitlines():
+        item = json.loads(line, parse_float=str)
+        data.setdefault(item["section"], []).append(item["row"])
+    counts = data["db_snapshot"][0]
+    for name in ("usage", "errors"):
+        if len(data[name]) != counts["usage_count" if name == "usage" else "error_count"]:
+            raise ValueError("Report row limit reached; refusing partial " + name + " totals")
+    application, catalogs = runtime(args.app)
+    data.update(schema_version=VERSION, date=args.date, timezone="Asia/Shanghai",
+                start=start.isoformat(), end=end.isoformat(), collected_at=now.isoformat(),
+                runtime=application, catalogs=catalogs,
+                coverage={"sql_read_only": counts["read_only"], "tables": sorted(columns),
+                          "usage_missing_columns": sorted(set(USAGE_FIELDS) - columns["usage_logs"]),
+                          "errors_missing_columns": sorted(set(ERROR_FIELDS) - columns["ops_error_logs"]),
+                          "request_price_snapshot": False, "balance_ledger_reconciliation": False,
+                          "queue_wait_success_requests": False, "historical_candidate_trace": False})
+    return data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--date", required=True)
+    parser.add_argument("--postgres", default="sub2api-ovh-postgres")
+    parser.add_argument("--app", default="sub2api")
+    parser.add_argument("--max-rows", type=int, default=1000000)
+    parser.add_argument("--compressed", action="store_true", help="Compress the SSH result before transfer")
+    args = parser.parse_args()
+    if not 1 <= args.max_rows <= 10000000:
+        parser.error("max-rows must be 1..10000000")
+    payload = json.dumps(collect(args), ensure_ascii=False, separators=(",", ":")).encode()
+    if args.compressed:
+        print(json.dumps({"encoding": "gzip+base64", "sha256": hashlib.sha256(payload).hexdigest(),
+                          "payload": base64.b64encode(gzip.compress(payload)).decode("ascii")}))
+    else:
+        print(payload.decode())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(json.dumps({"status": "collection_failed", "stage": "read_only_collection",
+                          "error_type": type(error).__name__, "message": str(error)}, ensure_ascii=False), file=sys.stderr)
+        sys.exit(2)
