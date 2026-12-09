@@ -58,7 +58,17 @@ func jwtAuth(
 		}
 
 		// 验证token
-		claims, err := authService.ValidateToken(tokenString)
+		var claims *service.JWTClaims
+		var err error
+		if strings.HasPrefix(tokenString, service.QQMonitorTokenPrefix) {
+			if !service.QQMonitorReadAllowed(c.Request.Method, c.Request.URL.Path) {
+				AbortWithError(c, 403, "QQ_MONITOR_READ_ONLY", "Monitoring credential only permits the documented read-only endpoints")
+				return
+			}
+			claims, err = authService.ValidateQQMonitorCredential(c.Request.Context(), tokenString)
+		} else {
+			claims, err = authService.ValidateToken(tokenString)
+		}
 		if err != nil {
 			if errors.Is(err, service.ErrTokenExpired) {
 				AbortWithError(c, 401, "TOKEN_EXPIRED", "Token has expired")
