@@ -49,6 +49,41 @@ per_request_price sort_order created_at updated_at""".split()
 ATTEMPT_FIELDS = "at_unix_ms account_id kind upstream_status_code stage scope dropped_earlier_attempts".split()
 
 
+def pricing_context_queries(columns, where):
+    """Read already persisted cost observations, never trigger provider probes."""
+    queries = []
+    if "extra" in columns.get("accounts", ()):
+        numeric = "group_rate_multiplier user_rate_multiplier resolved_rate_multiplier effective_rate_multiplier declared_resolved_rate_multiplier rate_conversion_ratio applied_peak_multiplier".split()
+        pairs = ",".join(quote(key) + ",t.extra->'upstream_billing_probe'->'data'->" + quote(key) for key in numeric)
+        expressions = [
+            "t.extra->'upstream_billing_rate_sync_enabled' AS rate_sync_enabled",
+            "t.extra->'upstream_billing_probe'->>'status' AS probe_status",
+            "t.extra->'upstream_billing_probe'->>'received_at' AS received_at",
+            "t.extra->'upstream_billing_probe'->>'fresh_until' AS fresh_until",
+            "jsonb_build_object(" + pairs + ") AS upstream_rates",
+            "t.extra->'upstream_model_sync'->>'last_success_at' AS model_sync_at",
+            "t.extra->'upstream_model_sync'->'added' AS models_added",
+        ]
+        used = "WHERE t.id IN (SELECT DISTINCT t.account_id FROM usage_logs t " + where + ")"
+        queries.append(section("billing_context", "accounts", ["id", "rate_multiplier", "updated_at"], columns, used, expressions=expressions))
+    if "error_message" in columns.get("ops_error_logs", ()):
+        # Classify locally; provider text and response bodies never leave host.
+        parts = ["t." + field for field in ("error_message", "upstream_error_message", "provider_error_code") if field in columns["ops_error_logs"]]
+        text = "lower(concat_ws(' '," + ",".join(parts) + "))"
+        unsupported = "(coalesce(t.status_code,0) IN (400,404) AND " + text + " ~ '(model[_ -]?(not[_ -]?(found|supported)|unsupported)|unsupported[_ -]?model|model.{0,100}(does not exist|not supported)|模型.{0,40}(不存在|不支持)|不支持.{0,40}模型)') AS unsupported_model"
+        queries.append(section("error_diagnostics", "ops_error_logs", ["id"], columns, where, expressions=(unsupported,)))
+    return [query for query in queries if query]
+
+
+def read_context(args, columns, where):
+    raw = sql(args.postgres, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n" + "\n".join(pricing_context_queries(columns, where)) + "\nCOMMIT;")
+    context = {"billing_context_version": 1, "pricing_context_at": datetime.now(timezone.utc).isoformat()}
+    for line in raw.splitlines():
+        item = json.loads(line, parse_float=str)
+        context.setdefault(item["section"], []).append(item["row"])
+    return context
+
+
 def execute(args, data=None, timeout=90):
     result = subprocess.run(args, input=data, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
@@ -150,6 +185,8 @@ def collect(args):
         if set(fields) - columns[table]:
             raise ValueError("Required report columns are missing: " + table)
     where = "WHERE t.created_at >= " + quote(start.isoformat()) + " AND t.created_at < " + quote(end.isoformat())
+    if args.context_only:
+        return {"date": args.date, **read_context(args, columns, where)}
     queries = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL lock_timeout='3s';",
                "SELECT json_build_object('section','db_snapshot','row',json_build_object("
                "'captured_at',CURRENT_TIMESTAMP,'database',current_database(),'read_only',current_setting('transaction_read_only'),"
@@ -169,7 +206,7 @@ def collect(args):
     ]
     if "credentials" in columns.get("accounts", ()):
         expr = "CASE WHEN jsonb_typeof(t.credentials->'model_mapping')='object' THEN (SELECT jsonb_agg(k) FROM jsonb_object_keys(t.credentials->'model_mapping') k) END AS configured_models"
-        supplier = "t.extra->>'upstream_supplier_id' AS supplier_id" if "extra" in columns["accounts"] else "NULL AS supplier_id"
+        supplier = "coalesce(t.extra->>'manual_supplier_id',t.extra->>'upstream_supplier_id') AS supplier_id" if "extra" in columns["accounts"] else "NULL AS supplier_id"
         name, table, fields, filt, _ = specs[2]
         specs[2] = (name, table, fields, filt, (expr, supplier))
     attempts = ()
@@ -182,6 +219,7 @@ def collect(args):
                         args.max_rows + 1 if name in ("usage", "errors") else None, expressions)
         if query:
             queries.append(query)
+    queries.extend(pricing_context_queries(columns, where))
     queries.append("COMMIT;")
     raw = sql(args.postgres, "\n".join(queries))
     data = {name: [] for name, *_ in specs}
@@ -201,6 +239,7 @@ def collect(args):
                           "errors_missing_columns": sorted(set(ERROR_FIELDS) - columns["ops_error_logs"]),
                           "request_price_snapshot": False, "balance_ledger_reconciliation": False,
                           "queue_wait_success_requests": False, "historical_candidate_trace": False})
+    data.update(billing_context_version=1, pricing_context_at=now.isoformat())
     return data
 
 
@@ -211,6 +250,7 @@ def main():
     parser.add_argument("--app", default="sub2api")
     parser.add_argument("--max-rows", type=int, default=1000000)
     parser.add_argument("--compressed", action="store_true", help="Compress the SSH result before transfer")
+    parser.add_argument("--context-only", action="store_true", help="Read lightweight persisted cost context for an existing snapshot")
     args = parser.parse_args()
     if not 1 <= args.max_rows <= 10000000:
         parser.error("max-rows must be 1..10000000")

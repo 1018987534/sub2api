@@ -25,7 +25,11 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = 1
-LOADED_SOURCE_SHA = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name("collect.py").read_bytes()).hexdigest()
+SOURCE_FILES = ("run.py", "collect.py", "insights.py")
+LOADED_SOURCE_SHA = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes() for name in SOURCE_FILES)).hexdigest()
+INSIGHTS_SPEC = importlib.util.spec_from_file_location("daily_report_insights", Path(__file__).with_name("insights.py"))
+INSIGHTS = importlib.util.module_from_spec(INSIGHTS_SPEC)
+INSIGHTS_SPEC.loader.exec_module(INSIGHTS)
 ZERO = Decimal(0)
 MILLION = Decimal(1000000)
 COSTS = "input_cost image_input_cost output_cost image_output_cost cache_creation_cost cache_read_cost".split()
@@ -221,7 +225,7 @@ def model_inventory(data):
     return list(rows.values())
 
 
-def analyze(data):
+def analyze(data, previous_state=None):
     safe_snapshot(data)
     users = {row["id"]: dict(row) for row in data.get("users", [])}
     for uid, user in users.items():
@@ -412,7 +416,9 @@ def analyze(data):
                "findings_by_code": dict(Counter({code: sum(f["count"] for f in findings_list if f["code"] == code) for code in {f["code"] for f in findings_list}})),
                "historical_price_verification": "未能独立验证：没有完整请求单价快照", "runtime": data["runtime"],
                "coverage": data["coverage"], "limitations": LIMITATIONS}
-    return {"summary": summary, "users": user_rows, "model_prices": list(price_groups.values()), "user_models": list(user_models.values()),
+    insights, pricing_state, pricing_risks, pricing_coverage = INSIGHTS.focused_insights(data, list(requests.values()), previous_state)
+    return {"summary": summary, "insights": insights, "pricing_state": pricing_state, "pricing_risks": pricing_risks,
+            "pricing_coverage": pricing_coverage, "users": user_rows, "model_prices": list(price_groups.values()), "user_models": list(user_models.values()),
             "routes": route_rows, "ledger": ledger, "findings": findings_list, "configuration_prices": configuration_prices(data), "model_inventory": model_inventory(data),
             "errors": [{"用户ID": k[0], "阶段": k[1], "错误类型": k[2], "状态码": k[3], "错误记录数": v} for k, v in error_categories.items()],
             "hourly": [{"hour": hour, **hourly[hour]} for hour in range(24)]}
@@ -449,26 +455,58 @@ def table(rows, columns=None):
         "<tr>" + "".join("<td>" + cell(row.get(k)) + "</td>" for k in columns) + "</tr>" for row in rows) + "</tbody></table>"
 
 
+def unit_price_summary(risk):
+    points = [json.loads(value) for value in risk.get("price_points", [])]
+    labels = (("input_tokens", "入"), ("output_tokens", "出"), ("cache_read_tokens", "缓存读"))
+    parts = []
+    for key, label in labels:
+        values = sorted({dec(point[key]) for point in points if key in point})
+        if values:
+            text = format(values[0].normalize(), "f")
+            if values[-1] != values[0]:
+                text += "～" + format(values[-1].normalize(), "f")
+            parts.append(label + text)
+    return " / ".join(parts) or "无非零用量可反推"
+
+
 def report_body(result, data, navigation):
-    summary = result["summary"]
-    items = [("报告结果", "report-result"), ("调度总览", "overview"), ("异常与建议", "findings"),
-             ("全部用户", "users"), ("模型单价扣费", "prices"), ("当前配置价格", "configured"), ("数据与明细", "details")]
-    nav = navigation([{"label": title, "href": "#" + anchor} for title, anchor in items])
-    parts = [nav, '<header class="masthead"><h1>每日调度与扣费报告</h1><p class="lede">' + esc(summary["date"]) + "，北京时间全天。实际扣费 " + esc(summary["charge_coins"]) + " coins。</p></header>",
-             '<main class="report-content"><section id="report-result" data-report-result data-report-state="completed"><h2>报告结果</h2><table><thead><tr><th>还差什么</th><th>是否需要人工协助或者确认点</th></tr></thead><tbody><tr><td>全部已完成</td><td>无</td></tr></tbody></table>',
-             "<p>当日数据采集、账面一致性检查和报告生成已完成。历史原始定价、余额流水和完整候选轨迹的缺口见文末，不能据此认定所有扣费与调度正常。</p></section>",
-             '<section id="overview"><h2>调度总览</h2>' + table([{"统计日期": summary["date"], "已登记用户": summary["registered_users"], "活跃用户_观测": summary["active_users_observed"],
-                "请求_观测": summary["observed_requests"], "用量记录": summary["usage_rows"], "终态错误请求": summary["outcomes"].get("终态错误", 0),
-                "倍率差异笔数": summary["multiplier_mismatch_rows"], "实际费用_coins": summary["charge_coins"]}]),
-             "<p>成功观察值指有用量且没有终态错误记录。已恢复的上游错误不计最终失败，同请求不同尝试不重复计请求。</p><figure><figcaption>各小时的实际扣费，单位 coins；下方数字为小时，北京时间。</figcaption><img src=hourly-cost.svg alt=各小时实际扣费></figure></section>",
-             '<section id="findings"><h2>异常与建议</h2><p>以下为规则命中的现象和待核实线索。代码位置用于查因，命中规则本身不证明代码存在缺陷。</p>' + table(result["findings"], ["severity", "code", "user_id", "model", "account_id", "count", "finding", "first", "last", "sample_request_ids", "source", "next_action"]) + "</section>",
-             '<section id="users"><h2>全部用户</h2>' + table(result["users"]) + '<details><summary>账号、供应商与入口分布</summary>' + table(result["routes"]) + '</details><details><summary>用户终态错误分类</summary>' + table(result["errors"]) + '</details></section>',
-             '<section id="prices"><h2>模型单价扣费</h2><p>以下单价是由当日费用除以用量反推的成交推算价。按模型、分组、档位、倍率和单价拆行；空单价表示没有可反推的非零用量。</p><p>金额均为站内 coins，保留原数值，不做美元或人民币汇率换算。文本输入输出已扣除单独统计的图片 token；混合缓存写入价是加权价。</p>' + table(result["model_prices"]) +
-             '<details><summary>全部用户与模型费用明细</summary>' + table(result["user_models"]) + '</details></section>',
-             '<section id="configured"><h2>当前配置价格</h2><p>当前渠道和分组配置独立列示，包括无调用的配置模型。通配模式保留原样；配置存在不保证账号当时可用，也不代表历史请求采用了该价格。</p>' + table(result["configuration_prices"]) + '<details><summary>当前模型目录与无调用模型</summary>' + table(result["model_inventory"]) + '</details></section>',
-             '<section id="details"><h2>数据与明细</h2><ul>' + "".join("<li>" + esc(value) + "</li>" for value in LIMITATIONS) + '</ul><p>费用分项以十位小数记录，扣账按八位小数量化，倍率快照保留四位小数。复核容差随基础金额计算，原差额与容差均保留在逐笔明细。</p>',
-             '<p>用户、模型、用户模型和原始用量四种口径的总费用已核对一致。</p><ul>' + "".join('<li><a href="' + name + '.csv" download>' + label + '</a></li>' for name, label in FILES.items()) + '</ul>',
-             '<details data-report-evidence><summary>查看采集与核验数据</summary><pre>' + esc({"window": summary["window"], "collected_at": data["collected_at"], "runtime": data["runtime"], "coverage": data["coverage"], "reconciliation": summary["reconciliation"]}) + '</pre></details></section></main>']
+    summary, focus = result["summary"], result["insights"]
+    pricing, models = focus["pricing"], focus["scheduling"]
+    nav = navigation([{ "label": title, "href": "#" + anchor} for title, anchor in
+                      (("报告结果", "report-result"), ("主流模型调度", "scheduling"), ("定价与亏损风险", "pricing"), ("查证明细", "details"))])
+    main = models[0]
+    routing_text = (main["model"] + "：" + str(main.get("service_failures", 0)) + " 个调度或上游终态失败请求，" +
+                    "其中调度阶段失败 " + str(main.get("routing_failures", 0)) + " 个，影响 " + str(main["affected_users"]) + " 位用户。")
+    pricing_text = ("有 " + str(pricing["model_price_review_count"]) + " 个型号需要核价；Gemini 有 " + str(pricing["gemini_uncovered_calls"]) +
+                    " 次调用的原名未被自定义价覆盖。" if pricing["model_price_review_count"] else "未发现型号漏配价；上游逐模型改价尚不能独立验证。")
+    model_rows = [{"模型": row["model"], "请求": row.get("requests", 0),
+                   "调度/上游失败": str(row.get("service_failures", 0)) + "（" + fmt(row["failure_percent"]) + "%）",
+                   "其中调度失败": row.get("routing_failures", 0), "影响用户": row["affected_users"]} for row in models]
+    risk_rows = [{"模型": row["model"], "调用": row["calls"], "记录基础价/百万token": unit_price_summary(row),
+                  "风险与下一步": row["reason"] + row["next_action"]} for row in pricing["risks"][:3]]
+    parts = [nav, '<header class="masthead"><h1>每日调度与定价摘要</h1><p class="lede">' + esc(summary["date"]) + ' · 北京时间全天</p></header>',
+             '<main class="report-content"><section id="report-result" data-report-result data-report-state="completed"><h2>报告结果</h2>',
+             '<table><thead><tr><th>还差什么</th><th>是否需要人工协助或者确认点</th></tr></thead><tbody><tr><td>全部已完成</td><td>无</td></tr></tbody></table>',
+             '<p><strong>调度：</strong>' + esc(routing_text) + '</p><p><strong>定价：</strong>' + esc(pricing_text) +
+             '</p><p>日报分析已完成；下列异常仍需按建议排查处理。</p></section>',
+             '<section id="scheduling"><h2>主流模型调度</h2>' + table(model_rows),
+             '<p>失败已排除恢复成功的中间错误、已识别的不支持模型和客户端取消。失败率以观测请求为分母，不代表代码 bug 已确认。</p>',
+             '<p><strong>处理：</strong>' + (esc(main["top_failed_group_names"][0]["group"]) + ' 集中 ' + str(main["top_failed_group_names"][0]["failures"]) + ' 次失败，优先核对该组候选过滤和换号分支。' if main["top_failed_group_names"] else '本期未观察到需要优先处理的调度失败。') + '</p></section>',
+             '<section id="pricing"><h2>定价与亏损风险</h2>' + (table(risk_rows) if risk_rows else '<p>未命中本期价格风险规则。</p>'),
+             '<p>Gemini 共 ' + str(pricing["gemini_calls"]) + ' 次调用；覆盖自定义价的型号：' + esc('、'.join(pricing["gemini_covered_models"]) or '无') +
+             '。单价来自实际费用与用量，单位 coins，尚未乘用户倍率；配置检查以采集时刻为准。</p>',
+             '<p>' + esc(pricing["upstream_model_price_verification"]) + '</p>']
+    if pricing["upstream_rate_increase_count"]:
+        parts.append('<p><strong>上游倍率上涨：</strong>' + str(pricing["upstream_rate_increase_count"]) + ' 个账号，需对照售价复核毛利。</p>')
+    if pricing["reference_catalog_increase_count"]:
+        parts.append('<p><strong>参考目录涨价：</strong>' + str(pricing["reference_catalog_increase_count"]) + ' 个调用型号，需复核供应商成本与本地售价。</p>')
+    if pricing["estimated_margin_risk_groups"]:
+        parts.append('<p>另有 ' + str(pricing["estimated_margin_risk_groups"]) + ' 组成本估算高于用户费用的记录，需对上游账单确认；暂不列为已证实亏损。</p>')
+    parts.append('<p>' + ('已与 ' + esc(pricing["comparison_date"]) + ' 的价格记录比较。' if pricing["comparison_date"] else '本期建立对比基线，后续自动提示新增调用及上游倍率上涨。') + '</p></section>')
+    parts.append('<section id="details"><h2>查证明细</h2><p>正文只列重点。' +
+                 '<a href="pricing-risks.json">完整价格风险</a> · <a href="model_prices.csv" download>模型单价</a> · ' +
+                 '<a href="users.csv" download>用户调度</a> · <a href="model_inventory.csv" download>模型目录</a>' +
+                 '</p></section></main>')
     return "".join(parts)
 
 
@@ -500,7 +538,6 @@ def render(result, data, out, skills):
         spec.loader.exec_module(module)
     finally:
         sys.path.pop(0)
-    hourly_chart(result["hourly"], out / "hourly-cost.svg")
     body = out / "body.html"
     body.write_text(report_body(result, data, module.build_navigation))
     run_command([sys.executable, str(report), "render", "--title", data["date"] + " 调度与扣费", "--body", str(body), "--output", str(out / "index.html"), "--kind", "report"])
@@ -531,11 +568,13 @@ def script_sha():
     return LOADED_SOURCE_SHA
 
 
-def collect_remote(args, skills, target_date):
+def collect_remote(args, skills, target_date, context_only=False):
     ssh_tool = skills / "pwd-xiaofanqie-login" / "scripts" / "ssh-login.mjs"
     if not ssh_tool.is_file():
         raise ValueError("Installed pwd-xiaofanqie-login skill is required")
     remote = "sudo -n python3 - --date " + target_date + " --compressed"
+    if context_only:
+        remote += " --context-only"
     process = subprocess.Popen(["node", str(ssh_tool), "run", args.ssh, remote],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
@@ -591,22 +630,32 @@ def execute(args):
             if data.get("date") != target_date:
                 raise ValueError("Input snapshot date does not match --date")
             safe_snapshot(data)
+            if not args.input and data.get("billing_context_version") != 1:
+                context = collect_remote(args, skills, target_date, context_only=True)
+                if context.get("date") != target_date or context.get("billing_context_version") != 1:
+                    raise ValueError("Pricing context date or version mismatch")
+                for key in ("billing_context_version", "pricing_context_at", "billing_context", "error_diagnostics"):
+                    data[key] = context.get(key, [] if key in ("billing_context", "error_diagnostics") else None)
             compressed_snapshot = gzip.compress(dump(data).encode(), mtime=0)
             pending_next = pending_snapshot.with_suffix(".next")
             pending_next.write_bytes(compressed_snapshot)
             pending_next.replace(pending_snapshot)
-            result = analyze(data)
+            earlier = sorted(path for path in output.glob("????-??-??/pricing-state.json") if path.parent.name < target_date)
+            previous_state = load(earlier[-1]) if earlier else None
+            result = analyze(data, previous_state)
             (stage / "snapshot.json.gz").write_bytes(compressed_snapshot)
             (stage / "summary.json").write_text(dump(result["summary"]))
             (stage / "findings.json").write_text(dump(result["findings"]))
+            (stage / "pricing-state.json").write_text(dump(result["pricing_state"]))
+            (stage / "pricing-risks.json").write_text(dump(result["pricing_risks"]))
             for name in FILES:
                 csv_write(stage / (name + ".csv"), result[name])
             render(result, data, stage, skills)
             digest = {"status": "completed", "date": target_date, "report": str(day_dir / "index.html"),
                       "summary_file": str(day_dir / "summary.json"), "findings_file": str(day_dir / "findings.json"),
-                      "metrics": {key: value for key, value in result["summary"].items() if key not in ("runtime", "coverage", "limitations", "reconciliation")},
-                      "findings": result["findings"][:8], "additional_findings": max(0, len(result["findings"]) - 8),
-                      "limitations": LIMITATIONS, "reused_existing": False}
+                      "metrics": {key: result["summary"][key] for key in ("usage_rows", "charge_coins", "multiplier_mismatch_rows")},
+                      "insights": result["insights"], "pricing_risks_file": str(day_dir / "pricing-risks.json"),
+                      "reused_existing": False}
             (stage / "analysis.json").write_text(dump(digest))
             manifest = {"schema_version": VERSION, "script_sha256": script_sha(), "date": target_date,
                         "sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in stage.iterdir() if path.is_file()}}

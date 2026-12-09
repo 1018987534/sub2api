@@ -28,7 +28,8 @@ def snapshot(rows=None, errors=None):
     errors = errors or []
     return {"schema_version": 1, "date": "2026-12-08", "timezone": "Asia/Shanghai",
             "start": "2026-12-08T00:00:00+08:00", "end": "2026-12-09T00:00:00+08:00", "collected_at": "2026-12-09T09:00:00+08:00",
-            "coverage": {"sql_read_only": "on"}, "db_snapshot": [{"usage_count": len(rows), "error_count": len(errors)}],
+            "coverage": {"sql_read_only": "on"}, "billing_context_version": 1,
+            "db_snapshot": [{"usage_count": len(rows), "error_count": len(errors)}],
             "runtime": {"version": "fixture"}, "users": [{"id": 1, "username": "user"}, {"id": 9, "username": "idle"}],
             "groups": [{"id": 4, "name": "group"}], "accounts": [{"id": 3, "name": "account"}],
             "usage": rows, "errors": errors, "prices": [], "intervals": [], "channel_groups": []}
@@ -130,6 +131,133 @@ class ReportTests(unittest.TestCase):
             self.assertIn("'=cmd()", text)
             self.assertIn("-1.25", text)
         self.assertNotIn("<script>", report.table([{"user": "<script>"}]))
+
+    def test_focus_retains_mainstream_failures_ignores_noise_and_recovery(self):
+        base = {"user_id": 1, "api_key_id": 2, "model": "gpt-6.1-sol", "group_id": 4,
+                "created_at": "2026-12-08T01:00:00+00:00", "error_phase": "upstream", "error_type": "upstream_error"}
+        errors = [{**base, "id": 1, "request_id": "req-1", "status_code": 200},
+                  {**base, "id": 2, "request_id": "fail", "status_code": 503, "error_phase": "routing"},
+                  {**base, "id": 3, "request_id": "unsupported", "status_code": 400},
+                  {**base, "id": 4, "request_id": "cancel", "status_code": 499},
+                  {**base, "id": 5, "request_id": "stream", "status_code": 200,
+                   "attempts": [{"kind": "stream_failed_after_output"}]},
+                  {**base, "id": 6, "request_id": "noise", "model": "not-a-supported-model", "status_code": 503}]
+        data = snapshot([usage(model="gpt-6.1-sol", requested_model="gpt-6.1-sol")], errors)
+        data["error_diagnostics"] = [{"id": 3, "unsupported_model": True}]
+        focused = report.analyze(data)["insights"]["scheduling"]
+        self.assertEqual(len(focused), 1)
+        self.assertEqual(focused[0]["service_failures"], 2)
+        self.assertEqual(focused[0]["routing_failures"], 1)
+        self.assertEqual(focused[0]["recovered"], 1)
+        self.assertEqual(focused[0]["requests"], 4)
+
+    def test_gemini_rare_custom_gap_and_exact_coverage(self):
+        data = snapshot([usage(model="gemini-4-carbon", requested_model="gemini-4-carbon"),
+                         usage(2, model="gemini-new-variant", requested_model="gemini-new-variant")])
+        data["groups"][0]["model_pricing"] = [{"models": ["gemini-4-carbon"], "input_price": 0, "output_price": 2}]
+        result = report.analyze(data)
+        gaps = [row for row in result["pricing_risks"] if row["code"] == "CUSTOM_PRICE_GAP"]
+        self.assertEqual([row["model"] for row in gaps], ["gemini-new-variant"])
+        self.assertEqual(result["insights"]["pricing"]["gemini_uncovered_calls"], 1)
+        self.assertFalse(gaps[0]["proven_loss"])
+
+    def test_custom_exact_precedes_wildcard_and_literal_tag(self):
+        entries = [{"models": ["gemini-*"], "input_price": 1},
+                   {"models": ["gemini-4-carbon"], "input_price": 2},
+                   {"models": ["gemini-4-carbon:tag"], "input_price": 3}]
+        self.assertEqual(report.INSIGHTS.match_price(entries, "gemini-4-carbon")[0]["input_price"], 2)
+        self.assertEqual(report.INSIGHTS.match_price(entries, "gemini-new")[1], "wildcard")
+        self.assertEqual(report.INSIGHTS.match_price(entries, "gemini-4-carbon:tag")[0]["input_price"], 3)
+        self.assertIsNone(report.INSIGHTS.match_price(entries[1:], "gemini-4-carbon-sonar")[0])
+
+    def test_margin_applies_account_multiplier_and_is_only_an_estimate(self):
+        data = snapshot([usage(account_stats_cost="0.03", account_rate_multiplier="0.01")])
+        self.assertFalse(any(row["code"] == "ESTIMATED_MARGIN_INVERSION" for row in report.analyze(data)["pricing_risks"]))
+        data["usage"][0]["account_rate_multiplier"] = "0.2"
+        risk = next(row for row in report.analyze(data)["pricing_risks"] if row["code"] == "ESTIMATED_MARGIN_INVERSION")
+        self.assertEqual(risk["estimated_gap_coins"], Decimal("0.00225"))
+        self.assertFalse(risk["proven_loss"])
+
+    def test_zero_quantity_is_not_a_free_charge_alert(self):
+        data = snapshot([usage(input_tokens=0, output_tokens=0, input_cost=0, output_cost=0, total_cost=0, actual_cost=0)])
+        self.assertFalse(any(row["code"] == "ZERO_CHARGE_WITH_USAGE" for row in report.analyze(data)["pricing_risks"]))
+        data["usage"][0]["input_tokens"] = 100
+        self.assertTrue(any(row["code"] == "ZERO_CHARGE_WITH_USAGE" for row in report.analyze(data)["pricing_risks"]))
+
+    def test_new_model_and_rate_drift_require_a_previous_baseline(self):
+        data = snapshot([usage(model="gpt-6.1-sol", requested_model="gpt-6.1-sol")])
+        data["catalogs"] = [{"models": {"gpt-6.1-sol": {}}}]
+        data["billing_context"] = [{"id": 3, "probe_status": "ok", "fresh_until": "2026-12-09T09:10:00+08:00",
+                                    "upstream_rates": {"resolved_rate_multiplier": "0.4"}}]
+        first = report.analyze(data)
+        self.assertFalse(any(row["code"] == "NEW_MODEL_PRICE_REVIEW" for row in first["pricing_risks"]))
+        self.assertEqual(first["insights"]["pricing"]["upstream_rate_increase_count"], 0)
+        previous = {"date": "2026-12-07", "models": {}, "upstream_rates": {"3": "0.3"}}
+        second = report.analyze(data, previous)
+        self.assertTrue(any(row["code"] == "NEW_MODEL_PRICE_REVIEW" for row in second["pricing_risks"]))
+        self.assertEqual(second["insights"]["pricing"]["upstream_rate_increase_count"], 1)
+        self.assertIn("未取得", second["insights"]["pricing"]["upstream_model_price_verification"])
+
+    def test_media_default_zero_fields_do_not_mask_missing_text_price(self):
+        data = snapshot([usage(model="gemini-new", requested_model="gemini-new", billing_mode="per_request")])
+        data["groups"][0].update(model_pricing=[{"models": ["gemini-known"], "input_price": 1}], image_price_1k=0)
+        self.assertTrue(any(row["code"] == "CUSTOM_PRICE_GAP" for row in report.analyze(data)["pricing_risks"]))
+
+    def test_reference_price_increase_is_not_claimed_as_supplier_cost(self):
+        data = snapshot([usage(model="gemini-4-carbon", requested_model="gemini-4-carbon")])
+        data["catalogs"] = [{"source": "fixture", "sha256": "fixture",
+                             "models": {"gemini-4-carbon": {"input_cost_per_token": "0.000002"}}}]
+        first = report.analyze(data)
+        self.assertEqual(first["insights"]["pricing"]["reference_catalog_increase_count"], 0)
+        previous = first["pricing_state"]
+        data["catalogs"][0]["models"]["gemini-4-carbon"]["input_cost_per_token"] = "0.000004"
+        second = report.analyze(data, previous)
+        changes = second["insights"]["pricing"]["reference_catalog_increases"]
+        self.assertEqual(len(changes), 1)
+        self.assertIn("尚未证实", changes[0]["basis"])
+
+    def test_new_variant_under_wildcard_still_requires_price_review(self):
+        data = snapshot([usage(model="gemini-new", requested_model="gemini-new")])
+        data["groups"][0]["model_pricing"] = [{"models": ["gemini-*"], "input_price": 1}]
+        first = report.analyze(data)
+        self.assertEqual(first["insights"]["pricing"]["gemini_uncovered_calls"], 0)
+        result = report.analyze(data, {"date": "2026-12-07", "models": {}})
+        self.assertTrue(any(row["code"] == "NEW_MODEL_PRICE_REVIEW" for row in result["pricing_risks"]))
+
+    def test_report_has_bounded_rows_without_embedded_full_users(self):
+        data = snapshot()
+        result = report.analyze(data)
+        result["users"] *= 1000
+        body = report.report_body(result, data, lambda items: "<nav></nav>")
+        self.assertLess(len(body.encode()), 14000)
+        self.assertLessEqual(body.count("<tr>"), 12)
+        self.assertNotIn('id="users"', body)
+        self.assertNotIn("hourly-cost.svg", body)
+
+    def test_old_cache_only_collects_lightweight_context_once(self):
+        skills = report.skills_root()
+        if not (skills / "html-report" / "scripts" / "report.py").is_file():
+            self.skipTest("html-report is not installed on this host")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input.json"
+            data = snapshot()
+            data.pop("billing_context_version")
+            source.write_text(report.dump(data))
+            args = SimpleNamespace(date="2026-12-08", input=str(source), output_root=str(root / "reports"),
+                                   skills_root=str(skills), refresh=False, ssh="unused-fixture")
+            report.execute(args)
+            manifest = root / "reports" / args.date / "manifest.json"
+            old = report.load(manifest)
+            old["script_sha256"] = "old-source"
+            manifest.write_text(report.dump(old))
+            args.input = None
+            with patch.object(report, "collect_remote", return_value={"date": args.date, "billing_context_version": 1}) as collect:
+                result = report.execute(args)
+                collect.assert_called_once_with(args, skills, args.date, context_only=True)
+                self.assertFalse(result["reused_existing"])
+            with patch.object(report, "collect_remote", side_effect=AssertionError("No repeat collection")):
+                self.assertTrue(report.execute(args)["reused_existing"])
 
     def test_real_render_reuse_integrity_failure_and_lock(self):
         skills = report.skills_root()
