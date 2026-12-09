@@ -55,6 +55,17 @@ class ReportTests(unittest.TestCase):
         base["error_type"] = "stream_failed_after_output"
         self.assertEqual(report.analyze(snapshot(errors=[base]))["summary"]["outcomes"], {"终态错误": 1})
 
+    def test_real_billing_id_namespaces_and_http200_stream_failure(self):
+        error = {"id": 1, "user_id": 1, "api_key_id": 2, "request_id": "local-123", "client_request_id": "client-123", "status_code": 200,
+                 "error_type": "upstream_error", "created_at": "2026-12-08T01:00:00+00:00", "attempts": [{"kind": "failover"}]}
+        for row in (usage(request_id="client:client-123"), usage(request_id="local:local-123")):
+            result = report.analyze(snapshot([row], [error]))
+            self.assertEqual(result["summary"]["observed_requests"], 1)
+            self.assertEqual(result["summary"]["outcomes"], {"成功观察值": 1})
+        error["attempts"] = [{"kind": "stream_failed_after_output"}]
+        result = report.analyze(snapshot([usage(request_id="client:client-123")], [error]))
+        self.assertEqual(result["summary"]["outcomes"], {"终态错误": 1})
+
     def test_request_id_scope_and_missing_identifiers(self):
         data = snapshot([usage(), usage(2, request_id="req-1", api_key_id=12), usage(3, request_id=None), usage(4, request_id=None)])
         result = report.analyze(data)
@@ -94,6 +105,14 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("缓存写1h单价_每百万", price)
         self.assertEqual(price["cache_creation_1h_tokens"], 80)
 
+    def test_fixed_billing_is_a_separate_component(self):
+        row = usage(billing_mode="per_request", input_tokens=0, output_tokens=0, input_cost=0, output_cost=0,
+                    total_cost="0.01", actual_cost="0.0125")
+        result = report.analyze(snapshot([row]))
+        self.assertEqual(result["model_prices"][0]["固定计价基础费"], Decimal("0.01"))
+        self.assertEqual(result["summary"]["unitemized_rows"], 0)
+        self.assertEqual(result["model_prices"][0]["按次成交单价"], Decimal("0.01"))
+
     def test_configured_zero_and_unused_model(self):
         data = snapshot()
         data["prices"] = [{"id": 7, "channel_id": 8, "models": ["unused"], "billing_mode": "token", "input_price": "0", "output_price": None}]
@@ -132,6 +151,9 @@ class ReportTests(unittest.TestCase):
                 self.assertTrue(report.execute(args)["reused_existing"])
                 (day / "users.csv").write_text("tampered")
                 self.assertFalse(report.execute(args)["reused_existing"])
+                (output / "index.html").unlink()
+                self.assertFalse(report.execute(args)["reused_existing"])
+                self.assertTrue((output / "index.html").is_file())
             args.input = str(source)
             with patch.object(report, "render", side_effect=RuntimeError("fixture render failure")):
                 with self.assertRaisesRegex(RuntimeError, "fixture render failure"):

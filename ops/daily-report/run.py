@@ -82,7 +82,7 @@ def percentile(values, percent):
 
 
 def is_terminal(error):
-    return int(error.get("status_code") or 0) >= 400 or error.get("error_type") in {
+    return int(error.get("status_code") or 0) >= 400 or any(event.get("kind") == "stream_failed_after_output" for event in error.get("attempts") or []) or error.get("error_type") in {
         "cyber_policy", "stream_failed_after_output", "stream_failed", "billing_error"}
 
 
@@ -233,7 +233,17 @@ def analyze(data):
         requests[request_key(row, "usage")]["usage"].append(row)
     for row in data["errors"]:
         if not row.get("is_count_tokens"):
-            requests[request_key(row, "error")]["errors"].append(row)
+            # Billing IDs prefer client:<client-id>, then local:<request-id>.
+            # Ops stores those context identifiers separately without prefixes.
+            # Only join a prefixed identifier when a matching usage actually
+            # exists; unmatched failed HTTP calls retain their local identity.
+            candidates = []
+            if row.get("client_request_id"):
+                candidates.append((row.get("api_key_id"), "client:" + row["client_request_id"]))
+            if row.get("request_id"):
+                candidates.extend([(row.get("api_key_id"), "local:" + row["request_id"]), request_key(row, "error")])
+            matched = next((key for key in candidates if key in requests and requests[key]["usage"]), None)
+            requests[matched if matched is not None else request_key(row, "error")]["errors"].append(row)
     user_requests = defaultdict(list)
     findings = {}
     routes = Counter()
@@ -271,6 +281,10 @@ def analyze(data):
         for error in terminal:
             error_categories[(uid, error.get("error_phase"), error.get("error_type"), error.get("status_code"))] += 1
         last_error = terminal[-1] if terminal else None
+        if last_error and last_error.get("error_phase") in ("upstream", "network", "internal"):
+            finding("TERMINAL_PROVIDER_OR_NETWORK_FAILURE", "P1" if int(last_error.get("status_code") or 0) >= 500 else "P2",
+                    "请求最终失败；需结合错误分类、上游状态和尝试链区分供应商故障、限流及平台问题。", last_error,
+                    "backend/internal/service/ops_service.go", "按账号和模型汇总终态错误，对照失败尝试与是否换号；未经同请求因果核验不认定代码缺陷。")
         if last_error and last_error.get("error_phase") == "routing":
             finding("ROUTING_FAILURE", "P1", "请求在调度阶段终止；是否存在合格候选尚需同请求过滤证据。", last_error,
                     "backend/internal/service/openai_account_scheduler.go", "按请求时间核对模型、分组、额度、限流与熔断候选，复现误过滤条件后修共同判断。")
@@ -300,6 +314,8 @@ def analyze(data):
         tolerance = money_tolerance(row)
         component_sum = sum((dec(row.get(key)) for key in COSTS), ZERO)
         gap = total - component_sum
+        fixed_fee = gap if row.get("billing_mode") in ("per_request", "image", "video") else ZERO
+        unitemized = gap - fixed_fee
         mismatch = abs(difference) > tolerance
         if mismatch:
             finding("MULTIPLIER_DIFFERENCE", "P1", "实际费用与基础费用乘已记录倍率的差额超出存储精度容差，需核对结算结果。", row,
@@ -329,20 +345,21 @@ def analyze(data):
         signature = dump(dimensions)
         for target, key, extra in ((price_groups, signature, {}), (user_models, (uid, signature), {"用户ID": uid, "用户": users[uid].get("username")})):
             item = target.setdefault(key, {**dimensions, **extra, "记录数": 0, "基础费用": ZERO, "实际费用": ZERO,
-                     "倍率期望费用": ZERO, "差额": ZERO, "超容差笔数": 0, "未拆分费用": ZERO, "账号统计成本": ZERO,
+                     "倍率期望费用": ZERO, "差额": ZERO, "超容差笔数": 0, "固定计价基础费": ZERO, "未拆分费用": ZERO, "账号统计成本": ZERO,
                      "首笔": row["created_at"], "末笔": row["created_at"], **{field: ZERO for field in TOKENS + COSTS}})
             item["记录数"] += 1
             for field in TOKENS + COSTS:
                 item[field] += dec(row.get(field))
             for field, value in (("基础费用", total), ("实际费用", actual), ("倍率期望费用", expected), ("差额", difference),
-                                 ("超容差笔数", int(mismatch)), ("未拆分费用", gap),
+                                 ("超容差笔数", int(mismatch)), ("固定计价基础费", fixed_fee), ("未拆分费用", unitemized),
                                  ("账号统计成本", dec(row.get("account_stats_cost")) if row.get("account_stats_cost") is not None else total * dec(row.get("account_rate_multiplier") if row.get("account_rate_multiplier") is not None else 1))):
                 item[field] += value
             item["首笔"] = min(item["首笔"], row["created_at"])
             item["末笔"] = max(item["末笔"], row["created_at"])
         ledger.append({"用量ID": row["id"], "用户ID": uid, "请求ID": row.get("request_id"), "API_Key_ID": row.get("api_key_id"),
                        "请求模型": dimensions["请求模型"], "基础费用": total, "倍率": rate, "期望费用": expected, "实际费用": actual,
-                       "差额": difference, "容差": tolerance, "超容差": mismatch, "分项之和": component_sum, "未拆分费用": gap})
+                       "差额": difference, "容差": tolerance, "超容差": mismatch, "分项之和": component_sum,
+                       "固定计价基础费": fixed_fee, "未拆分费用": unitemized})
         hour = datetime.fromisoformat(row["created_at"]).astimezone(ZoneInfo("Asia/Shanghai")).hour
         hourly[hour]["usage_rows"] += 1
         hourly[hour]["charge"] += actual
@@ -389,6 +406,9 @@ def analyze(data):
                "outcomes": dict(all_status), "charge_coins": sums["usage"], "reconciliation": sums,
                "model_price_rows": len(price_groups), "requested_models": len({r.get("requested_model") or r["model"] for r in data["usage"]}),
                "multiplier_mismatch_rows": sum(r["超容差"] for r in ledger),
+               "fixed_mode_base_cost_coins": sum((r["固定计价基础费"] for r in ledger), ZERO),
+               "unitemized_base_cost_coins": sum((r["未拆分费用"] for r in ledger), ZERO),
+               "unitemized_rows": sum(abs(r["未拆分费用"]) > Decimal("0.000000001") for r in ledger),
                "findings_by_code": dict(Counter({code: sum(f["count"] for f in findings_list if f["code"] == code) for code in {f["code"] for f in findings_list}})),
                "historical_price_verification": "未能独立验证：没有完整请求单价快照", "runtime": data["runtime"],
                "coverage": data["coverage"], "limitations": LIMITATIONS}
@@ -553,7 +573,7 @@ def execute(args):
         existing = day_dir / "manifest.json"
         if existing.is_file() and not args.refresh and not args.input:
             manifest = load(existing)
-            if manifest.get("script_sha256") == script_sha() and all((day_dir / name).is_file() and hashlib.sha256((day_dir / name).read_bytes()).hexdigest() == checksum for name, checksum in manifest["sha256"].items()):
+            if (output / "index.html").is_file() and manifest.get("script_sha256") == script_sha() and all((day_dir / name).is_file() and hashlib.sha256((day_dir / name).read_bytes()).hexdigest() == checksum for name, checksum in manifest["sha256"].items()):
                 digest = load(day_dir / "analysis.json")
                 digest["reused_existing"] = True
                 return digest

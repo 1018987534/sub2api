@@ -26,7 +26,7 @@ output_cost cache_creation_cost cache_read_cost total_cost actual_cost rate_mult
 account_rate_multiplier account_stats_cost long_context_billing_applied image_count image_size
 image_input_size image_output_size image_size_breakdown media_type video_count video_resolution
 video_duration_seconds duration_ms first_token_ms created_at instance_id ingress_node_id""".split()
-ERROR_FIELDS = """id request_id user_id api_key_id account_id group_id model requested_model
+ERROR_FIELDS = """id request_id client_request_id user_id api_key_id account_id group_id model requested_model
 upstream_model error_phase error_type severity status_code upstream_status_code
 is_business_limited error_source error_owner provider_error_code provider_error_type
 network_error_type duration_ms time_to_first_token_ms auth_latency_ms routing_latency_ms
