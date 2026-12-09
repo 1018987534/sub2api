@@ -74,6 +74,8 @@ func TestProxyResponsesWebSocketFromClient_StripsSafetyReviewDetailsForClient(t 
 			cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 
 			events := make([][]byte, 0, len(tt.upstream))
+			// Exercise client sanitization after output; pre-output account failures now rotate.
+			events = append(events, []byte(`{"type":"response.output_text.delta","delta":"answer"}`))
 			for _, e := range tt.upstream {
 				events = append(events, []byte(e))
 			}
@@ -135,7 +137,9 @@ func TestProxyResponsesWebSocketFromClient_StripsSafetyReviewDetailsForClient(t 
 				if readErr != nil {
 					break
 				}
-				frames = append(frames, string(message))
+				if gjson.GetBytes(message, "type").String() != "response.output_text.delta" {
+					frames = append(frames, string(message))
+				}
 			}
 			_ = clientConn.CloseNow()
 			tt.check(t, frames)

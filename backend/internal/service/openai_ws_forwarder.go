@@ -179,6 +179,14 @@ func isOpenAIWSIngressTurnRetryable(err error) bool {
 	}
 }
 
+func openAIWSStreamEventShouldFailover(payload []byte) bool {
+	message := extractOpenAISSEErrorMessage(payload)
+	if eventType, _, _ := parseOpenAIWSEventEnvelope(payload); eventType == "response.failed" {
+		return openAIStreamFailedEventShouldFailover(payload, message)
+	}
+	return openAIStreamErrorEventShouldFailover(payload, message)
+}
+
 func openAIWSIngressTurnRetryReason(err error) string {
 	var turnErr *openAIWSIngressTurnError
 	if !errors.As(err, &turnErr) || turnErr == nil {

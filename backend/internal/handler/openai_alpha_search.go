@@ -124,7 +124,12 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 	searchID := strings.TrimSpace(gjson.GetBytes(body, "id").String())
 	sessionHash := h.gatewayService.GenerateSessionHashWithFallback(c, nil, searchID)
 	profitVetoCount := 0
-	failedAccountIDs := make(map[int64]struct{})
+	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, requestedModel, sessionHash, c.Request.URL.Path, body)
+	failedAccountIDs, journalErr := h.gatewayService.OpenAIRequestFailedAccounts(c.Request.Context(), requestFailoverKey)
+	if journalErr != nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later")
+		return
+	}
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	switchCount := 0
@@ -189,6 +194,18 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(c.Request.Context(), requestFailoverKey, account)
+		if journalErr != nil || !claimed {
+			if accountRelease != nil {
+				accountRelease()
+			}
+			if journalErr != nil {
+				h.errorResponse(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later")
+				return
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		writerSizeBeforeForward := c.Writer.Size()
 		forwardStart := time.Now()
@@ -199,9 +216,11 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAlphaSearch(c.Request.Context(), c, account, forwardBody)
 		}()
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err)
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {
+			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), true, nil)
 			if result != nil {
 				h.recordAlphaSearchUsage(c, apiKey, account, subscription, channelMapping, requestedModel, body, result, subject.UserID)
@@ -239,7 +258,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		}
 		if failoverErr.RetryableOnSameAccount {
 			retryLimit := account.GetPoolModeRetryCount()
-			if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
+			if openAISameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 				sameAccountRetryCount[account.ID]++
 				retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 				retryFields := appendUpstreamRetryAfterField([]zap.Field{
@@ -267,7 +286,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			return
 		}
 		switchCount++
-		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+		if !account.IsOpenAI() && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 			h.handleFailoverExhausted(c, failoverErr, false)
 			return
 		}

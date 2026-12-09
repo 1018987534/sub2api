@@ -87,10 +87,20 @@ func sameAccountRetryDelayFor(failoverErr *service.UpstreamFailoverError, retryC
 // 429 deadline or a request-scoped transient failure may use the existing
 // retry budget. The caller checks that the current turn can be replayed.
 func wsSameAccountRetryAllowed(account *service.Account, failoverErr *service.UpstreamFailoverError, retryCount int) bool {
-	if account == nil || failoverErr == nil {
+	if account == nil || account.IsOpenAI() || failoverErr == nil {
 		return false
 	}
 	if (failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero()) && !failoverErr.RequestScopedTransient {
+		return false
+	}
+	return sameAccountRetryAllowed(failoverErr, retryCount, effectiveSameAccountRetryLimit(failoverErr, account))
+}
+
+// OpenAI failures rotate credentials immediately. Pool retry counts and OAuth
+// 429 deadlines must not spend further attempts on an already failed account.
+// Other platforms keep their existing, separately bounded retry contracts.
+func openAISameAccountRetryAllowed(account *service.Account, failoverErr *service.UpstreamFailoverError, retryCount int) bool {
+	if account == nil || account.IsOpenAI() {
 		return false
 	}
 	return sameAccountRetryAllowed(failoverErr, retryCount, effectiveSameAccountRetryLimit(failoverErr, account))

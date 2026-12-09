@@ -2305,7 +2305,7 @@ func (s *openAIWSUsageHandlerChannelRepoStub) GetGroupPlatforms(ctx context.Cont
 	return out, nil
 }
 
-func TestOpenAIResponses_APIKeyPassthroughPool5xxRetriesThenExhaustsMaxSwitches(t *testing.T) {
+func TestOpenAIResponses_APIKeyPassthroughPool5xxSwitchesThenExhaustsMaxSwitches(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(4203)
 	accounts := []service.Account{
@@ -2389,7 +2389,7 @@ func TestOpenAIResponses_APIKeyPassthroughPool5xxRetriesThenExhaustsMaxSwitches(
 
 	h.Responses(c)
 
-	require.Equal(t, []int64{9910, 9910, 9911}, upstream.calls())
+	require.Equal(t, []int64{9910, 9911}, upstream.calls())
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 	require.Equal(t, "Upstream service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
@@ -2571,7 +2571,7 @@ func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHe
 
 			h.Responses(c)
 
-			require.Equal(t, []int64{9910, 9910, 9911}, upstream.calls())
+			require.Equal(t, []int64{9910, 9911}, upstream.calls())
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Equal(t, "resp_healthy", gjson.GetBytes(rec.Body.Bytes(), "id").String())
 		})
@@ -2666,7 +2666,7 @@ func TestOpenAIResponses_APIKeyPassthrough429SwitchesToHealthyAccount(t *testing
 	require.Equal(t, "resp_healthy", gjson.GetBytes(rec.Body.Bytes(), "id").String())
 }
 
-func TestOpenAIResponses_APIKeyPassthroughSSERateLimitUsesConfiguredPoolRetry(t *testing.T) {
+func TestOpenAIResponses_APIKeyPassthroughSSERateLimitDoesNotRetryFailedPoolAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(4204)
 	accounts := []service.Account{
@@ -2741,14 +2741,14 @@ func TestOpenAIResponses_APIKeyPassthroughSSERateLimitUsesConfiguredPoolRetry(t 
 
 	h.Responses(c)
 
-	require.Equal(t, []int64{9912, 9912}, upstream.calls())
+	require.Equal(t, []int64{9912}, upstream.calls())
 	require.Equal(t, http.StatusTooManyRequests, rec.Code)
 	require.Equal(t, "1", rec.Header().Get("Retry-After"))
 	require.Equal(t, "rate_limit_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 	require.Equal(t, "Upstream rate limit exceeded, please retry later", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
 }
 
-func TestOpenAIResponses_DefaultPoolRetriesThreeThenSwitchesWhileSendingPreHeaderKeepalive(t *testing.T) {
+func TestOpenAIResponses_DefaultPoolSwitchesImmediatelyWhileSendingPreHeaderKeepalive(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(4206)
 	accounts := []service.Account{
@@ -2804,8 +2804,8 @@ func TestOpenAIResponses_DefaultPoolRetriesThreeThenSwitchesWhileSendingPreHeade
 
 	h.Responses(c)
 
-	require.Equal(t, []int64{9910, 9910, 9910, 9910, 9911}, upstream.calls(),
-		"account A must receive the initial attempt plus three same-account retries before account B")
+	require.Equal(t, []int64{9910, 9911}, upstream.calls(),
+		"account A must not receive any same-account retry before account B")
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), ": keepalive\n\n",
 		"the client must receive an SSE heartbeat while account B is still waiting for response headers")
@@ -3067,7 +3067,11 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	cancelRead()
 	if len(followups) > 0 {
 		require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err), "a later-turn limit must not turn into a successful replay: %s", event)
-		require.ErrorContains(t, err, "rate limit")
+		if handshakeLimit {
+			require.ErrorContains(t, err, "upstream")
+		} else {
+			require.ErrorContains(t, err, "rate limit")
+		}
 	} else {
 		require.NoError(t, err)
 		require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
@@ -3083,7 +3087,7 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	expectedFrames := len(followups) + 1
 	if handshakeLimit {
 		expectedFrames--
-		require.Equal(t, int32(2), firstConnections.Load(), "the same account must reject the replacement handshake")
+		require.Equal(t, int32(1), firstConnections.Load(), "a failed transport must not reconnect the same account")
 	}
 	require.Len(t, firstHitCh, expectedFrames)
 	if len(followups) > 0 {
@@ -3096,7 +3100,9 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 			t.Fatal("等待第二个上游收到重放首帧超时")
 		}
 	}
-	require.Equal(t, []int64{int64(9902)}, accountRepo.rateLimitedIDs)
+	if !handshakeLimit {
+		require.Equal(t, []int64{int64(9902)}, accountRepo.rateLimitedIDs)
+	}
 }
 
 func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamReusesClientForOneFailover(t *testing.T) {

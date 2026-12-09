@@ -1978,6 +1978,9 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if isOpenAIContextWindowError(message, payload) {
 		return false
 	}
+	if openAIStreamTransportFailure(payload) || openAIStreamStructuredServerFailure(payload) {
+		return true
+	}
 	if openAIUpstreamResponsesToolsUnsupportedMessage(payload) != "" {
 		return true
 	}
@@ -1999,6 +2002,34 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	return strings.Contains(combined, "temporary") ||
 		strings.Contains(combined, "try again") ||
 		strings.Contains(combined, "please retry")
+}
+
+// A provider may send the same transport failure as a flat error, a nested
+// error or response.failed. Only inspect structured error codes, never echoes.
+func openAIStreamTransportFailure(payload []byte) bool {
+	for _, path := range []string{"response.error.code", "error.code", "code"} {
+		switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, path).String())) {
+		case OpenAIUpstreamHTTP2StreamErrorCode, OpenAIUpstreamStreamReadErrorCode, OpenAIUpstreamStreamTruncatedCode:
+			return true
+		}
+	}
+	return false
+}
+
+func openAIStreamStructuredServerFailure(payload []byte) bool {
+	for _, path := range openAIStreamErrorStatusPaths {
+		if status := int(gjson.GetBytes(payload, path).Int()); status >= 400 && status <= 599 {
+			// An explicit client status wins over a provider's generic server_error code.
+			return status >= 500
+		}
+	}
+	for _, path := range []string{"response.error.type", "error.type", "type", "response.error.code", "error.code", "code"} {
+		switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, path).String())) {
+		case "server_error", "internal_server_error", "overloaded_error", "upstream_error", "api_error", "service_unavailable_error":
+			return true
+		}
+	}
+	return false
 }
 
 func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
@@ -2045,7 +2076,7 @@ func openAIStreamFailedEventRetryableOnSameAccount(account *Account, payload []b
 }
 
 func openAIStreamFailedEventRetryableOnSameAccountWithHeaders(account *Account, headers http.Header, payload []byte, message string) bool {
-	if account == nil {
+	if account == nil || openAIStreamTransportFailure(payload) {
 		return false
 	}
 	// 容量降载是请求级信号，不是账号级故障：短时过载先在同一账号上做有界重试；

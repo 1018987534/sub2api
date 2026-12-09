@@ -52,6 +52,35 @@ func (u *unavailableRetryUpstream) Do(req *http.Request, _ string, accountID int
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(u.bodies[len(u.calls)-1]))}, nil
 }
 
+func TestOpenAIResponsesTransportErrorDirectSwitch(t *testing.T) {
+	for _, retryCount := range []int{0, 3} {
+		for _, tc := range []struct{ name, frame string }{
+			{"flat_http2", "event: error\n" + `data: {"type":"error","code":"upstream_http2_stream_error","message":"Upstream HTTP/2 stream failed"}` + "\n\n"},
+			{"nested_read", "event: error\n" + `data: {"type":"error","error":{"code":"upstream_stream_read_error","message":"Upstream response stream was interrupted"}}` + "\n\n"},
+			{"failed_truncated", "event: response.failed\n" + `data: {"type":"response.failed","response":{"error":{"code":"upstream_stream_truncated","message":"Upstream response stream ended before completion"}}}` + "\n\n"},
+		} {
+			t.Run(tc.name+"/pool_retry_"+string(rune('0'+retryCount)), func(t *testing.T) {
+				upstream := &unavailableRetryUpstream{bodies: []string{tc.frame, openAIPassthroughKeepaliveSuccessSSE}}
+				h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{poolRetryCount: &retryCount})
+				h.maxAccountSwitches = 50
+				c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+				c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-6.1-sol","stream":true,"reasoning":{"effort":"max"},"input":"hello"}`))
+				h.Responses(c)
+				t.Logf("accounts=%v completed=%t model=gpt-6.1-sol effort=max pool_retry_count=%d", upstream.calls, strings.Contains(rec.Body.String(), "response.completed"), retryCount)
+				require.Equal(t, []int64{1, 2}, upstream.calls)
+				require.Contains(t, rec.Body.String(), "response.completed")
+				require.NotContains(t, rec.Body.String(), "response.failed")
+				require.NotContains(t, rec.Body.String(), "Upstream HTTP/2")
+				for _, request := range upstream.requests {
+					require.Equal(t, "gpt-6.1-sol", gjson.GetBytes(request, "model").String())
+					require.Equal(t, "max", gjson.GetBytes(request, "reasoning.effort").String())
+					require.JSONEq(t, string(upstream.requests[0]), string(request))
+				}
+			})
+		}
+	}
+}
+
 func TestOpenAIResponsesUpstreamToolsCapabilityRetry(t *testing.T) {
 	const capabilityError = "{\"type\":\"invalid_request_error\",\"message\":\"gpt-6.1-sol requires Responses for tool calls; this account only supports Chat Completions\"}"
 	for _, tc := range []struct {

@@ -756,7 +756,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	switchCount := 0
 	firstOutputTimeoutSwitchCount := 0
 	profitVetoCount := 0
-	failedAccountIDs := make(map[int64]struct{})
+	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, reqModel, sessionHash, c.Request.URL.Path, sessionHashBody)
+	failedAccountIDs, journalErr := h.gatewayService.OpenAIRequestFailedAccounts(c.Request.Context(), requestFailoverKey)
+	if journalErr != nil {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later", streamStarted)
+		return
+	}
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
@@ -1021,6 +1026,19 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 
+		claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(c.Request.Context(), requestFailoverKey, account)
+		if journalErr != nil || !claimed {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			if journalErr != nil {
+				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later", streamStarted)
+				return
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
+
 		// Forward request
 		routingDuration := time.Since(routingStart)
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, routingDuration.Milliseconds())
@@ -1074,6 +1092,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.rejectUnpricedModel(c, streamStarted)
 			return
 		}
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err)
 		if trace := service.OpenAILatencyTraceFromContext(c.Request.Context()); trace != nil {
 			trace.EndAttempt(time.Now(), err != nil)
 		}
@@ -1195,14 +1214,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					if openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
+					if !account.IsOpenAI() && openAIFirstOutputFailoverExhausted(failoverErr, &firstOutputTimeoutSwitchCount) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					// 池模式：同账号重试
 					if failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
-						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
+						if openAISameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 							retryFields := appendUpstreamRetryAfterField([]zap.Field{
@@ -1230,7 +1249,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 					switchCount++
-					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+					if !account.IsOpenAI() && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -1274,6 +1293,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				reqLog.Error("openai.forward_failed", fields...)
 				return
 			}
+		}
+		if err == nil && openAIForwardSucceededForScheduling(result) {
+			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
@@ -1587,7 +1609,12 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
-	failedAccountIDs := make(map[int64]struct{})
+	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, reqModel, sessionHash, c.Request.URL.Path, body)
+	failedAccountIDs, journalErr := h.gatewayService.OpenAIRequestFailedAccounts(c.Request.Context(), requestFailoverKey)
+	if journalErr != nil {
+		h.anthropicStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Account rotation state is unavailable; please retry later", streamStarted)
+		return
+	}
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
@@ -1722,6 +1749,18 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 
+		claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(c.Request.Context(), requestFailoverKey, account)
+		if journalErr != nil || !claimed {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			if journalErr != nil {
+				h.anthropicStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Account rotation state is unavailable; please retry later", streamStarted)
+				return
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
 
@@ -1744,6 +1783,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err)
 		if errors.Is(err, service.ErrModelPricingUnavailable) {
 			h.rejectUnpricedModel(c, streamStarted)
 			return
@@ -1852,7 +1892,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					// 池模式：同账号重试
 					if failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
-						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
+						if openAISameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 							retryFields := appendUpstreamRetryAfterField([]zap.Field{
@@ -1880,7 +1920,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						return
 					}
 					switchCount++
-					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+					if !account.IsOpenAI() && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -1913,6 +1953,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				submitMessagesUsage(result)
 				return
 			}
+		}
+		if err == nil && openAIForwardSucceededForScheduling(result) {
+			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, result.FirstTokenMs)
@@ -3347,7 +3390,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
-	failedAccountIDs := make(map[int64]struct{})
+	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, reqModel, sessionHash, c.Request.URL.Path, firstMessage)
+	failedAccountIDs, journalErr := h.gatewayService.OpenAIRequestFailedAccounts(ctx, requestFailoverKey)
+	if journalErr != nil {
+		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account rotation state is unavailable; please reconnect later")
+		return
+	}
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
@@ -3375,6 +3423,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if ctx.Err() != nil {
 			return false
 		}
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, failoverErr)
 		if failoverErr.ShouldReportAccountScheduleFailure() {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, failoverErr)
 		}
@@ -3394,7 +3443,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 		switchCount++
-		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+		if !account.IsOpenAI() && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
@@ -3683,6 +3732,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if model == "" {
 					model = reqModel
 				}
+				requestFailoverKey = service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, model, sessionHash, c.Request.URL.Path, payload)
+				var journalErr error
+				failedAccountIDs, journalErr = h.gatewayService.OpenAIRequestFailedAccounts(ctx, requestFailoverKey)
+				if journalErr != nil {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account rotation state is unavailable; please reconnect later", journalErr)
+				}
 				// 分组级模型白名单：后续 turn 同样校验客户端模型（省略 model 时
 				// 沿用会话实际生效模型，含 session.update 轮换后的模型），不通过
 				// 则关闭整条连接，与推理强度 deny 一致。实际生效模型始终参与校验；
@@ -3755,6 +3810,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return nil
 				}
 				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
+				claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(ctx, requestFailoverKey, account)
+				if journalErr != nil || !claimed {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account was already attempted or rotation state is unavailable; please reconnect", journalErr)
+				}
 				releaseTurnSlots()
 				// 非首轮 turn 需要重新抢占并发槽位，避免长连接空闲占槽。
 				userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(ctx, subject, apiKey.ID)
@@ -3828,6 +3887,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					cyberMarked && !h.cyberPolicyLogOnly(c, apiKey),
 					turnErr,
 				)
+				h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, turnErr)
 				if turnErr != nil {
 					if result == nil || result.ImageCount <= 0 {
 						return
@@ -3860,6 +3920,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				scheduleModel := turnUpstreamModel
 				if scheduleModel == "" {
 					scheduleModel = turnRequestedModel
+				}
+				if turnErr == nil && openAIForwardSucceededForScheduling(result) {
+					h.gatewayService.ClearOpenAIRequestFailures(ctx, requestFailoverKey)
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 				inboundEndpoint := GetInboundEndpoint(c)
@@ -3898,6 +3961,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			},
 		}
 
+		claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(ctx, requestFailoverKey, account)
+		if journalErr != nil || !claimed {
+			releaseTurnSlots()
+			if journalErr != nil {
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account rotation state is unavailable; please reconnect later")
+				return
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		wsFirstMessage := wsAttemptMessage
 
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
@@ -3931,6 +4004,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return
 				}
 				wsAttemptMessage = nextAttemptMessage
+				h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, failoverErr)
 				if retryCurrentTurn {
 					previousResponseID = ""
 					retryModPayload := retryPayload

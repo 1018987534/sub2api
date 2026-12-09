@@ -1092,11 +1092,28 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				)
 			}
 			if errors.Is(acquireErr, context.DeadlineExceeded) || errors.Is(acquireErr, errOpenAIWSConnQueueFull) {
+				if account.IsOpenAI() && ctx.Err() == nil {
+					return nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable}
+				}
 				return nil, NewOpenAIWSClientCloseError(
 					coderws.StatusTryAgainLater,
 					"upstream websocket is busy, please retry later",
 					acquireErr,
 				)
+			}
+			if account.IsOpenAI() && ctx.Err() == nil {
+				status := http.StatusBadGateway
+				var headers http.Header
+				var body []byte
+				if errors.As(acquireErr, &dialErr) && dialErr != nil {
+					if dialErr.StatusCode > 0 {
+						status = dialErr.StatusCode
+					}
+					headers, body = dialErr.ResponseHeaders, dialErr.ResponseBody
+				}
+				if status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 500 {
+					return nil, s.newOpenAIAccountFailoverError(account, status, headers, body, acquireErr.Error(), false, false)
+				}
 			}
 			return nil, acquireErr
 		}
@@ -1336,6 +1353,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if fallbackReason == openAIWSIngressStagePreviousResponseNotFound {
 					terminateOnRelayedError = true
 				}
+			}
+			if (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(upstreamMessage) {
+				message := extractOpenAISSEErrorMessage(upstreamMessage)
+				if !wroteDownstream {
+					lease.MarkBroken()
+					return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, responseID, upstreamMessage, message, mappedModel, lease.HandshakeHeaders())
+				}
+				s.recordOpenAIStreamUpstreamError(c, account, false, responseID, openAIStreamFailedAfterOutputKind, upstreamMessage, message)
 			}
 			isTokenEvent := isOpenAIWSTokenEvent(eventType)
 			if isTokenEvent {
@@ -1653,7 +1678,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return true
 	}
 	retryIngressTurn := func(relayErr error, turn int, connID string) bool {
-		if !isOpenAIWSIngressTurnRetryable(relayErr) || turnRetry >= 1 {
+		if account.IsOpenAI() || !isOpenAIWSIngressTurnRetryable(relayErr) || turnRetry >= 1 {
 			return false
 		}
 		if isStrictAffinityTurn(currentPayload) {
@@ -2100,8 +2125,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				continue
 			}
 			finalErr := relayErr
-			if unwrapped := errors.Unwrap(relayErr); unwrapped != nil {
-				finalErr = unwrapped
+			if account.IsOpenAI() && isOpenAIWSIngressTurnRetryable(relayErr) {
+				finalErr = &UpstreamFailoverError{StatusCode: http.StatusBadGateway}
+			} else if unwrapped := errors.Unwrap(relayErr); unwrapped != nil {
+				var transportErr *openAIWSIngressTurnError
+				if !errors.As(relayErr, &transportErr) {
+					finalErr = unwrapped
+				}
 			}
 			if hooks != nil && hooks.AfterTurn != nil {
 				hooks.AfterTurn(turn, nil, finalErr)

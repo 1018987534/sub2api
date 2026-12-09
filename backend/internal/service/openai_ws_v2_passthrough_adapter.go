@@ -924,6 +924,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
 			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
 		}
+		if account.IsOpenAI() && ctx.Err() == nil && (statusCode == 0 || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode >= 500) {
+			if statusCode == 0 {
+				statusCode = http.StatusBadGateway
+			}
+			return s.newOpenAIAccountFailoverError(account, statusCode, handshakeHeaders, responseBody, err.Error(), false, false)
+		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}
 	defer func() {
@@ -1172,6 +1178,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
+		if account.IsOpenAI() && ctx.Err() == nil {
+			return &UpstreamFailoverError{StatusCode: http.StatusBadGateway}
+		}
 		return wrapOpenAIWSIngressTurnError(
 			"write_upstream",
 			fmt.Errorf("write first upstream websocket request: %w", firstWriteErr),
@@ -1298,6 +1307,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if context.Cause(ctx) != nil {
 					return
 				}
+				var requestedClose *OpenAIWSClientCloseError
+				if account.IsOpenAI() && completedTurns.Load() == 0 && !exit.WroteDownstream && !errors.As(exit.Err, &requestedClose) && (exit.Stage == "read_upstream" || exit.Stage == "write_upstream") {
+					return
+				}
 				status, reason, ok := openAIWSPassthroughRelayClientClose(exit, int(completedTurns.Load()))
 				if !ok {
 					return
@@ -1322,8 +1335,20 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
-				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
+				isPreOutputFailover := !wroteDownstream && (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(payload)
+				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit && !isPreOutputFailover {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)
+				}
+				if (eventType == "error" || eventType == "response.failed") && !isPreOutputRateLimit && openAIWSStreamEventShouldFailover(payload) {
+					message := extractOpenAISSEErrorMessage(payload)
+					if !wroteDownstream {
+						failoverErr := s.newOpenAIStreamFailoverErrorWithModel(c, account, true, "", payload, message, capturedSessionModel, handshakeHeaders)
+						if completedTurns.Load() > 0 {
+							return newOpenAIWSCurrentTurnFailoverError(failoverErr, nil)
+						}
+						return failoverErr
+					}
+					s.recordOpenAIStreamUpstreamError(c, account, true, "", openAIStreamFailedAfterOutputKind, payload, message)
 				}
 				if eventType != "error" {
 					return nil
@@ -1493,6 +1518,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		relayErr,
 		relayExit.WroteDownstream,
 	)
+	if account.IsOpenAI() && isOpenAIWSIngressTurnRetryable(turnErr) {
+		var failoverErr *UpstreamFailoverError
+		if !errors.As(turnErr, &failoverErr) {
+			turnErr = &UpstreamFailoverError{StatusCode: http.StatusBadGateway}
+			if turnCount > 0 {
+				turnErr = newOpenAIWSCurrentTurnFailoverError(turnErr, nil)
+			}
+		}
+	}
 	if hooks != nil && hooks.AfterTurn != nil {
 		if hooks.TurnStarted != nil {
 			hooks.TurnStarted(turnCount+1, time.Now().Add(-result.Duration))

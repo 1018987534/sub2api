@@ -88,7 +88,7 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
-		return nil, fmt.Errorf("read alpha search response: %w", err)
+		return nil, s.newOpenAIBufferedReadFailoverError(ctx, c, account, resp, err)
 	}
 
 	if resp.StatusCode >= http.StatusBadRequest {
@@ -191,7 +191,7 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
-		return nil, fmt.Errorf("read alpha search responses fallback response: %w", err)
+		return nil, s.newOpenAIBufferedReadFailoverError(ctx, c, account, resp, err)
 	}
 
 	if resp.StatusCode >= http.StatusBadRequest {

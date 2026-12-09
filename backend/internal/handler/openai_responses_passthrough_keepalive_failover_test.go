@@ -75,22 +75,52 @@ func (w *openAIPassthroughKeepaliveWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func newOpenAIPassthroughKeepaliveHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
+type openAIKeepaliveTestOptions struct {
+	poolRetryCount *int
+	accountCount   int
+	cache          service.GatewayCache
+	forceResponses bool
+}
+
+func newOpenAIPassthroughKeepaliveHandler(t *testing.T, upstream service.HTTPUpstream, options ...openAIKeepaliveTestOptions) *OpenAIGatewayHandler {
 	t.Helper()
-	newAccount := func(id int64, priority int) service.Account {
-		return service.Account{
-			ID: id, Name: "passthrough-keepalive", Platform: service.PlatformOpenAI,
-			Type: service.AccountTypeOAuth, Status: service.StatusActive, Schedulable: true,
-			Concurrency: 1, Priority: priority,
-			Credentials: map[string]any{"access_token": "test-token"},
-			Extra:       map[string]any{"openai_passthrough": true},
+	opts := openAIKeepaliveTestOptions{accountCount: 3}
+	if len(options) > 0 {
+		opts = options[0]
+		if opts.accountCount == 0 {
+			opts.accountCount = 3
 		}
 	}
-	accounts := []service.Account{newAccount(1, 0), newAccount(2, 1), newAccount(3, 2)}
+	newAccount := func(id int64, priority int) service.Account {
+		credentials := map[string]any{"access_token": "test-token"}
+		accountType := service.AccountTypeOAuth
+		if opts.poolRetryCount != nil {
+			accountType = service.AccountTypeAPIKey
+			credentials["api_key"] = "test-token"
+			credentials["base_url"] = "https://upstream.example"
+			credentials["pool_mode"] = true
+			credentials["pool_mode_retry_count"] = *opts.poolRetryCount
+		}
+		extra := map[string]any{"openai_passthrough": true}
+		if opts.forceResponses {
+			extra["openai_responses_mode"] = "force_responses"
+		}
+		return service.Account{
+			ID: id, Name: "passthrough-keepalive", Platform: service.PlatformOpenAI,
+			Type: accountType, Status: service.StatusActive, Schedulable: true,
+			Concurrency: 1, Priority: priority,
+			Credentials: credentials,
+			Extra:       extra,
+		}
+	}
+	accounts := make([]service.Account, opts.accountCount)
+	for i := range accounts {
+		accounts[i] = newAccount(int64(i+1), i)
+	}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Gateway.StreamKeepaliveInterval = 1
 	gatewayService := service.NewOpenAIGatewayService(
-		openAIImagesFailoverAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, nil, cfg,
+		openAIImagesFailoverAccountRepo{accounts: accounts}, nil, nil, nil, nil, nil, opts.cache, cfg,
 		nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil,
 	)
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)

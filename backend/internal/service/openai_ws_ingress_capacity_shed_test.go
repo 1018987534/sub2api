@@ -87,6 +87,7 @@ func TestProxyResponsesWebSocketFromClient_RewritesCapacityShedCodeForClient(t *
 			cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 
 			events := make([][]byte, 0, len(tt.upstreamEvents))
+			events = append(events, []byte(`{"type":"response.output_text.delta","delta":"answer"}`))
 			for _, event := range tt.upstreamEvents {
 				events = append(events, append([]byte(nil), event...))
 			}
@@ -162,7 +163,9 @@ func TestProxyResponsesWebSocketFromClient_RewritesCapacityShedCodeForClient(t *
 				if readErr != nil {
 					break
 				}
-				frames = append(frames, string(message))
+				if gjson.GetBytes(message, "type").String() != "response.output_text.delta" {
+					frames = append(frames, string(message))
+				}
 			}
 			// 本轮已终止，主动断开客户端让 ingress 退出 turn 循环。
 			_ = clientConn.CloseNow()
