@@ -29,9 +29,9 @@ func TestLotteryCurrentReadReminders(t *testing.T) {
 			mock.ExpectQuery("FROM lottery_config WHERE id = 1").WillReturnRows(lotteryStatusConfigRows(true))
 			mock.ExpectQuery(`FROM lottery_rounds r WHERE r.status IN \('open','paused'\)`).WillReturnError(sql.ErrNoRows)
 			mock.ExpectQuery(`FROM lottery_rounds r WHERE r.status IN \('drawn','cancelled'\)`).WillReturnError(sql.ErrNoRows)
-			columns := []string{"id", "round_id", "round_no", "email", "amount", "awarded", "joined"}
+			columns := []string{"id", "round_id", "round_no", "email", "amount", "awarded", "joined", "reward_type"}
 			// A public winner must never be interpreted as this user's prize.
-			mock.ExpectQuery("FROM lottery_winners.*ORDER BY").WithArgs(lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows(columns).AddRow(99, 10, 10, "other@example.test", 5, time.Now(), time.Now()))
+			mock.ExpectQuery("FROM lottery_winners.*ORDER BY").WithArgs(lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows(columns).AddRow(99, 10, 10, "other@example.test", 5, time.Now(), time.Now(), "lottery"))
 			mock.ExpectQuery("FROM lottery_winners.*WHERE w.user_id").WithArgs(int64(571), 20).WillReturnRows(sqlmock.NewRows(columns))
 			mock.ExpectQuery("SELECT COALESCE\\(MAX\\(id\\),0\\)").WithArgs(int64(571)).WillReturnRows(sqlmock.NewRows([]string{"latest_winner", "read_round", "read_winner"}).AddRow(tc.latestWinner, 10, tc.readWinner))
 			current, err := NewLotteryService(db, nil, nil).GetCurrent(context.Background(), 571)

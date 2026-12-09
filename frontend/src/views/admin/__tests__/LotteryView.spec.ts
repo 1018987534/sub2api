@@ -21,7 +21,7 @@ vi.mock('vue-i18n', async importOriginal => ({
 const round = { id: 21, round_no: 21, status: 'open', participant_threshold: 50, participant_count: 12, real_participant_count: 12, prize_count: 2, prize_amount: 5, winner_count: 0 }
 const config = { enabled: true, participant_threshold: 50, prize_count: 2, prize_amount: 5 }
 const stubs = {
-  AppLayout: { template: '<div><slot /></div>' }, Icon: true, LotteryParticipantsDialog: true,
+  AppLayout: { template: '<div><slot /></div>' }, Icon: true, LotteryParticipantsDialog: true, GoodStudentRewardPanel: true,
   ConfirmDialog: { props: ['show'], template: '<button v-if="show" data-testid="confirm" @click="$emit(\'confirm\')">confirm</button>' }
 }
 function button(wrapper: ReturnType<typeof mount>, text: string) {

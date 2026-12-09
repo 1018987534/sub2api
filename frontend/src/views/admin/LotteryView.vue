@@ -8,6 +8,7 @@
 
       <div v-if="loading" class="card flex justify-center py-16"><div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-500 border-t-transparent"></div></div>
       <template v-else>
+        <GoodStudentRewardPanel />
         <form class="space-y-6" @submit.prevent="save">
           <section class="card p-5 sm:p-6">
             <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.lottery.enabled') }}</h2><p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('admin.lottery.enabledHint') }}</p></div><label class="inline-flex cursor-pointer items-center gap-3"><input v-model="form.enabled" type="checkbox" class="h-5 w-5 rounded border-gray-300 text-primary-600 focus:ring-primary-500" /><span class="text-sm font-medium text-gray-700 dark:text-gray-200">{{ form.enabled ? t('common.enabled') : t('common.disabled') }}</span></label></div>
@@ -79,6 +80,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import LotteryParticipantsDialog from '@/components/lottery/LotteryParticipantsDialog.vue'
+import GoodStudentRewardPanel from '@/components/lottery/GoodStudentRewardPanel.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import lotteryAPI, { type LotteryConfig, type LotteryRound } from '@/api/lottery'
 import { useAppStore } from '@/stores/app'
@@ -178,7 +180,7 @@ async function updatePrizeCount(round: LotteryRound): Promise<void> {
 async function draw(round: LotteryRound): Promise<void> {
   if (roundBusy.value) return
   drawingId.value = round.id
-  try { const result = await lotteryAPI.drawRound(round.id); const index = rounds.value.findIndex((item) => item.id === round.id); if (index >= 0) rounds.value[index] = result.round; if (result.next_round) { prizeCountDrafts[result.next_round.id] = result.next_round.prize_count; progressDrafts[result.next_round.id] = result.next_round.participant_count; rounds.value.unshift(result.next_round) }; appStore.showSuccess(t('admin.lottery.drawn')) }
+  try { const result = await lotteryAPI.drawRound(round.id); const index = rounds.value.findIndex((item) => item.id === round.id); if (index >= 0) rounds.value[index] = result.round; if (result.next_round) { prizeCountDrafts[result.next_round.id] = result.next_round.prize_count; progressDrafts[result.next_round.id] = result.next_round.participant_count; rounds.value.unshift(result.next_round) } appStore.showSuccess(t('admin.lottery.drawn')) }
   catch (error) { appStore.showError(extractApiErrorMessage(error, t('admin.lottery.loadFailed'))) }
   finally { drawingId.value = null }
 }

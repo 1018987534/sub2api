@@ -117,9 +117,9 @@ func TestLotteryRecentWinnerFeedIncludesMultipleRoundsAtBoundedLimit(t *testing.
 	now := time.Date(2026, 8, 29, 13, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(`ORDER BY w\.awarded_at DESC,w\.id DESC LIMIT \$1`).
 		WithArgs(lotteryRecentWinnerLimit).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "round_id", "round_no", "email_snapshot", "prize_amount", "awarded_at", "joined_at"}).
-			AddRow(1, 2, 2, "first@example.com", 5.0, now, now.Add(-time.Hour)).
-			AddRow(2, 1, 1, "second@example.com", 5.0, now.Add(-2*time.Hour), now.Add(-3*time.Hour)))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "round_id", "round_no", "email_snapshot", "prize_amount", "awarded_at", "joined_at", "reward_type"}).
+			AddRow(1, 2, 2, "first@example.com", 5.0, now, now.Add(-time.Hour), "lottery").
+			AddRow(2, 1, 1, "second@example.com", 5.0, now.Add(-2*time.Hour), now.Add(-3*time.Hour), "lottery"))
 
 	lottery := NewLotteryService(db, nil, nil)
 	winners, err := lottery.listWinners(context.Background(), 0, lotteryRecentWinnerLimit)

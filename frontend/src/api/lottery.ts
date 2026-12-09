@@ -38,6 +38,7 @@ export interface LotteryRound {
 }
 
 export interface LotteryWinner {
+  reward_type?: 'lottery' | 'good_student'
   id: number
   round_id: number
   round_no: number
@@ -100,7 +101,18 @@ export interface LotteryCaptchaProof {
   tencent_captcha_randstr?: string
 }
 
+export interface GoodStudentRewardResult {
+  request_id: string
+  awarded_count: number
+  total_amount: number
+  replayed: boolean
+}
+
 export const lotteryAPI = {
+  async awardGoodStudents(payload: { request_id: string; user_ids: number[]; amount: number }) {
+    const { data } = await apiClient.post<GoodStudentRewardResult>('/admin/lottery/rewards', payload)
+    return data
+  },
   async getAnnouncement() {
     const { data } = await apiClient.get<LotteryAnnouncement>('/lottery/announcement')
     return data

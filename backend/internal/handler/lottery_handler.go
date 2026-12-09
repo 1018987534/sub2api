@@ -42,6 +42,29 @@ type lotteryStatusRequest struct {
 	Status string `json:"status"`
 }
 
+func (h *LotteryHandler) AdminAwardGoodStudents(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var req struct {
+		RequestID string  `json:"request_id" binding:"required"`
+		UserIDs   []int64 `json:"user_ids" binding:"required,min=1,max=100,dive,gt=0"`
+		Amount    float64 `json:"amount" binding:"required,gt=0,lte=1000000"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid reward request")
+		return
+	}
+	result, err := h.service.AwardGoodStudents(c.Request.Context(), subject.UserID, req.RequestID, req.UserIDs, req.Amount)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 func (h *LotteryHandler) Current(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {

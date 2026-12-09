@@ -62,7 +62,7 @@
             <div v-else class="space-y-3 lg:space-y-1">
               <div v-for="(group, groupIndex) in visibleRecentWinnerGroups" :key="groupIndex" class="lottery-winner-group space-y-3 lg:space-y-1" :class="{ 'lottery-previous-round-frame': group.highlighted }" :data-lottery-previous-round="group.highlighted ? 'true' : undefined">
                 <div v-for="winner in group.winners" :key="winner.id" class="lottery-winner-row flex items-center justify-between rounded-lg bg-gray-50 p-3 dark:bg-dark-800 lg:h-9 lg:px-3 lg:py-0">
-                  <div class="min-w-0 lg:flex lg:items-center lg:gap-2"><p class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ winner.email }}</p><p class="lottery-round-badge lg:shrink-0 lg:whitespace-nowrap">{{ t('lottery.roundLabel', { round: winner.round_no }) }}</p></div>
+                  <div class="min-w-0 lg:flex lg:items-center lg:gap-2"><p class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ winner.email }}</p><p class="lottery-round-badge lg:shrink-0 lg:whitespace-nowrap">{{ rewardLabel(winner) }}</p></div>
                   <p class="ml-3 shrink-0 text-sm font-semibold text-emerald-600 dark:text-emerald-400">+{{ money(winner.prize_amount) }}</p>
                 </div>
               </div>
@@ -75,7 +75,7 @@
         <div v-if="!current?.my_recent_winners.length" class="px-6 py-8 text-center text-sm text-gray-500 dark:text-gray-400">{{ t('common.noData') }}</div>
         <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
           <li v-for="winner in current.my_recent_winners" :key="winner.id" class="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div class="min-w-0"><p class="lottery-round-badge">{{ t('lottery.roundLabel', { round: winner.round_no }) }}</p><p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ t('lottery.awardedAt', { time: date(winner.awarded_at) }) }}</p></div>
+            <div class="min-w-0"><p class="lottery-round-badge">{{ rewardLabel(winner) }}</p><p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ t('lottery.awardedAt', { time: date(winner.awarded_at) }) }}</p></div>
             <div class="flex shrink-0 items-center justify-between gap-4 sm:block sm:text-right"><p class="text-sm font-semibold text-emerald-600 dark:text-emerald-400">+{{ money(winner.prize_amount) }}</p><p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ t('lottery.rewardCredited') }}</p></div>
           </li>
         </ul>
@@ -171,6 +171,7 @@ const previousRoundNo = computed<number | null>(() => {
   const currentRoundNo = Number(current.value?.current_round?.round_no)
   if (!Number.isSafeInteger(currentRoundNo)) return null
   const previousRoundNos = (current.value?.recent_winners ?? [])
+    .filter((winner) => winner.reward_type !== 'good_student')
     .map((winner) => Number(winner.round_no))
     .filter((roundNo) => Number.isSafeInteger(roundNo) && roundNo < currentRoundNo)
   return previousRoundNos.length > 0 ? Math.max(...previousRoundNos) : null
@@ -190,6 +191,9 @@ const visibleRecentWinnerGroups = computed<Array<{ highlighted: boolean; winners
 })
 
 function money(value: number): string { return `${Number(value || 0).toFixed(2)} coins` }
+function rewardLabel(winner: LotteryWinner): string {
+  return winner.reward_type === 'good_student' ? t('lottery.goodStudentReward') : t('lottery.roundLabel', { round: winner.round_no })
+}
 function date(value: string): string {
   return new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
 }

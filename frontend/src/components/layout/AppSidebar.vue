@@ -322,7 +322,7 @@ async function refreshLotteryAvailability() {
         await appStore.fetchPublicSettings(true)
       }
       if (!sidebarPollingActive || generation !== lotteryRequestGeneration) return
-      lotteryWon.value = current.enabled && current.unread_winner_id > 0
+      lotteryWon.value = current.unread_winner_id > 0
       lotteryAvailable.value = Boolean(
         current.enabled &&
         current.current_round_unread &&
@@ -869,7 +869,7 @@ const purchaseNavLabel = computed(() => {
   }
 })
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
-const flagLottery = makeSidebarFlag(FeatureFlags.lottery)
+const flagLottery = () => authStore.isAuthenticated
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagUserSubscriptionsMenu = () => flagSubscription() && appStore.cachedPublicSettings?.hide_user_subscriptions_menu !== true
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)

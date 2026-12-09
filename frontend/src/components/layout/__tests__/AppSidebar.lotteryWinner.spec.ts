@@ -60,6 +60,13 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.clearAllTimers(); vi.useRealTimers() })
 
 describe('AppSidebar lottery winner badge', () => {
+  it('keeps the prize badge for a direct reward while the lottery is disabled', async () => {
+    state.lottery.mockResolvedValue({ ...current(true), enabled: false, current_round: null })
+    const view = render()
+    await flushPromises()
+    expect(view.get('a[href="/lottery"] [role="status"]').text()).toBe('奖')
+    expect(view.find('a[href="/admin/lottery"] [role="status"]').exists()).toBe(false)
+  })
   it.each([true, false])('marks personal winnings for admin=%s even after the round is drawn', async admin => {
     state.auth.isAdmin = admin
     state.lottery.mockResolvedValue(current(true))

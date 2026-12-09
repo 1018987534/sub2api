@@ -435,7 +435,7 @@ const isAdminAdjustment = (type: string) => {
 
 const getHistoryItemTitle = (item: RedeemHistoryItem) => {
   if (item.type === 'lottery_reward') {
-    return t('redeem.balanceAddedLottery')
+    return item.lottery_round_no ? t('redeem.balanceAddedLottery') : t('lottery.goodStudentReward')
   } else if (item.type === 'balance') {
     return t('redeem.balanceAddedRedeem')
   } else if (item.type === 'admin_balance') {

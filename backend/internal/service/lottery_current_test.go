@@ -25,9 +25,9 @@ func TestLotteryCurrentPreservesCompletedRound(t *testing.T) {
 				sqlmock.NewRows([]string{"id", "number", "status", "threshold", "prizes", "amount", "draw", "next", "recharge", "minimum", "age", "recent", "participants", "manual", "real", "winners", "ips", "started", "drawn", "updated"}).
 					AddRow(10, 10, "drawn", 50, 2, 5, "auto", "manual", false, 0, 0, 0, 50, 0, 50, 2, 50, now, now, now))
 			mock.ExpectQuery("SELECT EXISTS").WithArgs(int64(10), int64(7)).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(joined))
-			columns := []string{"id", "round_id", "round_no", "email", "amount", "awarded", "joined"}
-			mock.ExpectQuery("FROM lottery_winners.*ORDER BY").WithArgs(lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 10, 10, "winner@example.com", 5, now, now))
-			mock.ExpectQuery("FROM lottery_winners.*WHERE w.user_id").WithArgs(int64(7), 20).WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 10, 10, "winner@example.com", 5, now, now))
+			columns := []string{"id", "round_id", "round_no", "email", "amount", "awarded", "joined", "reward_type"}
+			mock.ExpectQuery("FROM lottery_winners.*ORDER BY").WithArgs(lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 10, 10, "winner@example.com", 5, now, now, "lottery"))
+			mock.ExpectQuery("FROM lottery_winners.*WHERE w.user_id").WithArgs(int64(7), 20).WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 10, 10, "winner@example.com", 5, now, now, "lottery"))
 			mock.ExpectQuery("SELECT COALESCE\\(MAX\\(id\\),0\\)").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"latest_winner", "read_round", "read_winner"}).AddRow(1, 0, 0))
 
 			current, err := NewLotteryService(db, nil, nil).GetCurrent(context.Background(), 7)
@@ -55,7 +55,7 @@ func TestLotteryCurrentWithoutAnyRound(t *testing.T) {
 		sqlmock.NewRows([]string{"enabled", "threshold", "prizes", "amount", "draw", "next", "recharge", "minimum", "age", "recent", "updated"}).AddRow(true, 50, 2, 5, "auto", "manual", false, 0, 0, 0, time.Now()))
 	mock.ExpectQuery(`FROM lottery_rounds r WHERE r.status IN \('open','paused'\)`).WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(`FROM lottery_rounds r WHERE r.status IN \('drawn','cancelled'\) ORDER BY r.round_no DESC LIMIT 1`).WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery("FROM lottery_winners").WithArgs(lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows([]string{"id", "round_id", "round_no", "email", "amount", "awarded", "joined"}))
+	mock.ExpectQuery("FROM lottery_winners").WithArgs(lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows([]string{"id", "round_id", "round_no", "email", "amount", "awarded", "joined", "reward_type"}))
 	current, err := NewLotteryService(db, nil, nil).GetCurrent(context.Background(), 0)
 	require.NoError(t, err)
 	require.Nil(t, current.CurrentRound)

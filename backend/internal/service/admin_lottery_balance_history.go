@@ -42,10 +42,10 @@ func listLotteryBalanceHistory(ctx context.Context, client *dbent.Client, userID
 	}
 
 	rows, err := client.QueryContext(ctx, `
-SELECT l.id, r.round_no, l.amount::double precision,
+SELECT l.id, COALESCE(r.round_no,0), l.amount::double precision,
        l.balance_before::double precision, l.balance_after::double precision, l.created_at
 FROM lottery_balance_ledger l
-JOIN lottery_rounds r ON r.id = l.round_id
+LEFT JOIN lottery_rounds r ON r.id = l.round_id
 WHERE l.user_id = $1
 ORDER BY l.created_at DESC, l.id DESC
 OFFSET $2 LIMIT $3`, userID, offset, limit)
@@ -67,6 +67,9 @@ OFFSET $2 LIMIT $3`, userID, offset, limit)
 			Value: amount, Status: StatusUsed, UsedBy: &userID, UsedAt: &awardedAt, CreatedAt: awardedAt,
 			LotteryRoundNo: roundNo, BalanceBefore: &before, BalanceAfter: &after,
 		})
+		if roundNo == 0 {
+			codes[len(codes)-1].Notes = GoodStudentRewardTitle
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err

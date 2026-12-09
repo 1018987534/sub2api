@@ -99,6 +99,17 @@ beforeEach(() => {
 })
 
 describe('LotteryView login captcha', () => {
+  it('shows Good Student Rewards and acknowledges the prize with no active lottery', async () => {
+    const reward = { ...winner(77, 0), reward_type: 'good_student', prize_amount: 7.25 }
+    getCurrent.mockResolvedValue({ enabled: false, current_round: null, joined: false, eligibility: { eligible: false }, recent_winners: [reward], my_recent_winners: [reward], unread_winner_id: 77, current_round_unread: false })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('lottery.goodStudentReward')
+    expect(wrapper.get('[data-testid=my-winners-section]').text()).toContain('7.25 coins')
+    expect(markRead).toHaveBeenCalledWith(0, 77)
+    expect(join).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   function mountView() { return mount(LotteryView, { global: { stubs } }) }
 
   it('uses the login Tencent configuration and proof', async () => {

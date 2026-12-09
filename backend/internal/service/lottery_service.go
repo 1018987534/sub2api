@@ -93,6 +93,7 @@ type LotteryPublicRound struct {
 }
 
 type LotteryWinner struct {
+	RewardType     string    `json:"reward_type"`
 	ID             int64     `json:"id"`
 	RoundID        int64     `json:"round_id"`
 	RoundNo        int64     `json:"round_no"`
@@ -435,33 +436,32 @@ func (s *LotteryService) GetCurrent(ctx context.Context, userID int64) (LotteryC
 		return LotteryCurrent{}, err
 	}
 	out := LotteryCurrent{Enabled: cfg.Enabled, RecentWinners: []LotteryWinner{}, MyRecentWinners: []LotteryWinner{}}
-	if !cfg.Enabled {
-		return out, nil
-	}
-	round, err := scanLotteryRound(s.db.QueryRowContext(ctx, `SELECT `+lotteryRoundColumns+` FROM lottery_rounds r WHERE r.status IN ('open','paused')`))
-	if errors.Is(err, sql.ErrNoRows) {
-		// Keep the latest completed round visible while the next round is pending.
-		round, err = scanLotteryRound(s.db.QueryRowContext(ctx, `SELECT `+lotteryRoundColumns+` FROM lottery_rounds r WHERE r.status IN ('drawn','cancelled') ORDER BY r.round_no DESC LIMIT 1`))
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return LotteryCurrent{}, err
-	}
-	if err == nil {
-		publicRound := toLotteryPublicRound(round)
-		out.CurrentRound = &publicRound
-		if userID > 0 {
-			out.Joined, err = s.hasJoined(ctx, round.ID, userID)
-			if err != nil {
-				return LotteryCurrent{}, err
-			}
-			if round.Status == LotteryRoundStatusOpen {
-				out.Eligibility, err = s.checkEligibility(ctx, userID, round)
+	if cfg.Enabled {
+		round, err := scanLotteryRound(s.db.QueryRowContext(ctx, `SELECT `+lotteryRoundColumns+` FROM lottery_rounds r WHERE r.status IN ('open','paused')`))
+		if errors.Is(err, sql.ErrNoRows) {
+			// Keep the latest completed round visible while the next round is pending.
+			round, err = scanLotteryRound(s.db.QueryRowContext(ctx, `SELECT `+lotteryRoundColumns+` FROM lottery_rounds r WHERE r.status IN ('drawn','cancelled') ORDER BY r.round_no DESC LIMIT 1`))
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return LotteryCurrent{}, err
+		}
+		if err == nil {
+			publicRound := toLotteryPublicRound(round)
+			out.CurrentRound = &publicRound
+			if userID > 0 {
+				out.Joined, err = s.hasJoined(ctx, round.ID, userID)
 				if err != nil {
 					return LotteryCurrent{}, err
 				}
-				if out.Joined {
-					out.Eligibility.Eligible = true
-					out.Eligibility.Reason = ""
+				if round.Status == LotteryRoundStatusOpen {
+					out.Eligibility, err = s.checkEligibility(ctx, userID, round)
+					if err != nil {
+						return LotteryCurrent{}, err
+					}
+					if out.Joined {
+						out.Eligibility.Eligible = true
+						out.Eligibility.Reason = ""
+					}
 				}
 			}
 		}
@@ -515,10 +515,17 @@ func (s *LotteryService) GetAnnouncement(ctx context.Context) (LotteryAnnounceme
 	if err != nil {
 		return LotteryAnnouncement{}, err
 	}
+	// Keep round-based external notifiers on lottery prizes only.
+	winners := make([]LotteryWinner, 0, len(current.RecentWinners))
+	for _, winner := range current.RecentWinners {
+		if winner.RewardType != GoodStudentRewardType {
+			winners = append(winners, winner)
+		}
+	}
 	return LotteryAnnouncement{
 		Enabled:       current.Enabled,
 		CurrentRound:  current.CurrentRound,
-		RecentWinners: current.RecentWinners,
+		RecentWinners: winners,
 	}, nil
 }
 
@@ -905,7 +912,7 @@ func (s *LotteryService) ListPublicRounds(ctx context.Context, page, pageSize in
 }
 
 func (s *LotteryService) listWinners(ctx context.Context, userID int64, limit int) ([]LotteryWinner, error) {
-	query := `SELECT w.id,w.round_id,r.round_no,w.email_snapshot,w.prize_amount,w.awarded_at,p.joined_at FROM lottery_winners w JOIN lottery_rounds r ON r.id=w.round_id JOIN lottery_participants p ON p.id=w.participant_id`
+	query := `SELECT w.id,COALESCE(w.round_id,0),COALESCE(r.round_no,0),w.email_snapshot,w.prize_amount,w.awarded_at,COALESCE(p.joined_at,w.awarded_at),w.reward_type FROM lottery_winners w LEFT JOIN lottery_rounds r ON r.id=w.round_id LEFT JOIN lottery_participants p ON p.id=w.participant_id`
 	args := []any{}
 	if userID > 0 {
 		query += ` WHERE w.user_id=$1`
@@ -921,7 +928,7 @@ func (s *LotteryService) listWinners(ctx context.Context, userID int64, limit in
 	items := make([]LotteryWinner, 0, limit)
 	for rows.Next() {
 		var winner LotteryWinner
-		if err := rows.Scan(&winner.ID, &winner.RoundID, &winner.RoundNo, &winner.Email, &winner.PrizeAmount, &winner.AwardedAt, &winner.ParticipatedAt); err != nil {
+		if err := rows.Scan(&winner.ID, &winner.RoundID, &winner.RoundNo, &winner.Email, &winner.PrizeAmount, &winner.AwardedAt, &winner.ParticipatedAt, &winner.RewardType); err != nil {
 			return nil, err
 		}
 		winner.Email = MaskLotteryEmail(winner.Email)
@@ -951,6 +958,7 @@ func (s *LotteryService) listWinnersForRound(ctx context.Context, roundID int64,
 		if err := rows.Scan(&winner.ID, &winner.RoundID, &winner.RoundNo, &winner.Email, &winner.PrizeAmount, &winner.AwardedAt, &winner.ParticipatedAt); err != nil {
 			return nil, err
 		}
+		winner.RewardType = "lottery"
 		winner.Email = MaskLotteryEmail(winner.Email)
 		items = append(items, winner)
 	}
@@ -1056,7 +1064,7 @@ func (s *LotteryService) drawRoundTx(ctx context.Context, tx *sql.Tx, roundID in
 		if _, err := tx.ExecContext(ctx, `INSERT INTO lottery_balance_ledger (winner_id,round_id,user_id,amount,balance_before,balance_after,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`, winnerID, round.ID, candidate.userID, round.PrizeAmount, before, after, now); err != nil {
 			return LotteryDrawResult{}, nil, err
 		}
-		winners = append(winners, LotteryWinner{ID: winnerID, RoundID: round.ID, RoundNo: round.RoundNo, Email: MaskLotteryEmail(candidate.email), PrizeAmount: round.PrizeAmount, AwardedAt: now, ParticipatedAt: candidate.joinedAt})
+		winners = append(winners, LotteryWinner{RewardType: "lottery", ID: winnerID, RoundID: round.ID, RoundNo: round.RoundNo, Email: MaskLotteryEmail(candidate.email), PrizeAmount: round.PrizeAmount, AwardedAt: now, ParticipatedAt: candidate.joinedAt})
 		winnerIDs = append(winnerIDs, candidate.userID)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE lottery_rounds SET status='drawn',winner_count=$2,drawn_at=$3,updated_at=$3 WHERE id=$1`, round.ID, len(winners), now); err != nil {

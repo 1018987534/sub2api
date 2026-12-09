@@ -137,7 +137,7 @@
                 v-if="item.type === 'lottery_reward'"
                 class="text-xs text-gray-400 dark:text-dark-500"
               >
-                {{ t('lottery.roundLabel', { round: item.lottery_round_no }) }}
+                {{ item.lottery_round_no ? t('lottery.roundLabel', { round: item.lottery_round_no }) : t('lottery.goodStudentReward') }}
               </p>
               <p
                 v-else-if="isAdminType(item.type)"
@@ -316,7 +316,7 @@ const getItemTitle = (item: BalanceHistoryItem) => {
     case 'affiliate_balance':
       return t('redeem.balanceAddedAffiliate')
     case 'lottery_reward':
-      return t('admin.users.typeLotteryReward')
+      return item.lottery_round_no ? t('admin.users.typeLotteryReward') : t('lottery.goodStudentReward')
     case 'admin_balance':
       return item.value >= 0 ? t('redeem.balanceAddedAdmin') : t('redeem.balanceDeductedAdmin')
     case 'concurrency':
