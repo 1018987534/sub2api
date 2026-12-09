@@ -504,6 +504,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 	}
 
+	escapedStickyAccountID := int64(0)
 	if !req.StickyWeighted {
 		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
 		if err != nil {
@@ -518,6 +519,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 		if escapedSticky {
 			req.PreserveStickyBinding = true
+			escapedStickyAccountID = req.StickyAccountID
 		}
 	} else if req.FirstTokenPriority && s.shouldUseFirstTokenDefaultSticky(ctx, req) {
 		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
@@ -533,10 +535,28 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 		if escapedSticky {
 			req.PreserveStickyBinding = true
+			escapedStickyAccountID = req.StickyAccountID
 		}
 	}
 
-	selection, candidateCount, topK, loadSkew, err := s.selectByLoadBalance(ctx, req)
+	loadBalanceReq := req
+	if escapedStickyAccountID > 0 {
+		// A health escape must survive weighted affinity and total-duration
+		// ordering. Try other eligible accounts first, without pausing the
+		// account globally or mutating the caller's failed-account set.
+		loadBalanceReq.ExcludedIDs = cloneExcludedAccountIDs(req.ExcludedIDs)
+		if loadBalanceReq.ExcludedIDs == nil {
+			loadBalanceReq.ExcludedIDs = make(map[int64]struct{})
+		}
+		loadBalanceReq.ExcludedIDs[escapedStickyAccountID] = struct{}{}
+	}
+	selection, candidateCount, topK, loadSkew, err := s.selectByLoadBalance(ctx, loadBalanceReq)
+	if escapedStickyAccountID > 0 && selection == nil &&
+		(err == nil || errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrNoAvailableCompactAccounts)) {
+		// With no usable alternative, retain the original last-resort attempt.
+		// Rechecks still enforce model, group, privacy and quota restrictions.
+		selection, candidateCount, topK, loadSkew, err = s.selectByLoadBalance(ctx, req)
+	}
 	decision.Layer = openAIAccountScheduleLayerLoadBalance
 	decision.CandidateCount = candidateCount
 	decision.TopK = topK

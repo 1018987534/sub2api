@@ -24,6 +24,31 @@ import (
 
 const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
 
+// An upstream gateway may return the same account-local capability error that
+// our local conversion guard emits. Read only its error envelope, not echoes.
+func openAIUpstreamResponsesToolsUnsupportedMessage(body []byte) string {
+	if !gjson.ValidBytes(body) {
+		return ""
+	}
+	for _, path := range []string{"error", "response.error"} {
+		message := strings.TrimSpace(gjson.GetBytes(body, path+".message").String())
+		const suffix = " requires Responses for tool calls; this account only supports Chat Completions"
+		if strings.HasSuffix(message, suffix) && openai.RequiresResponsesForToolCalls(strings.TrimSuffix(message, suffix)) {
+			return message
+		}
+	}
+	return ""
+}
+
+func newOpenAIResponsesToolsUnsupportedFailover(message string, body []byte, headers http.Header) *UpstreamFailoverError {
+	return &UpstreamFailoverError{
+		StatusCode: http.StatusBadRequest, ResponseBody: body, ResponseHeaders: headers.Clone(),
+		Stage: GatewayFailureStageRequestCompatibility, Scope: GatewayFailureScopeRequest,
+		Reason: OpenAIResponsesToolsUnsupportedReason, NextAccountAction: NextAccountRetry,
+		ClientStatusCode: http.StatusBadRequest, ClientMessage: message,
+	}
+}
+
 // forwardResponsesViaRawChatCompletions serves /v1/responses clients through an
 // upstream that only supports /v1/chat/completions.
 func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(

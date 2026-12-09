@@ -24,7 +24,16 @@ type unavailableRetryUpstream struct {
 	calls    []int64
 	requests [][]byte
 	cancel   context.CancelFunc
+	statuses []int
 }
+
+const unavailableWhitespacePreamble = "event: response.created\n" +
+	"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_placeholder\"}}\n\n" +
+	"data: {\"type\":\"response.output_text.delta\",\"delta\":\" \"}\n\n" +
+	"data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_placeholder\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\" \"}]}}\n\n"
+
+const unavailableHTTP2Frame = "event: response.failed\n" +
+	"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"upstream_http2_stream_error\",\"message\":\"Upstream HTTP/2 stream failed\"}}}\n\n"
 
 func (u *unavailableRetryUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
 	body, err := io.ReadAll(req.Body)
@@ -36,7 +45,40 @@ func (u *unavailableRetryUpstream) Do(req *http.Request, _ string, accountID int
 	if u.cancel != nil {
 		u.cancel()
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(u.bodies[len(u.calls)-1]))}, nil
+	status := http.StatusOK
+	if len(u.statuses) >= len(u.calls) {
+		status = u.statuses[len(u.calls)-1]
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(u.bodies[len(u.calls)-1]))}, nil
+}
+
+func TestOpenAIResponsesUpstreamToolsCapabilityRetry(t *testing.T) {
+	const capabilityError = "{\"type\":\"invalid_request_error\",\"message\":\"gpt-6.1-sol requires Responses for tool calls; this account only supports Chat Completions\"}"
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"http", "{\"error\":" + capabilityError + "}", http.StatusBadRequest},
+		{"sse", "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":" + capabilityError + "}}\n\n", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &unavailableRetryUpstream{bodies: []string{tc.body, openAIPassthroughKeepaliveSuccessSSE}, statuses: []int{tc.status, http.StatusOK}}
+			h := newOpenAIPassthroughKeepaliveHandler(t, upstream)
+			h.maxAccountSwitches = 50
+			c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+			c.Request.Body = io.NopCloser(strings.NewReader("{\"model\":\"gpt-6.1-sol\",\"stream\":true,\"reasoning\":{\"effort\":\"max\"},\"input\":\"hello\"}"))
+			h.Responses(c)
+			require.Equal(t, []int64{1, 2}, upstream.calls)
+			require.Contains(t, rec.Body.String(), "response.completed")
+			require.NotContains(t, rec.Body.String(), "requires Responses")
+			require.NotContains(t, rec.Body.String(), "response.failed")
+			for _, request := range upstream.requests {
+				require.Equal(t, "gpt-6.1-sol", gjson.GetBytes(request, "model").String())
+				require.Equal(t, "max", gjson.GetBytes(request, "reasoning.effort").String())
+				require.JSONEq(t, string(upstream.requests[0]), string(request))
+			}
+		})
+	}
 }
 
 func TestOpenAIResponsesTemporaryUnavailableRetry(t *testing.T) {
@@ -49,6 +91,9 @@ func TestOpenAIResponsesTemporaryUnavailableRetry(t *testing.T) {
 		completed bool
 	}{
 		{"next_account_succeeds", []string{unavailableRetryFrame, openAIPassthroughKeepaliveSuccessSSE}, 2, false, []int64{1, 2}, true},
+		{"whitespace_then_temporary", []string{unavailableWhitespacePreamble + unavailableRetryFrame, openAIPassthroughKeepaliveSuccessSSE}, 50, false, []int64{1, 2}, true},
+		{"whitespace_then_http2", []string{unavailableWhitespacePreamble + unavailableHTTP2Frame, openAIPassthroughKeepaliveSuccessSSE}, 50, false, []int64{1, 2}, true},
+		{"whitespace_then_eof", []string{unavailableWhitespacePreamble, openAIPassthroughKeepaliveSuccessSSE}, 50, false, []int64{1, 2}, true},
 		{"switch_limit_exhausted", []string{unavailableRetryFrame, unavailableRetryFrame, openAIPassthroughKeepaliveSuccessSSE}, 1, false, []int64{1, 2}, false},
 		{"no_more_candidates", []string{unavailableRetryFrame, unavailableRetryFrame, unavailableRetryFrame}, 50, false, []int64{1, 2, 3}, false},
 		{"client_canceled", []string{unavailableRetryFrame, openAIPassthroughKeepaliveSuccessSSE}, 2, true, []int64{1}, false},
@@ -79,6 +124,8 @@ func TestOpenAIResponsesTemporaryUnavailableRetry(t *testing.T) {
 			if tc.completed {
 				require.NotContains(t, rec.Body.String(), "response.failed")
 				require.NotContains(t, rec.Body.String(), "temporarily unavailable")
+				require.NotContains(t, rec.Body.String(), "msg_placeholder")
+				require.NotContains(t, rec.Body.String(), "resp_placeholder")
 			}
 			if !tc.completed && !tc.cancel {
 				require.NotEmpty(t, rec.Body.String(), "exhaustion must return a terminal error")

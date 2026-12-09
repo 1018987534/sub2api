@@ -762,6 +762,9 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isOpenAIContextWindowError("", responseBody) {
 		return false
 	}
+	if statusCode == http.StatusBadRequest && openAIUpstreamResponsesToolsUnsupportedMessage(responseBody) != "" {
+		return true
+	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
 		return true
 	}
@@ -1053,7 +1056,11 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 	reqModel, _, _ := extractOpenAIRequestMetaFromBody(requestBody)
 	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
 	shouldDisable := false
-	if !IsOpenAIAccountRequestRejection(resp.StatusCode, body) {
+	toolsCapabilityMessage := ""
+	if resp.StatusCode == http.StatusBadRequest {
+		toolsCapabilityMessage = openAIUpstreamResponsesToolsUnsupportedMessage(body)
+	}
+	if toolsCapabilityMessage == "" && !IsOpenAIAccountRequestRejection(resp.StatusCode, body) {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
 	}
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1070,6 +1077,9 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		Detail:               upstreamDetail,
 		UpstreamResponseBody: upstreamDetail,
 	})
+	if toolsCapabilityMessage != "" {
+		return newOpenAIResponsesToolsUnsupportedFailover(toolsCapabilityMessage, body, resp.Header)
+	}
 	return s.newOpenAIAccountFailoverError(
 		account,
 		resp.StatusCode,
@@ -1308,9 +1318,14 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 	}
 
 	switch strings.TrimSpace(eventType) {
-	case "response.output_item.added":
+	case "response.output_item.added", "response.output_item.done":
 		item := gjson.GetBytes(payload, "item")
 		if !item.Exists() || !item.IsObject() {
+			return true
+		}
+		// Completed tools and opaque reasoning commit the attempt even without
+		// visible text. A completed whitespace-only message is still preamble.
+		if eventType == "response.output_item.done" && strings.TrimSpace(item.Get("type").String()) != "message" {
 			return true
 		}
 		switch strings.TrimSpace(item.Get("type").String()) {
@@ -1323,7 +1338,7 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 				return false
 			}
 			for _, part := range summary.Array() {
-				if strings.TrimSpace(part.Get("type").String()) != "summary_text" || part.Get("text").String() != "" {
+				if strings.TrimSpace(part.Get("type").String()) != "summary_text" || strings.TrimSpace(part.Get("text").String()) != "" {
 					return true
 				}
 			}
@@ -1336,11 +1351,11 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 			for _, part := range content.Array() {
 				switch strings.TrimSpace(part.Get("type").String()) {
 				case "output_text":
-					if part.Get("text").String() != "" {
+					if strings.TrimSpace(part.Get("text").String()) != "" {
 						return true
 					}
 				case "refusal":
-					if part.Get("refusal").String() != "" {
+					if strings.TrimSpace(part.Get("refusal").String()) != "" {
 						return true
 					}
 				default:
@@ -1364,9 +1379,9 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 		}
 		switch strings.TrimSpace(part.Get("type").String()) {
 		case "output_text":
-			return part.Get("text").String() != ""
+			return strings.TrimSpace(part.Get("text").String()) != ""
 		case "refusal":
-			return part.Get("refusal").String() != ""
+			return strings.TrimSpace(part.Get("refusal").String()) != ""
 		default:
 			return true
 		}
@@ -1375,7 +1390,7 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 		if !part.Exists() || !part.IsObject() || strings.TrimSpace(part.Get("type").String()) != "summary_text" {
 			return true
 		}
-		return part.Get("text").String() != ""
+		return strings.TrimSpace(part.Get("text").String()) != ""
 	default:
 		return true
 	}
@@ -1398,7 +1413,7 @@ func openAIStreamDataStartsClientOutput(data, eventType string) bool {
 		// （content_policy / invalid_request 等）维持原样转发，保留上游错误细节。
 		payload := []byte(trimmed)
 		return !openAIStreamFailedEventShouldFailover(payload, extractOpenAISSEErrorMessage(payload))
-	case "response.output_item.added", "response.content_part.added", "response.reasoning_summary_part.added",
+	case "response.output_item.added", "response.output_item.done", "response.content_part.added", "response.reasoning_summary_part.added",
 		"response.content_part.done", "response.reasoning_summary_part.done":
 		return openAIStreamAddedEventStartsClientOutput([]byte(trimmed), eventType)
 	case "response.output_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta",
@@ -1411,6 +1426,12 @@ func openAIStreamDataStartsClientOutput(data, eventType string) bool {
 	}
 	if field != "" && gjson.Valid(trimmed) {
 		value := gjson.Get(trimmed, field)
+		if eventType != "response.function_call_arguments.delta" && eventType != "response.custom_tool_call_input.delta" {
+			// Stage whitespace prefixes without dropping them. The stream readers
+			// flush staged frames unchanged when substantive output arrives; a
+			// failed placeholder-only attempt remains safe to replace.
+			return value.Type != gjson.String || strings.TrimSpace(value.String()) != ""
+		}
 		return value.Type != gjson.String || value.String() != ""
 	}
 	return !openAIStreamEventIsMetadata(eventType)
@@ -1902,6 +1923,9 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if isOpenAIContextWindowError(message, payload) {
 		return false
 	}
+	if openAIUpstreamResponsesToolsUnsupportedMessage(payload) != "" {
+		return true
+	}
 	if isOpenAIUpstreamAccessStateError(message, payload) {
 		return true
 	}
@@ -1953,6 +1977,9 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	}
 	if isOpenAIContextWindowError(message, payload) {
 		return false
+	}
+	if openAIUpstreamResponsesToolsUnsupportedMessage(payload) != "" {
+		return true
 	}
 	if isOpenAIUpstreamAccessStateError(message, payload) {
 		return true
@@ -2117,6 +2144,10 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 	var headers http.Header
 	if len(responseHeaders) > 0 && responseHeaders[0] != nil {
 		headers = responseHeaders[0].Clone()
+	}
+	if capabilityMessage := openAIUpstreamResponsesToolsUnsupportedMessage(payload); capabilityMessage != "" {
+		s.recordOpenAIStreamUpstreamError(c, account, passthrough, upstreamRequestID, "failover", payload, capabilityMessage)
+		return newOpenAIResponsesToolsUnsupportedFailover(capabilityMessage, payload, headers)
 	}
 	statusCode, shouldDisable := s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payload, message, headers, canonicalModel)
 	// 流内 failed 事件承载于 HTTP 200；使用事件的语义状态更新账号健康，

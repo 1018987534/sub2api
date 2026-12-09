@@ -660,6 +660,16 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
+	if resp.StatusCode == http.StatusBadRequest {
+		if capabilityMessage := openAIUpstreamResponsesToolsUnsupportedMessage(body); capabilityMessage != "" {
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
+				UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get("x-request-id"),
+				Kind: "failover", Message: capabilityMessage, Detail: upstreamDetail,
+			})
+			return nil, newOpenAIResponsesToolsUnsupportedFailover(capabilityMessage, body, resp.Header)
+		}
+	}
 
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		logger.LegacyPrintf("service.openai_gateway",
