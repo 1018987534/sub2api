@@ -127,6 +127,7 @@ class ReportTests(unittest.TestCase):
             report.execute(args)
             day = root / "reports" / args.date
             original = (day / "index.html").read_bytes()
+            args.input = None
             sidecar = day / "cost-evidence.json"
             sidecar.write_text(report.dump({"version": 1, "date": args.date, "snapshot_sha256": "wrong", "events": []}))
             with self.assertRaisesRegex(ValueError, "Cost evidence does not match"):
