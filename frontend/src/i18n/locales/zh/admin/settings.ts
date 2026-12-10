@@ -1282,8 +1282,8 @@ export default {
         commonPatterns: '常用模式'
       },
       openaiFastPolicy: {
-        billingFollowUpstreamTier: '按上游返回档位估算账号成本',
-        billingFollowUpstreamTierHint: '开启后，所有 OpenAI 账号按上游返回的档位估算成本和账号配额用量。返回档位缺失或未知时使用 Standard 价格。客户收费和用量记录仍按出站档位及分组配置处理。',
+        billingFollowUpstreamTier: '旧版上游档位成本开关（已停用）',
+        billingFollowUpstreamTierHint: '账号成本和配额使用客户本次计费的同一基础报价，再应用账号倍率。上游返回的档位不再单独重算成本；明确配置的账号统计定价仍然有效。此开关仅保留旧配置值，不影响计费。',
         title: 'OpenAI Fast/Flex 策略',
         description: '基于请求体 service_tier 字段拦截/过滤/透传 OpenAI fast(priority)、ultrafast 与 flex 请求；仅作用于 OpenAI 网关。“全部 tier 值”仅包含显式传入的 tier。',
         empty: '尚未配置任何规则。点击下方按钮新增。',

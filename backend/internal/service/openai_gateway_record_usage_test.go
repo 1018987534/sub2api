@@ -3044,7 +3044,7 @@ func TestGatewayServiceCalculateRecordUsageCost_ChannelImageBillingNormalizesMis
 	require.InDelta(t, 0.44, cost.ActualCost, 1e-12)
 }
 
-func TestOpenAIGatewayServiceRecordUsage_OnlyAccountCostFollowsUpstreamDowngrade(t *testing.T) {
+func TestOpenAIGatewayServiceRecordUsage_AccountCostKeepsCustomerQuoteOnUpstreamDowngrade(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	userRepo := &openAIRecordUsageUserRepoStub{}
 	subRepo := &openAIRecordUsageSubRepoStub{}
@@ -3072,14 +3072,11 @@ func TestOpenAIGatewayServiceRecordUsage_OnlyAccountCostFollowsUpstreamDowngrade
 	require.Equal(t, "priority", *usageRepo.lastLog.ServiceTier)
 
 	tokens := UsageTokens{InputTokens: 100, OutputTokens: 50}
-	baseCost, calcErr := svc.billingService.CalculateCost("gpt-5.4", tokens, 1.0)
-	require.NoError(t, calcErr)
 	fastCost, calcErr := svc.billingService.CalculateCostWithServiceTier("gpt-5.4", tokens, svc.cfg.Default.RateMultiplier, "priority")
 	require.NoError(t, calcErr)
 	require.InDelta(t, fastCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 	require.InDelta(t, fastCost.ActualCost, usageRepo.lastLog.ActualCost, 1e-10)
-	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-	require.InDelta(t, baseCost.TotalCost, *usageRepo.lastLog.AccountStatsCost, 1e-10)
+	require.Nil(t, usageRepo.lastLog.AccountStatsCost, "account uses the same fast quote without an override")
 }
 
 func TestOpenAIGatewayServiceRecordUsage_CodexDefaultEchoKeepsFastBilling(t *testing.T) {
@@ -3223,8 +3220,7 @@ func TestOpenAIGatewayServiceRecordUsage_FreeOpenAIFastChargesStandard(t *testin
 	require.InDelta(t, standardOutput, usageRepo.lastLog.OutputCost, 1e-10)
 	require.InDelta(t, standardTotal, usageRepo.lastLog.TotalCost, 1e-10)
 	require.InDelta(t, standardTotal*0.5, usageRepo.lastLog.ActualCost, 1e-10)
-	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-	require.InDelta(t, standardTotal*fastMultiplier, *usageRepo.lastLog.AccountStatsCost, 1e-10)
+	require.Nil(t, usageRepo.lastLog.AccountStatsCost, "free Fast uses the customer's Standard base quote for the account too")
 }
 
 func TestOpenAIGatewayServiceRecordUsage_ForcedUltrafastWithGroupDiscount(t *testing.T) {
@@ -3233,12 +3229,11 @@ func TestOpenAIGatewayServiceRecordUsage_ForcedUltrafastWithGroupDiscount(t *tes
 		freeFast               bool
 		observedTier           string
 		customerTierMultiplier float64
-		accountTierMultiplier  float64
 	}{
-		{"free_standard_account", true, "default", 1, 1},
-		{"free_ultrafast_account", true, OpenAIFastTierUltrafast, 1, 3},
-		{"paid_standard_account", false, "default", 3, 1},
-		{"paid_ultrafast_account", false, OpenAIFastTierUltrafast, 3, 3},
+		{"free_standard_account", true, "default", 1},
+		{"free_ultrafast_account", true, OpenAIFastTierUltrafast, 1},
+		{"paid_standard_account", false, "default", 3},
+		{"paid_ultrafast_account", false, OpenAIFastTierUltrafast, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -3294,8 +3289,8 @@ func TestOpenAIGatewayServiceRecordUsage_ForcedUltrafastWithGroupDiscount(t *tes
 			if log.AccountStatsCost != nil {
 				accountTotal = *log.AccountStatsCost
 			}
-			require.InDelta(t, standardTotal*tc.accountTierMultiplier, accountTotal, 1e-10)
-			require.InDelta(t, standardTotal*tc.accountTierMultiplier*accountMultiplier, billingRepo.lastCmd.AccountQuotaCost, 1e-10)
+			require.InDelta(t, customerTotal, accountTotal, 1e-10)
+			require.InDelta(t, customerTotal*accountMultiplier, billingRepo.lastCmd.AccountQuotaCost, 1e-10)
 		})
 	}
 }
@@ -3398,7 +3393,7 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierNeverRaisedByUpstreamRespons
 	require.InDelta(t, baseCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 }
 
-func TestOpenAIGatewayServiceRecordUsage_GlobalTierPolicyOnlyAffectsAccountCost(t *testing.T) {
+func TestOpenAIGatewayServiceRecordUsage_LegacyTierPolicyDoesNotRepriceAccountCost(t *testing.T) {
 	for _, accountType := range []string{AccountTypeAPIKey, AccountTypeOAuth, AccountTypeSetupToken} {
 		t.Run(accountType, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -3409,14 +3404,14 @@ func TestOpenAIGatewayServiceRecordUsage_GlobalTierPolicyOnlyAffectsAccountCost(
 			tokens := UsageTokens{InputTokens: 291, OutputTokens: 38, CacheReadTokens: 221696}
 			for _, enabled := range []bool{false, true, false} {
 				require.NoError(t, svc.settingService.SetOpenAIFastPolicySettings(context.Background(), &OpenAIFastPolicySettings{BillingFollowUpstreamTier: enabled}))
-				for _, test := range []struct{ requested, observed, enabledAccountTier string }{
-					{"priority", "default", "default"}, {"priority", "flex", "flex"},
-					{"fast", "default", "default"}, {"ultrafast", "priority", "priority"},
-					{"", "priority", "priority"}, {"default", "priority", "priority"},
-					{"default", "flex", "flex"}, {"flex", "default", "default"},
-					{"priority", "", "default"}, {"priority", "unknown", "default"},
-					{"priority", "fast", "priority"}, {"priority", "priority", "priority"},
-					{"ultrafast", "ultrafast", "ultrafast"}, {"ultrafast", "default", "default"},
+				for _, test := range []struct{ requested, observed string }{
+					{"priority", "default"}, {"priority", "flex"},
+					{"fast", "default"}, {"ultrafast", "priority"},
+					{"", "priority"}, {"default", "priority"},
+					{"default", "flex"}, {"flex", "default"},
+					{"priority", ""}, {"priority", "unknown"},
+					{"priority", "fast"}, {"priority", "priority"},
+					{"ultrafast", "ultrafast"}, {"ultrafast", "default"},
 				} {
 					var sentTier *string
 					if test.requested != "" {
@@ -3424,13 +3419,10 @@ func TestOpenAIGatewayServiceRecordUsage_GlobalTierPolicyOnlyAffectsAccountCost(
 						sentTier = &tier
 					}
 					result := &OpenAIForwardResult{RequestID: "global-tier-billing", ServiceTier: sentTier, UpstreamResponseServiceTier: test.observed, Model: "gpt-6.1-sol", Usage: OpenAIUsage{InputTokens: tokens.InputTokens + tokens.CacheReadTokens, OutputTokens: tokens.OutputTokens, CacheReadInputTokens: tokens.CacheReadTokens}, Duration: time.Second}
-					account := &Account{ID: 12469, Platform: PlatformOpenAI, Type: accountType, Extra: map[string]any{"quota_limit": 20.0}}
+					accountMultiplier := 0.06
+					account := &Account{ID: 12469, Platform: PlatformOpenAI, Type: accountType, RateMultiplier: &accountMultiplier, Extra: map[string]any{"quota_limit": 20.0}}
 					err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{Result: result, APIKey: &APIKey{ID: 1017}, User: &User{ID: 2017}, Account: account})
 					require.NoError(t, err)
-					wantAccountTier := ResolveOpenAIServiceTierBilling(account, test.requested, test.observed).Billing
-					if enabled {
-						wantAccountTier = test.enabledAccountTier
-					}
 					require.Equal(t, test.requested, optionalStringValue(usageRepo.lastLog.ServiceTier))
 					require.Equal(t, test.requested, billingRepo.lastCmd.ServiceTier)
 					require.Equal(t, test.requested, optionalStringValue(result.ServiceTier), "retain outbound tier")
@@ -3440,15 +3432,15 @@ func TestOpenAIGatewayServiceRecordUsage_GlobalTierPolicyOnlyAffectsAccountCost(
 					require.InDelta(t, expected.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 					require.InDelta(t, expected.ActualCost, usageRepo.lastLog.ActualCost, 1e-10)
 					require.Equal(t, QuantizeUsageBillingAmount(expected.ActualCost), billingRepo.lastCmd.BalanceCost)
-					accountQuote, calcErr := svc.billingService.CalculateCostWithServiceTier(result.Model, tokens, 1, wantAccountTier)
-					require.NoError(t, calcErr)
 					estimatedAccountCost := usageRepo.lastLog.TotalCost
 					if usageRepo.lastLog.AccountStatsCost != nil {
 						estimatedAccountCost = *usageRepo.lastLog.AccountStatsCost
 					}
-					require.InDelta(t, accountQuote.TotalCost, estimatedAccountCost, 1e-10)
+					require.InDelta(t, expected.TotalCost, estimatedAccountCost, 1e-10)
+					require.Nil(t, usageRepo.lastLog.AccountStatsCost)
+					require.InDelta(t, accountMultiplier, *usageRepo.lastLog.AccountRateMultiplier, 1e-12)
 					if account.SupportsAccountQuota() {
-						require.Equal(t, QuantizeUsageBillingAmount(accountQuote.TotalCost), billingRepo.lastCmd.AccountQuotaCost)
+						require.Equal(t, QuantizeUsageBillingAmount(expected.TotalCost*accountMultiplier), billingRepo.lastCmd.AccountQuotaCost)
 					}
 				}
 			}
@@ -3456,7 +3448,7 @@ func TestOpenAIGatewayServiceRecordUsage_GlobalTierPolicyOnlyAffectsAccountCost(
 	}
 }
 
-func TestOpenAIGatewayServiceRecordUsage_WSKeepsOutboundTierAndUsesAccountCostSnapshot(t *testing.T) {
+func TestOpenAIGatewayServiceRecordUsage_WSKeepsOutboundTierAndCustomerBaseQuote(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
 	ctx := withOpenAIFastPolicyContext(context.Background(), &OpenAIFastPolicySettings{BillingFollowUpstreamTier: true})
@@ -3467,8 +3459,8 @@ func TestOpenAIGatewayServiceRecordUsage_WSKeepsOutboundTierAndUsesAccountCostSn
 	})
 	require.NoError(t, err)
 	require.Equal(t, "priority", optionalStringValue(usageRepo.lastLog.ServiceTier))
-	baseCost, calcErr := svc.billingService.CalculateCost("gpt-6.1-sol", UsageTokens{InputTokens: 291, OutputTokens: 38}, 1)
+	baseCost, calcErr := svc.billingService.CalculateCostWithServiceTier("gpt-6.1-sol", UsageTokens{InputTokens: 291, OutputTokens: 38}, 1, "priority")
 	require.NoError(t, calcErr)
-	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-	require.InDelta(t, baseCost.TotalCost, *usageRepo.lastLog.AccountStatsCost, 1e-10)
+	require.Nil(t, usageRepo.lastLog.AccountStatsCost)
+	require.InDelta(t, baseCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 }

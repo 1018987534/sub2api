@@ -356,7 +356,6 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	// The configured source chooses the starting quote. All actual models in the
 	// request/mapping/response chain participate in maximum token-cost billing.
-	pricedModels := billingModels
 	baselineBillingModel := firstUsageBillingModel(billingModels)
 	comparisonModels := maximumTokenBillingModels(input.ChannelUsageFields, baselineBillingModel,
 		result.Model, result.UpstreamModel, result.BillingModel, result.UpstreamResponseModel, result.UpstreamResponseModelConflict,
@@ -375,27 +374,15 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 				logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
 					baselineBillingModel, candidate, cost, candidateCost)
 				cost = candidateCost
-				pricedModels = candidateModels
 				baselineBillingModel = candidate
 			}
 		}
 	}
-	// Account estimates and quota use the account tier even when the group
-	// waives the customer's Fast surcharge.
+	// Reuse the final customer base quote for account estimates and quota.
+	// An upstream response tier must not independently reprice this request;
+	// account rate multipliers and explicit account-stat pricing still apply below.
 	accountBaseCost := cost.TotalCost
-	accountTierRank, _ := serviceTierCostRank(accountTier.Billing)
-	customerTierRank, _ := serviceTierCostRank(customerTier)
-	if accountTierRank != customerTierRank {
-		accountQuote, accountErr := calculateCost(pricedModels, accountTier.Billing)
-		if accountErr != nil && !isUsagePricingUnavailableError(accountErr) {
-			return accountErr
-		}
-		accountBaseCost = 0
-		if accountQuote != nil {
-			accountBaseCost = accountQuote.TotalCost
-		}
-	}
-	if billingAccount != nil && billingAccount.IsOpenAI() && (accountTierRank != customerTierRank || serviceTier != "") {
+	if billingAccount != nil && billingAccount.IsOpenAI() && (accountTier.Observed != "" || serviceTier != "") {
 		logServiceTierBillingResolution(ctx, billingAccount, result, accountTier, customerTier)
 	}
 
@@ -561,12 +548,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if apiKey.GroupID != nil {
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
-			tokens, accountBaseCost, accountTier.Billing, pricingAt,
+			tokens, accountBaseCost, customerTier, pricingAt,
 			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1,
 		)
-	}
-	if usageLog.AccountStatsCost == nil && accountBaseCost != cost.TotalCost {
-		usageLog.AccountStatsCost = &accountBaseCost
 	}
 	if applyAccountImageCost(usageLog, account, result.ImageEndpoint, cost) {
 		accountBaseCost = *usageLog.AccountStatsCost

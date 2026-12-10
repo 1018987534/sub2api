@@ -94,9 +94,9 @@ func logServiceTierBillingResolution(ctx context.Context, account *Account, resu
 		zap.String("requested_tier", serviceTierAuditValue(accountTier.Requested)),
 		zap.String("observed_tier", serviceTierAuditValue(accountTier.Observed)),
 		zap.String("billed_tier", serviceTierAuditValue(customerTier)),
-		zap.String("account_cost_tier", serviceTierAuditValue(accountTier.Billing)),
+		zap.String("account_cost_tier", serviceTierAuditValue(customerTier)),
 		zap.Any("header_tiers", serviceTierAuditHeaders(result.UpstreamHeaders, result.ResponseHeaders)),
-		zap.String("policy", "outbound_request"),
+		zap.String("policy", "customer_base_quote"),
 	)
 }
 
