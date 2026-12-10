@@ -67,6 +67,61 @@ def terminal(error):
         event.get("kind") == "stream_failed_after_output" for event in error.get("attempts") or [])
 
 
+def margin_explanation(data, rows):
+    def key(row):
+        request = row.get("request_id") or ""
+        if not request:
+            return None
+        namespace, value = request.split(":", 1) if request.startswith(("client:", "local:")) else ("client", request)
+        return namespace, value, row.get("account_id")
+    unique = Counter(key(row) for row in data["usage"])
+    evidence = data.get("cost_evidence") or {}
+    events = defaultdict(list)
+    if evidence.get("version") == 1 and evidence.get("date") == data["date"]:
+        for event in evidence.get("events", []):
+            if event.get("msg") != "billing.service_tier_resolution":
+                continue
+            for namespace, field in (("client", "client_request_id"), ("local", "request_id")):
+                if event.get(field):
+                    events[(namespace, event[field], event.get("account_id"))].append(event)
+    matched = {}
+    for row in rows:
+        identity = key(row)
+        if identity is None or unique[identity] != 1:
+            continue
+        candidates = []
+        for event in events.get(identity, []):
+            try:
+                gap = abs((datetime.fromisoformat(event["ts"].replace("Z", "+00:00")) -
+                           datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))).total_seconds())
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if gap <= 5:
+                candidates.append(event)
+        if len(candidates) != 1:
+            continue
+        event = candidates[0]
+        if (event.get("requested_tier") in ("", "default", "standard") and
+            event.get("billed_tier") in ("", "default", "standard") and
+            event.get("observed_tier") == "priority" and event.get("account_cost_tier") == "priority" and
+            number(row.get("total_cost")) > 0 and
+            abs(number(row["account_stats_cost"]) - number(row["total_cost"]) * 2) <= Decimal("0.00000002")):
+            matched[row["id"]] = event
+    sample = max(rows, key=lambda row: number(row["account_stats_cost"]) * number(row["account_rate_multiplier"]) - number(row["actual_cost"]))
+    fields = "id created_at request_id account_id user_id input_tokens output_tokens cache_read_tokens cache_creation_tokens total_cost actual_cost rate_multiplier account_rate_multiplier account_stats_cost long_context_billing_applied".split()
+    example = {field: sample.get(field) for field in fields}
+    example["components"] = [{"tokens": sample.get(field), "component": field, "base_cost": number(sample.get(cost)),
+                              "unit_price_per_million": number(sample.get(cost)) * 1000000 / number(sample[field])}
+                             for field, cost in COMPONENTS if number(sample.get(field)) > 0]
+    example["estimated_cost"] = number(sample["account_stats_cost"]) * number(sample["account_rate_multiplier"])
+    example["gap"] = example["estimated_cost"] - number(sample["actual_cost"])
+    example["tier_evidence"] = matched.get(sample["id"])
+    return {"confirmed_rows": len(matched), "sample": example,
+            "cause_code": "UPSTREAM_PRIORITY_CUSTOMER_STANDARD" if len(matched) == len(rows) else "NEEDS_RECORD_TRACE",
+            "cause": "请求未选加速档，上游返回priority；用户按普通档收费，账号按两倍加速档估算。" if len(matched) == len(rows) else
+                     "已列出实际记录和计算；档位日志不足，不能仅凭基础费两倍认定原因。"}
+
+
 def focused_insights(data, requests, previous=None):
     group_names = {row["id"]: row.get("name") for row in data.get("groups", [])}
     called = Counter(model_name(row) for row in data["usage"])
@@ -191,7 +246,8 @@ def focused_insights(data, requests, previous=None):
                  user_rate_multipliers=sorted({number(row["rate_multiplier"]) for row in inverted
                                                if row.get("rate_multiplier") is not None}),
                  account_rate_multipliers=sorted({number(row["account_rate_multiplier"]) for row in inverted}),
-                 account_ids=sorted({row["account_id"] for row in inverted if row.get("account_id") is not None}))
+                 account_ids=sorted({row["account_id"] for row in inverted if row.get("account_id") is not None}),
+                 explanation=margin_explanation(data, inverted))
         if previous and key not in previous.get("models", {}) and (not custom or match == "wildcard") and not media and not any(
                 risk_row["group_id"] == gid and risk_row["model"] == model for risk_row in risks):
             risk("NEW_MODEL_PRICE_REVIEW", "P2", "相对上一期新增调用，当前使用目录、默认或通配价格。",
@@ -233,13 +289,19 @@ def focused_insights(data, requests, previous=None):
                      key=lambda row: -row["estimated_gap_coins"])
     margin_fields = ("model", "group_id", "group_name", "affected_rows", "affected_charge_coins",
                      "estimated_cost_coins", "estimated_gap_coins", "user_rate_multipliers",
-                     "account_rate_multipliers", "account_ids")
+                     "account_rate_multipliers", "account_ids", "explanation")
+    sample_group = next((row for row in margins if row["model"] == "gpt-6.1-sol"), margins[0] if margins else None)
+    margin_digest = [{key: ({part: value for part, value in row[key].items()
+                             if part != "sample" or row is sample_group} if key == "explanation" else row[key])
+                      for key in margin_fields} for row in margins]
     gaps = [row for row in risks if row["code"] == "CUSTOM_PRICE_GAP"]
-    focus = {"scheduling": scheduling, "pricing": {"risk_count": len(risks), "risks": risks[:5],
+    risk_digest = [{key: ({part: value for part, value in row[key].items() if part != "sample"}
+                         if key == "explanation" else row[key]) for key in row} for row in risks[:5]]
+    focus = {"scheduling": scheduling, "pricing": {"risk_count": len(risks), "risks": risk_digest,
         "additional_risks": max(len(risks) - 5, 0), "gemini_calls": sum(row["calls"] for row in gemini),
         "model_price_review_count": sum(row["code"] in ("CUSTOM_PRICE_GAP", "RARE_MODEL_WITHOUT_PRICE", "NEW_MODEL_PRICE_REVIEW") for row in risks),
         "estimated_margin_risk_groups": sum(row["code"] == "ESTIMATED_MARGIN_INVERSION" for row in risks),
-        "estimated_margin_groups": [{key: row[key] for key in margin_fields} for row in margins],
+        "estimated_margin_groups": margin_digest,
         "estimated_margin_totals": {
             "affected_rows": sum(row["affected_rows"] for row in margins),
             "affected_charge_coins": sum((row["affected_charge_coins"] for row in margins), Decimal(0)),
