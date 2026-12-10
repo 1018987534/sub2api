@@ -977,6 +977,12 @@ export interface AccountFirstTokenLatencyGroup {
 }
 
 export interface AccountFirstTokenLatencyMetric {
+  stability_rate?: number | null
+  stability_success_count?: number
+  stability_failure_count?: number
+  stability_excluded_count?: number
+  stability_window_hours?: number
+  stability_reliable?: boolean
   intelligence_fallback?: boolean
   fallback_models?: string[]
   intelligence_blocked?: boolean

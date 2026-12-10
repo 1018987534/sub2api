@@ -1092,7 +1092,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.rejectUnpricedModel(c, streamStarted)
 			return
 		}
-		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err)
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err, result)
 		if trace := service.OpenAILatencyTraceFromContext(c.Request.Context()); trace != nil {
 			trace.EndAttempt(time.Now(), err != nil)
 		}
@@ -1783,7 +1783,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
-		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err)
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err, result)
 		if errors.Is(err, service.ErrModelPricingUnavailable) {
 			h.rejectUnpricedModel(c, streamStarted)
 			return
@@ -3712,6 +3712,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
 				service.BeginOpsStreamTurn(c, turn)
+				service.BeginAccountStabilityTurn(c, turn)
 				setCyberTurnBody(turn, payload)
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
@@ -3850,6 +3851,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					mapping.ToUsageFields(model, upstreamModel), model, upstreamModel, "")
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
+				service.FinishAccountStabilityTurn(c, turn)
 				turnStart := getTurnStart(turn)
 				cyberBlockBody := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
@@ -3887,7 +3889,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					cyberMarked && !h.cyberPolicyLogOnly(c, apiKey),
 					turnErr,
 				)
-				h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, turnErr)
+				h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, turnErr, result)
 				if turnErr != nil {
 					if result == nil || result.ImageCount <= 0 {
 						return
@@ -3981,6 +3983,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
+			// Both ingress implementations accept the first frame before their
+			// per-request hooks. Scope that attempt explicitly as well.
+			service.BeginAccountStabilityTurn(c, 1)
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(wsAttemptCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))

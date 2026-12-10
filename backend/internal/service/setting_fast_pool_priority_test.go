@@ -79,7 +79,7 @@ func TestFastPoolPrioritySettingsPersistsAcrossRunningInstances(t *testing.T) {
 	repo := &fastPoolPrioritySettingsRepo{}
 	control := NewSettingService(repo, nil)
 	gateway := NewSettingService(repo, nil)
-	for _, mode := range []FastPoolPriorityMode{FastPoolPriorityRate, FastPoolPriorityLatency, FastPoolPriorityIntelligence} {
+	for _, mode := range []FastPoolPriorityMode{FastPoolPriorityRate, FastPoolPriorityLatency, FastPoolPriorityIntelligence, FastPoolPriorityStability} {
 		saved, err := control.UpdateFastPoolPrioritySettings(ctx, mode, nil, FastPoolPriorityIntelligence)
 		require.NoError(t, err)
 		require.Equal(t, mode, saved.Mode)
@@ -94,11 +94,11 @@ func TestFastPoolPrioritySettingsPersistsAcrossRunningInstances(t *testing.T) {
 		_, err := control.UpdateFastPoolPrioritySettings(ctx, mode, nil, FastPoolPriorityIntelligence)
 		require.Error(t, err)
 	}
-	require.Equal(t, 3, repo.writes)
+	require.Equal(t, 4, repo.writes)
 	repo.setErr = errors.New("write failed")
 	_, err := control.UpdateFastPoolPrioritySettings(ctx, FastPoolPriorityRate, nil, FastPoolPriorityIntelligence)
 	require.Error(t, err)
-	require.Equal(t, string(FastPoolPriorityIntelligence), repo.values[SettingKeyFastPoolPriorityMode])
+	require.Equal(t, string(FastPoolPriorityStability), repo.values[SettingKeyFastPoolPriorityMode])
 }
 
 func TestFastPoolPriorityThresholdPersistenceValidationAndClear(t *testing.T) {

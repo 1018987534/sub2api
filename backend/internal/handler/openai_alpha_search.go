@@ -216,7 +216,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAlphaSearch(c.Request.Context(), c, account, forwardBody)
 		}()
-		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err)
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err, result)
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {

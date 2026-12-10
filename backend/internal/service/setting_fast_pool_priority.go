@@ -27,6 +27,7 @@ const (
 	FastPoolPriorityIntelligence FastPoolPriorityMode = "intelligence"
 	FastPoolPriorityLatency      FastPoolPriorityMode = "latency"
 	FastPoolPriorityRate         FastPoolPriorityMode = "rate"
+	FastPoolPriorityStability    FastPoolPriorityMode = "stability"
 )
 
 type FastPoolPrioritySettings struct {
@@ -49,7 +50,7 @@ func (s *FastPoolPrioritySettings) CostEffectivenessEnabled(groupID int64) bool 
 }
 
 func validFastPoolPriorityMode(mode FastPoolPriorityMode) bool {
-	return mode == FastPoolPriorityIntelligence || mode == FastPoolPriorityLatency || mode == FastPoolPriorityRate
+	return mode == FastPoolPriorityIntelligence || mode == FastPoolPriorityLatency || mode == FastPoolPriorityRate || mode == FastPoolPriorityStability
 }
 
 func validFastPoolCacheRateThreshold(percent float64) bool {
@@ -147,10 +148,10 @@ func (s *SettingService) UpdateFastPoolCostEffectivenessGroup(ctx context.Contex
 
 func (s *SettingService) UpdateFastPoolPrioritySettings(ctx context.Context, mode FastPoolPriorityMode, cacheRateThresholdPercent *float64, belowThresholdMode FastPoolPriorityMode) (*FastPoolPrioritySettings, error) {
 	if !validFastPoolPriorityMode(mode) {
-		return nil, infraerrors.BadRequest("FAST_POOL_PRIORITY_MODE_INVALID", "mode must be intelligence, latency, or rate")
+		return nil, infraerrors.BadRequest("FAST_POOL_PRIORITY_MODE_INVALID", "mode must be intelligence, latency, rate, or stability")
 	}
 	if !validFastPoolPriorityMode(belowThresholdMode) {
-		return nil, infraerrors.BadRequest("FAST_POOL_BELOW_THRESHOLD_MODE_INVALID", "below_threshold_mode must be intelligence, latency, or rate")
+		return nil, infraerrors.BadRequest("FAST_POOL_BELOW_THRESHOLD_MODE_INVALID", "below_threshold_mode must be intelligence, latency, rate, or stability")
 	}
 	if cacheRateThresholdPercent != nil && !validFastPoolCacheRateThreshold(*cacheRateThresholdPercent) {
 		return nil, infraerrors.BadRequest("FAST_POOL_CACHE_RATE_THRESHOLD_INVALID", "cache_rate_threshold_percent must be null or a percentage from 0 to 100")

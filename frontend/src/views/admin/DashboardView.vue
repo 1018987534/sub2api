@@ -425,6 +425,14 @@
                       </dd>
                     </div>
                     <div>
+                      <dt class="text-gray-400" :title="t('admin.dashboard.accountStabilityHint')">{{ t('admin.dashboard.accountStability') }}</dt>
+                      <dd class="mt-0.5 text-sm text-gray-700 dark:text-gray-300" data-testid="account-stability">
+                        <span class="font-mono font-semibold">{{ formatAccountStabilityRate(metric, t) }}</span>
+                        <span v-if="accountStabilityLowSamples(metric)" class="ml-1 text-xs text-amber-600">{{ t('admin.dashboard.accountStabilityLowSamples') }}</span>
+                        <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ formatAccountStabilitySamples(metric, t) }}</div>
+                      </dd>
+                    </div>
+                    <div>
                       <dt class="text-gray-400">{{ t('admin.dashboard.firstTokenSamples') }}</dt>
                       <dd class="mt-0.5 text-gray-700 dark:text-gray-300">{{ metric.sample_count }} / {{ metric.window_hours || 6 }}h</dd>
                     </div>
@@ -432,7 +440,7 @@
                 </div>
               </div>
               <div class="hidden overflow-x-auto md:block">
-                <table class="min-w-[1060px] w-full table-fixed text-left text-sm">
+                <table class="min-w-[1250px] w-full table-fixed text-left text-sm">
                   <thead class="text-xs text-gray-500 dark:text-gray-400">
                     <tr>
                       <th class="w-[16%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenAccount') }}</th>
@@ -442,6 +450,7 @@
                       <th class="w-[9%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenSchedulingRate') }}</th>
                       <th class="w-[8%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenCacheRate') }}</th>
                       <th class="w-[11%] px-3 py-2 font-medium" :title="t('admin.dashboard.firstTokenEffectiveInputRateHint')">{{ t('admin.dashboard.firstTokenEffectiveInputRate') }}</th>
+                      <th class="w-[12%] px-3 py-2 font-medium" :title="t('admin.dashboard.accountStabilityHint')">{{ t('admin.dashboard.accountStability') }}</th>
                       <th class="w-[9%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenSamples') }}</th>
                       <th class="w-[8%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenUpdated') }}</th>
                       <th class="w-[5%] px-3 py-2 text-center font-medium">{{ t('admin.dashboard.firstTokenActions') }}</th>
@@ -473,6 +482,11 @@
                       </td>
                       <td class="px-3 py-2.5 font-mono font-semibold text-emerald-600 dark:text-emerald-400" data-testid="first-token-effective-input-rate">
                         {{ formatEffectiveInputRate(metric) }}
+                      </td>
+                      <td class="px-3 py-2.5 text-gray-700 dark:text-gray-300" data-testid="account-stability" :title="t('admin.dashboard.accountStabilityHint')">
+                        <span class="font-mono font-semibold">{{ formatAccountStabilityRate(metric, t) }}</span>
+                        <span v-if="accountStabilityLowSamples(metric)" class="ml-1 text-xs text-amber-600">{{ t('admin.dashboard.accountStabilityLowSamples') }}</span>
+                        <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ formatAccountStabilitySamples(metric, t) }}</div>
                       </td>
                       <td class="px-3 py-2.5 text-gray-700 dark:text-gray-300">{{ metric.sample_count }} / {{ metric.window_hours || 6 }}h</td>
                       <td class="px-3 py-2.5 text-xs text-gray-500 dark:text-gray-400">{{ metric.has_prediction ? formatFirstTokenUpdatedAt(metric.updated_at) : '-' }}</td>
@@ -659,6 +673,7 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { formatMultiplier } from '@/utils/formatters'
+import { accountStabilityLowSamples, compareAccountStability, formatAccountStabilityRate, formatAccountStabilitySamples } from '@/utils/accountStability'
 
 import {
   Chart as ChartJS,
@@ -771,6 +786,9 @@ const firstTokenGroupSections = computed<FirstTokenGroupSection[]>(() => {
         if (mode === 'intelligence') {
           const cacheDifference = rightCacheRate - leftCacheRate
           if (cacheDifference !== 0) return cacheDifference
+        } else if (mode === 'stability') {
+          const stabilityDifference = compareAccountStability(left, right)
+          if (stabilityDifference !== 0) return stabilityDifference
         } else if (mode === 'latency') {
           const leftDuration = left.normal_total_ms ?? left.predicted_ms
           const rightDuration = right.normal_total_ms ?? right.predicted_ms

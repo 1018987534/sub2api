@@ -132,7 +132,7 @@ describe('FastPoolPriorityControl', () => {
     wrapper.unmount()
   })
 
-  it.each(['intelligence', 'latency', 'rate'])('saves the below-threshold %s strategy independently', async belowMode => {
+  it.each(['intelligence', 'latency', 'rate', 'stability'])('saves the below-threshold %s strategy independently', async belowMode => {
     getSettings.mockResolvedValueOnce({ mode: 'rate', cache_rate_threshold_percent: 80, below_threshold_mode: 'latency' })
     const wrapper = mount(FastPoolPriorityControl)
     await flushPromises()

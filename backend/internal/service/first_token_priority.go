@@ -63,6 +63,12 @@ func firstTokenProbeAllowedForNewScheduling(eligible bool, stickyAccountID, stic
 }
 
 type AccountFirstTokenLatencyMetric struct {
+	StabilityRate                *float64                        `json:"stability_rate"`
+	StabilitySuccessCount        int64                           `json:"stability_success_count"`
+	StabilityFailureCount        int64                           `json:"stability_failure_count"`
+	StabilityExcludedCount       int64                           `json:"stability_excluded_count"`
+	StabilityWindowHours         int                             `json:"stability_window_hours"`
+	StabilityReliable            bool                            `json:"stability_reliable"`
 	AccountID                    int64                           `json:"account_id"`
 	AccountName                  string                          `json:"account_name"`
 	RequestedModel               string                          `json:"requested_model,omitempty"`
@@ -191,6 +197,7 @@ func (s *RateLimitService) AccountFirstTokenLatencyMetrics(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	stabilityStats := s.accountStabilityStats(ctx, accountIDs)
 	cacheStats := make(map[int64]AccountCacheStats)
 	if provider, ok := s.usageRepo.(AccountCacheStatsProvider); ok {
 		cacheStats, err = provider.GetAccountCacheStatsBatch(ctx, accountIDs, now.Add(-24*time.Hour), now)
@@ -249,6 +256,12 @@ func (s *RateLimitService) AccountFirstTokenLatencyMetrics(ctx context.Context, 
 		}
 		metrics = append(metrics, AccountFirstTokenLatencyMetric{
 			AccountID:                    account.ID,
+			StabilityRate:                stabilityStats[account.ID].Rate(),
+			StabilitySuccessCount:        stabilityStats[account.ID].SuccessCount,
+			StabilityFailureCount:        stabilityStats[account.ID].FailureCount,
+			StabilityExcludedCount:       stabilityStats[account.ID].ExcludedCount,
+			StabilityWindowHours:         stabilityStats[account.ID].WindowHours,
+			StabilityReliable:            stabilityStats[account.ID].Reliable(),
 			AccountName:                  account.Name,
 			PredictedMS:                  stat.PredictedMS,
 			NormalTotalMS:                stat.PredictedMS,
@@ -515,6 +528,10 @@ func orderFastPool(ctx context.Context, accountIDs []int64, latencyStats map[int
 	if len(accountIDs) <= 1 {
 		return
 	}
+	stabilityStats := map[int64]AccountStabilityStats{}
+	if settings.Mode == FastPoolPriorityStability || settings.BelowThresholdMode == FastPoolPriorityStability {
+		stabilityStats = cacheStatsService.accountStabilityStats(ctx, accountIDs)
+	}
 	rates := make(map[int64]float64, len(accountIDs))
 	if settings.Mode == FastPoolPriorityIntelligence || settings.CacheRateThresholdPercent != nil {
 		stats := cacheStatsService.loadAccountCacheStatsCached(ctx, accountIDs)
@@ -549,6 +566,15 @@ func orderFastPool(ctx context.Context, accountIDs []int64, latencyStats map[int
 				return leftKnown
 			}
 			return leftRate > rightRate
+		case FastPoolPriorityStability:
+			left, right := stabilityStats[leftID], stabilityStats[rightID]
+			if left.Reliable() != right.Reliable() {
+				return left.Reliable()
+			}
+			if left.Reliable() && *left.Rate() != *right.Rate() {
+				return *left.Rate() > *right.Rate()
+			}
+			return false
 		case FastPoolPriorityLatency:
 			return latencyStats[leftID].PredictedMS < latencyStats[rightID].PredictedMS
 		default:

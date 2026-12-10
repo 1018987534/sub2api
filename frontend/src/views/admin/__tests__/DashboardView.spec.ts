@@ -138,6 +138,31 @@ const createFirstTokenMetric = (
 })
 
 describe('admin DashboardView', () => {
+  it('saves stability mode, orders reliable fast accounts and displays excluded counts', async () => {
+    getFastPoolPrioritySettings.mockResolvedValue({ mode: 'rate', below_threshold_mode: 'intelligence', cache_rate_threshold_percent: null })
+    getFirstTokenLatencies.mockResolvedValue({ items: [
+      createFirstTokenMetric({ account_id: 1, account_name: 'cheap-unreliable', scheduling_rate_multiplier: 0.01, stability_rate: 0.5, stability_reliable: true, stability_success_count: 10, stability_failure_count: 10, stability_excluded_count: 7 }),
+      createFirstTokenMetric({ account_id: 2, account_name: 'stable-fast', scheduling_rate_multiplier: 0.1, stability_rate: 0.99, stability_reliable: true, stability_success_count: 99, stability_failure_count: 1 }),
+      createFirstTokenMetric({ account_id: 3, account_name: 'one-success', scheduling_rate_multiplier: 0.02, stability_rate: 1, stability_reliable: false, stability_success_count: 1 }),
+      createFirstTokenMetric({ account_id: 4, account_name: 'stable-slow', scheduling_rate_multiplier: 0.001, stability_rate: 1, stability_reliable: true, stability_success_count: 100, is_fast_pool: false })
+    ], total: 4 })
+    const wrapper = mount(DashboardView, { global: { stubs: {
+      AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true, Icon: true,
+      DateRangePicker: true, Select: true, ModelDistributionChart: true, TokenUsageTrend: true, Line: true
+    } } })
+    await flushPromises()
+    const rows = () => wrapper.findAll('[data-testid="first-token-latency-row"]').map(row => row.text())
+    expect(rows()[0]).toContain('cheap-unreliable')
+    await wrapper.get('[data-testid="fast-pool-priority-mode"]').setValue('stability')
+    expect(rows()[0]).toContain('cheap-unreliable')
+    await wrapper.get('[data-testid="fast-pool-priority-control"] form').trigger('submit')
+    await flushPromises()
+    expect(updateFastPoolPrioritySettings).toHaveBeenCalledWith('stability', null, 'intelligence')
+    ;['stable-fast', 'cheap-unreliable', 'one-success', 'stable-slow'].forEach((name, index) => expect(rows()[index]).toContain(name))
+    expect(wrapper.findAll('[data-testid="account-stability"]').some(cell => cell.text().includes('99.0%'))).toBe(true)
+    wrapper.unmount()
+  })
+
   beforeEach(() => {
     translate.mockClear()
     setActivePinia(createPinia())

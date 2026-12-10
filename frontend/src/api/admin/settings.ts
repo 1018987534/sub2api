@@ -1776,7 +1776,7 @@ export async function updateTotalDurationCircuitBreakerSettings(
   return data;
 }
 
-export type FastPoolPriorityMode = "intelligence" | "latency" | "rate";
+export type FastPoolPriorityMode = "intelligence" | "latency" | "rate" | "stability";
 
 export interface FastPoolPrioritySettings {
   mode: FastPoolPriorityMode;

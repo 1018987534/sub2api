@@ -88,7 +88,7 @@ func TestFastPoolPrioritySettingsHandlerPersistsAndReadsBack(t *testing.T) {
 	require.Contains(t, initial.Body.String(), `"mode":"intelligence"`)
 	require.Contains(t, initial.Body.String(), `"below_threshold_mode":"intelligence"`)
 	require.Contains(t, initial.Body.String(), `"cache_rate_threshold_percent":80`)
-	for _, mode := range []string{"rate", "latency", "intelligence"} {
+	for _, mode := range []string{"rate", "latency", "intelligence", "stability"} {
 		updated := fastPoolPriorityRequest(router, http.MethodPut, `{"mode":"`+mode+`"}`)
 		require.Equal(t, http.StatusOK, updated.Code)
 		require.Equal(t, mode, repo.value)

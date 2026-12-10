@@ -217,7 +217,12 @@ func (s *OpenAIGatewayService) releaseOpenAIRequestAttempt(ctx context.Context, 
 	}
 }
 
-func (s *OpenAIGatewayService) RememberOpenAIRequestFailure(c *gin.Context, key string, account *Account, err error) {
+func (s *OpenAIGatewayService) RememberOpenAIRequestFailure(c *gin.Context, key string, account *Account, err error, results ...*OpenAIForwardResult) {
+	var result *OpenAIForwardResult
+	if len(results) > 0 {
+		result = results[0]
+	}
+	s.recordAccountStability(c, account, result, err)
 	if s == nil || c == nil || c.Request == nil || key == "" || account == nil || !account.IsOpenAI() ||
 		c.Request.Context().Err() != nil {
 		return

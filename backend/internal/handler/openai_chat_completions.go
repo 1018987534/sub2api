@@ -414,7 +414,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, promptCacheKey, "")
 		}()
-		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err)
+		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err, result)
 		if errors.Is(err, service.ErrModelPricingUnavailable) {
 			h.rejectUnpricedModel(c, streamStarted)
 			return

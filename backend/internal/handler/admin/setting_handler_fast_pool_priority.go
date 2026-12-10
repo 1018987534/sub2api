@@ -19,14 +19,14 @@ func (h *SettingHandler) GetFastPoolPrioritySettings(c *gin.Context) {
 
 func (h *SettingHandler) UpdateFastPoolPrioritySettings(c *gin.Context) {
 	var req struct {
-		Mode                      service.FastPoolPriorityMode  `json:"mode" binding:"omitempty,oneof=intelligence latency rate"`
-		BelowThresholdMode        *service.FastPoolPriorityMode `json:"below_threshold_mode" binding:"omitempty,oneof=intelligence latency rate"`
+		Mode                      service.FastPoolPriorityMode  `json:"mode" binding:"omitempty,oneof=intelligence latency rate stability"`
+		BelowThresholdMode        *service.FastPoolPriorityMode `json:"below_threshold_mode" binding:"omitempty,oneof=intelligence latency rate stability"`
 		CacheRateThresholdPercent json.RawMessage               `json:"cache_rate_threshold_percent"`
 		GroupID                   *int64                        `json:"group_id"`
 		CostEffectivenessEnabled  *bool                         `json:"cost_effectiveness_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "mode and below_threshold_mode must be intelligence, latency, or rate")
+		response.BadRequest(c, "mode and below_threshold_mode must be intelligence, latency, rate, or stability")
 		return
 	}
 	if req.GroupID != nil {

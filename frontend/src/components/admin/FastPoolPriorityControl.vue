@@ -15,6 +15,7 @@
         <option value="intelligence">{{ t('admin.dashboard.fastPoolCacheRatePriority') }}</option>
         <option value="latency">{{ t('admin.dashboard.fastPoolLatencyPriority') }}</option>
         <option value="rate">{{ t('admin.dashboard.fastPoolRatePriority') }}</option>
+        <option value="stability">{{ t('admin.dashboard.fastPoolStabilityPriority') }}</option>
       </select>
       <label for="fast-pool-cache-rate-threshold" class="font-medium text-gray-700 dark:text-gray-200">
         {{ t('admin.dashboard.fastPoolCacheRateThresholdLabel') }}
@@ -48,12 +49,13 @@
         <option value="intelligence">{{ t('admin.dashboard.fastPoolCacheRatePriority') }}</option>
         <option value="latency">{{ t('admin.dashboard.fastPoolLatencyPriority') }}</option>
         <option value="rate">{{ t('admin.dashboard.fastPoolRatePriority') }}</option>
+        <option value="stability">{{ t('admin.dashboard.fastPoolStabilityPriority') }}</option>
       </select>
       <button type="submit" class="btn btn-secondary py-1.5 text-xs" :disabled="!canSave" data-testid="save-fast-pool-priority">
         {{ t(saving ? 'common.saving' : 'common.save') }}
       </button>
       <span id="fast-pool-priority-hint" class="text-gray-500 dark:text-gray-400" aria-live="polite">
-        {{ t(mode === 'rate' ? 'admin.dashboard.fastPoolRatePriorityHint' : mode === 'latency' ? 'admin.dashboard.fastPoolLatencyPriorityHint' : 'admin.dashboard.fastPoolCacheRatePriorityHint') }}
+        {{ t(mode === 'stability' ? 'admin.dashboard.fastPoolStabilityPriorityHint' : mode === 'rate' ? 'admin.dashboard.fastPoolRatePriorityHint' : mode === 'latency' ? 'admin.dashboard.fastPoolLatencyPriorityHint' : 'admin.dashboard.fastPoolCacheRatePriorityHint') }}
       </span>
       <span id="fast-pool-cache-rate-threshold-hint" class="w-full text-gray-500 dark:text-gray-400">
         {{ t('admin.dashboard.fastPoolCacheRateThresholdHint') }}
