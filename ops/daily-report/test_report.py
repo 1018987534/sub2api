@@ -176,7 +176,60 @@ class ReportTests(unittest.TestCase):
         data["usage"][0]["account_rate_multiplier"] = "0.2"
         risk = next(row for row in report.analyze(data)["pricing_risks"] if row["code"] == "ESTIMATED_MARGIN_INVERSION")
         self.assertEqual(risk["estimated_gap_coins"], Decimal("0.00225"))
+        self.assertEqual(risk["affected_charge_coins"], Decimal("0.00375"))
+        self.assertEqual(risk["estimated_cost_coins"], Decimal("0.006"))
         self.assertFalse(risk["proven_loss"])
+
+    def test_margin_amounts_only_include_the_same_affected_records(self):
+        data = snapshot([usage(account_stats_cost="0.03", account_rate_multiplier="0.2"),
+                         usage(2, actual_cost="0.0075", rate_multiplier="2.5",
+                               account_stats_cost="0.03", account_rate_multiplier="0.1"),
+                         usage(3)])
+        result = report.analyze(data)
+        pricing = result["insights"]["pricing"]
+        row = pricing["estimated_margin_groups"][0]
+        self.assertEqual(row["affected_rows"], 1)
+        self.assertEqual(row["group_name"], "group")
+        self.assertEqual(row["affected_charge_coins"], Decimal("0.00375"))
+        self.assertEqual(row["estimated_cost_coins"], Decimal("0.006"))
+        self.assertEqual(row["estimated_gap_coins"], row["estimated_cost_coins"] - row["affected_charge_coins"])
+        self.assertEqual(pricing["estimated_margin_totals"]["affected_charge_coins"], row["affected_charge_coins"])
+        body = report.report_body(result, data, lambda items: "<nav></nav>")
+        for text in ("异常笔数", "用户费用", "估算成本", "高出金额", "0.00375000", "0.00600000", "0.00225000"):
+            self.assertIn(text, body)
+
+    def test_gemini_fee_and_prices_include_every_recorded_user_multiplier(self):
+        data = snapshot([usage(model="gemini-test", requested_model="gemini-test"),
+                         usage(2, model="gemini-test", requested_model="gemini-test",
+                               rate_multiplier="0.5", actual_cost="0.0015")])
+        data["groups"][0]["model_pricing"] = [{"models": ["gemini-test"], "input_price": "0.00001"}]
+        result = report.analyze(data)
+        pricing = result["insights"]["pricing"]
+        self.assertEqual(pricing["gemini_charge_coins"], Decimal("0.00525"))
+        row = pricing["gemini_models"][0]
+        self.assertEqual(row["calls"], 2)
+        self.assertEqual(row["user_rate_multipliers"], [Decimal("0.5"), Decimal("1.25")])
+        self.assertEqual(report.unit_price_summary(row), "输入10 / 输出40")
+        self.assertEqual(report.unit_price_summary(row, "effective_price_points"), "输入5～12.5 / 输出20～50")
+        body = report.report_body(result, data, lambda items: "<nav></nav>")
+        self.assertIn("0.00525000", body)
+        self.assertIn("实际扣费", body)
+        self.assertIn("折后单价/百万token", body)
+
+    def test_all_margin_groups_are_visible_without_expanding_normal_models(self):
+        data = snapshot([usage(index, requested_model="gpt-case-" + str(index),
+                               account_stats_cost="0.03", account_rate_multiplier="0.2")
+                         for index in range(1, 10)])
+        result = report.analyze(data)
+        pricing = result["insights"]["pricing"]
+        self.assertEqual(len(pricing["estimated_margin_groups"]), 9)
+        self.assertEqual(pricing["estimated_margin_totals"]["affected_rows"], 9)
+        self.assertEqual(pricing["estimated_margin_totals"]["estimated_gap_coins"], Decimal("0.02025"))
+        body = report.report_body(result, data, lambda items: "<nav></nav>")
+        for index in range(1, 10):
+            self.assertIn("gpt-case-" + str(index), body)
+        self.assertLess(len(body.encode()), 14000)
+        self.assertLessEqual(body.count("<tr>"), 26)
 
     def test_zero_quantity_is_not_a_free_charge_alert(self):
         data = snapshot([usage(input_tokens=0, output_tokens=0, input_cost=0, output_cost=0, total_cost=0, actual_cost=0)])
