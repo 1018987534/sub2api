@@ -13,10 +13,11 @@ import re
 import subprocess
 import sys
 from urllib.request import urlopen
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 VERSION = 1
-USAGE_FIELDS = """id user_id api_key_id account_id request_id model requested_model
+USAGE_FIELDS = """id user_id api_key_id account_id request_id upstream_request_id model requested_model
 upstream_model upstream_response_model upstream_model_mismatch channel_id group_id
 model_mapping_chain billing_tier billing_mode service_tier reasoning_effort billing_type
 subscription_id input_tokens output_tokens cache_creation_tokens cache_read_tokens
@@ -239,7 +240,9 @@ def collect(args):
     end = start + timedelta(days=1)
     now = datetime.now(timezone.utc)
     if end.astimezone(timezone.utc) > now:
-        raise ValueError("Only a completed Asia/Shanghai calendar day can be audited")
+        if not getattr(args, "through_now", False) or day != now.astimezone(ZoneInfo("Asia/Shanghai")).date():
+            raise ValueError("Only a completed day or explicit current-day partial window can be audited")
+        end = now.astimezone(ZoneInfo("Asia/Shanghai"))
     columns = schema_columns(args.postgres)
     for table in ("usage_logs", "ops_error_logs", "users", "groups"):
         if table not in columns:
@@ -260,7 +263,7 @@ def collect(args):
         ("users", "users", "id username status role created_at deleted_at".split(), "WHERE t.created_at < " + quote(end.isoformat()), ()),
         ("groups", "groups", GROUP_FIELDS, "", ()),
         ("accounts", "accounts", "id name platform type status schedulable concurrency priority rate_multiplier rate_limit_reset_at overload_until temp_unschedulable_until expires_at deleted_at updated_at".split(), "", ()),
-        ("suppliers", "upstream_suppliers", "id name status".split(), "", ()),
+        ("suppliers", "manual_upstream_suppliers", "id name base_url gateway_urls merged_into_id".split(), "", ()),
         ("account_groups", "account_groups", ["account_id", "group_id", "priority"], "", ()),
         ("channels", "channels", "id name status billing_model_source restrict_models model_mapping updated_at".split(), "", ()),
         ("channel_groups", "channel_groups", ["channel_id", "group_id"], "", ()),
@@ -272,7 +275,17 @@ def collect(args):
         expr = "CASE WHEN jsonb_typeof(t.credentials->'model_mapping')='object' THEN (SELECT jsonb_agg(k) FROM jsonb_object_keys(t.credentials->'model_mapping') k) END AS configured_models"
         supplier = "coalesce(t.extra->>'manual_supplier_id',t.extra->>'upstream_supplier_id') AS supplier_id" if "extra" in columns["accounts"] else "NULL AS supplier_id"
         name, table, fields, filt, _ = specs[2]
-        specs[2] = (name, table, fields, filt, (expr, supplier))
+        origin = "coalesce(t.credentials->>'base_url',t.credentials->>'api_base') AS base_origin"
+        specs[2] = (name, table, fields, filt, (expr, supplier, origin))
+    if getattr(args, "audit_only", False):
+        retained = {"accounts", "groups", "suppliers", "usage"}
+        specs = [entry for entry in specs if entry[0] in retained]
+        fields = set("id user_id api_key_id account_id request_id upstream_request_id created_at model upstream_model service_tier input_tokens output_tokens cache_creation_tokens cache_read_tokens actual_cost total_cost rate_multiplier account_stats_cost account_rate_multiplier group_id".split())
+        specs = [(name, table, [field for field in selected if name != "usage" or field in fields], filt, expressions)
+                 for name, table, selected, filt, expressions in specs]
+        account_filter = "WHERE t.id IN (SELECT DISTINCT t.account_id FROM usage_logs t " + where + ") OR t.id IN (SELECT DISTINCT t.account_id FROM ops_error_logs t " + where + ") OR (t.type='apikey' AND t.deleted_at IS NULL)"
+        specs = [(name, table, selected, account_filter if name == "accounts" else filt, expressions)
+                 for name, table, selected, filt, expressions in specs]
     attempts = ()
     if "upstream_errors" in columns["ops_error_logs"]:
         pairs = ",".join(quote(field) + ", e->" + quote(field) for field in ATTEMPT_FIELDS)
@@ -283,20 +296,34 @@ def collect(args):
                         args.max_rows + 1 if name in ("usage", "errors") else None, expressions)
         if query:
             queries.append(query)
-    queries.extend(pricing_context_queries(columns, where))
+    if not getattr(args, "audit_only", False):
+        queries.extend(pricing_context_queries(columns, where))
     queries.append("COMMIT;")
     raw = sql(args.postgres, "\n".join(queries))
     data = {name: [] for name, *_ in specs}
     for line in raw.splitlines():
         item = json.loads(line, parse_float=str)
         data.setdefault(item["section"], []).append(item["row"])
+    def safe_origin(value):
+        if not value:
+            return None
+        parsed = urlsplit(value)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            return None
+        return parsed.scheme + "://" + parsed.hostname + ((":" + str(parsed.port)) if parsed.port else "")
+    for account in data.get("accounts", []):
+        account["base_origin"] = safe_origin(account.get("base_origin"))
+    for supplier in data.get("suppliers", []):
+        supplier["base_url"] = safe_origin(supplier.get("base_url"))
+        supplier["gateway_urls"] = [safe_origin(value) for value in supplier.get("gateway_urls") or [] if safe_origin(value)]
     counts = data["db_snapshot"][0]
     for name in ("usage", "errors"):
         if len(data[name]) != counts["usage_count" if name == "usage" else "error_count"]:
             raise ValueError("Report row limit reached; refusing partial " + name + " totals")
-    application, catalogs = runtime(args.app)
+    application, catalogs = ({"version": "not-collected-audit-only"}, []) if getattr(args, "audit_only", False) else runtime(args.app)
     data.update(schema_version=VERSION, date=args.date, timezone="Asia/Shanghai",
                 start=start.isoformat(), end=end.isoformat(), collected_at=now.isoformat(),
+                window_kind="partial" if end - start < timedelta(days=1) else "complete",
                 runtime=application, catalogs=catalogs,
                 coverage={"sql_read_only": counts["read_only"], "tables": sorted(columns),
                           "usage_missing_columns": sorted(set(USAGE_FIELDS) - columns["usage_logs"]),
@@ -304,7 +331,8 @@ def collect(args):
                           "request_price_snapshot": False, "balance_ledger_reconciliation": False,
                           "queue_wait_success_requests": False, "historical_candidate_trace": False})
     data.update(billing_context_version=1, pricing_context_at=now.isoformat())
-    data["cost_evidence"] = collect_cost_evidence(args, data["usage"], start, end)
+    if not getattr(args, "audit_only", False):
+        data["cost_evidence"] = collect_cost_evidence(args, data["usage"], start, end)
     return data
 
 
@@ -316,6 +344,8 @@ def main():
     parser.add_argument("--max-rows", type=int, default=1000000)
     parser.add_argument("--compressed", action="store_true", help="Compress the SSH result before transfer")
     parser.add_argument("--context-only", action="store_true", help="Read lightweight persisted cost context for an existing snapshot")
+    parser.add_argument("--through-now", action="store_true", help="Explicitly collect the incomplete current Asia/Shanghai day")
+    parser.add_argument("--audit-only", action="store_true", help="Lightweight all-request audit; skip catalogs and historical application logs")
     args = parser.parse_args()
     if not 1 <= args.max_rows <= 10000000:
         parser.error("max-rows must be 1..10000000")

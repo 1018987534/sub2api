@@ -550,7 +550,7 @@ def margin_example_html(pricing, data):
                    "用户基础单价/百万": fmt(item["unit_price_per_million"]),
                    "基础费用": amount(item["base_cost"])} for item in sample["components"]]
     at = datetime.fromisoformat(sample["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%m月%d日 %H:%M:%S")
-    result = '<p><strong>差额原因：</strong>' + esc(cause) + '</p><h4>一笔真实账单</h4><p>' + esc(
+    result = '<p><strong>差额原因：</strong>' + esc(cause) + '</p><p><strong>一笔真实账单</strong></p><p>' + esc(
         at + '，记录 ' + str(sample["id"]) + '，' + row["model"] + ' / ' + row["group_name"] +
         '，上游账号 ' + str(sample["account_id"]) + '（' + names.get(sample["account_id"], '') + '）。') + '</p>' + table(components)
     result += '<p>基础费用 ' + amount(sample["total_cost"]) + ' × 用户倍率 ' + multipliers([sample["rate_multiplier"]]) + ' ＝实际收费 <strong>' + amount(sample["actual_cost"]) + '</strong> coins。' + \
@@ -566,7 +566,7 @@ def report_body(result, data, navigation):
     summary, focus = result["summary"], result["insights"]
     pricing, models = focus["pricing"], focus["scheduling"]
     nav = navigation([{ "label": title, "href": "#" + anchor} for title, anchor in
-                      (("报告结果", "report-result"), ("主流模型调度", "scheduling"), ("定价与亏损风险", "pricing"), ("查证明细", "details"))])
+                      (("任务说明", "task-summary"), ("完成了什么", "task-completed"), ("还差什么", "task-remaining"), ("是否需要人工协助或者确认点", "task-assistance"))])
     main = models[0]
     routing_text = (main["model"] + "：" + str(main.get("service_failures", 0)) + " 个调度或上游终态失败请求，" +
                     "其中调度阶段失败 " + str(main.get("routing_failures", 0)) + " 个，影响 " + str(main["affected_users"]) + " 位用户。")
@@ -589,16 +589,15 @@ def report_body(result, data, navigation):
                     "实际扣费": amount(row["charge_coins"]), "自定义价覆盖": "是" if row["custom_price"] else "否"}
                    for row in pricing["gemini_models"]]
     parts = [nav, '<header class="masthead"><h1>每日调度与定价摘要</h1><p class="lede">' + esc(summary["date"]) + ' · 北京时间全天</p></header>',
-             '<main class="report-content"><section id="report-result" data-report-result data-report-state="completed"><h2>报告结果</h2>',
-             '<table><thead><tr><th>还差什么</th><th>是否需要人工协助或者确认点</th></tr></thead><tbody><tr><td>全部已完成</td><td>无</td></tr></tbody></table>',
+             '<main class="report-content" data-report-layout="task" data-report-state="completed" data-report-run="' + esc(data["date"]) + '"><section id="task-summary"><h2>任务说明</h2>',
              '<p><strong>调度：</strong>' + esc(routing_text) + '</p><p><strong>定价：</strong>' + esc(pricing_text) +
              '</p><p>统计范围：已排除自用用户 ' + esc('、'.join(map(str, focus["scope"]["excluded_user_ids"]))) +
              ' 的所有分组调用，以及“' + esc('、'.join(focus["scope"]["excluded_group_names"])) +
              '”分组。调度、费用、定价风险和 Gemini 扣费均使用同一范围。</p></section>',
-             '<section id="scheduling"><h2>主流模型调度</h2>' + table(model_rows),
+             '<section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li><p><strong>主流模型调度</strong></p>' + table(model_rows),
              '<p>失败已排除恢复成功的中间错误、已识别的不支持模型和客户端取消。失败率以观测请求为分母，不代表代码 bug 已确认。</p>',
-             '<p><strong>处理：</strong>' + (esc(main["top_failed_group_names"][0]["group"]) + ' 集中 ' + str(main["top_failed_group_names"][0]["failures"]) + ' 次失败，优先核对该组候选过滤和换号分支。' if main["top_failed_group_names"] else '本期未观察到需要优先处理的调度失败。') + '</p></section>',
-             '<section id="pricing"><h2>定价与亏损风险</h2><h3>估算成本高于收费</h3>',
+             '<p><strong>处理：</strong>' + (esc(main["top_failed_group_names"][0]["group"]) + ' 集中 ' + str(main["top_failed_group_names"][0]["failures"]) + ' 次失败，优先核对该组候选过滤和换号分支。' if main["top_failed_group_names"] else '本期未观察到需要优先处理的调度失败。') + '</p>',
+             '<p><strong>估算成本高于收费</strong></p>',
              '<p>这里提示的是估算成本比向用户收的费用高。下表仅统计发生差额的记录，收费、成本和差额均对应同一批记录；金额单位为 coins。</p>']
     if margin_rows:
         parts.extend([
@@ -609,12 +608,12 @@ def report_body(result, data, navigation):
         parts.append(margin_example_html(pricing, data))
     else:
         parts.append('<p>未发现估算成本高于用户费用的记录。</p>')
-    parts.extend(['<h3>Gemini 单价与扣费</h3><p>共 ' + str(pricing["gemini_calls"]) + ' 次调用，实际扣费合计 ' +
+    parts.extend(['<p><strong>Gemini 单价与扣费</strong></p><p>共 ' + str(pricing["gemini_calls"]) + ' 次调用，实际扣费合计 ' +
                   amount(pricing["gemini_charge_coins"]) + ' coins。</p>',
                   table(gemini_rows) if gemini_rows else '<p>本期没有 Gemini 调用。</p>',
                   '<p>单价单位为 coins/百万 token。基础单价由费用分项和用量反推，折后单价再乘该笔用户倍率；实际扣费直接汇总用量记录，不是估算成本。</p>',
                   '<p>无非零用量的分项无法反推单价；范围表示存在多个实价。自定义价覆盖检查以采集时刻为准。</p>',
-                  '<h3>其他需要核价的型号</h3>' + (table(risk_rows) if risk_rows else '<p>未发现其他型号核价线索。</p>'),
+                  '<p><strong>其他需要核价的型号</strong></p>' + (table(risk_rows) if risk_rows else '<p>未发现其他型号核价线索。</p>'),
                   '<p>' + esc(pricing["upstream_model_price_verification"]) + '</p>'])
     if pricing["upstream_rate_increase_count"]:
         changes = '；'.join('账号 ' + str(row["account_id"]) + '：' + fmt(row["before"]) + ' → ' + fmt(row["now"])
@@ -622,11 +621,12 @@ def report_body(result, data, navigation):
         parts.append('<p><strong>上游倍率上涨：</strong>' + esc(changes) + '。需对照售价复核毛利。</p>')
     if pricing["reference_catalog_increase_count"]:
         parts.append('<p><strong>参考目录涨价：</strong>' + str(pricing["reference_catalog_increase_count"]) + ' 个调用型号，需复核供应商成本与本地售价。</p>')
-    parts.append('<p>' + ('已与 ' + esc(pricing["comparison_date"]) + ' 的价格记录比较。' if pricing["comparison_date"] else '本期建立对比基线，后续自动提示新增调用及上游倍率上涨。') + '</p></section>')
-    parts.append('<section id="details"><h2>查证明细</h2><p>正文只列重点。' +
+    parts.append('<p>' + ('已与 ' + esc(pricing["comparison_date"]) + ' 的价格记录比较。' if pricing["comparison_date"] else '本期建立对比基线，后续自动提示新增调用及上游倍率上涨。') + '</p>')
+    parts.append('<p><strong>查证明细</strong></p><p>正文只列重点。' +
                  '<a href="pricing-risks.json">完整价格风险</a> · <a href="model_prices.csv" download>模型单价</a> · ' +
                  '<a href="users.csv" download>用户调度</a> · <a href="model_inventory.csv" download>模型目录</a>' +
-                 '</p></section></main>')
+                 '</p></li></ol></section><section id="task-remaining"><h2>还差什么</h2><p>无</p></section>' +
+                 '<section id="task-assistance"><h2>是否需要人工协助或者确认点</h2><p>无</p></section></main>')
     return "".join(parts)
 
 
@@ -688,22 +688,34 @@ def script_sha():
     return LOADED_SOURCE_SHA
 
 
-def collect_remote(args, skills, target_date, context_only=False):
+def collect_remote(args, skills, target_date, context_only=False, through_now=False, audit_only=False):
     ssh_tool = skills / "pwd-xiaofanqie-login" / "scripts" / "ssh-login.mjs"
     if not ssh_tool.is_file():
         raise ValueError("Installed pwd-xiaofanqie-login skill is required")
     remote = "sudo -n python3 - --date " + target_date + " --compressed"
     if context_only:
         remote += " --context-only"
-    process = subprocess.Popen(["node", str(ssh_tool), "run", args.ssh, remote],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    try:
-        stdout, stderr = process.communicate(Path(__file__).with_name("collect.py").read_text(), timeout=600)
-    except subprocess.TimeoutExpired:
-        # Terminate only this collector's process group, including its SSH child.
-        os.killpg(process.pid, signal.SIGTERM)
-        stdout, stderr = process.communicate(timeout=15)
-        raise RuntimeError("Production read-only collection exceeded 600s; its owned SSH group was stopped")
+    if through_now:
+        remote += " --through-now"
+    if audit_only:
+        remote += " --audit-only"
+    # The vault launcher hands inherited descriptors to synchronous SSH. Regular
+    # temporary files avoid a nested pipe filling while the launcher is blocked.
+    # Files are private, unlinked, and contain only the sanitized projection.
+    with tempfile.TemporaryFile(mode="w+b") as out, tempfile.TemporaryFile(mode="w+b") as err:
+        process = subprocess.Popen(["node", str(ssh_tool), "run", args.ssh, remote],
+            stdin=subprocess.PIPE, stdout=out, stderr=err, text=True, start_new_session=True)
+        try:
+            process.communicate(Path(__file__).with_name("collect.py").read_text(), timeout=600)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.communicate(timeout=15)
+            raise RuntimeError("Production read-only collection exceeded 600s; its owned SSH group was stopped")
+        if out.tell() > 200 * 1024 * 1024:
+            raise ValueError("Collector output exceeds the bounded projection size")
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read().decode("utf-8"), err.read().decode("utf-8")
     if process.returncode:
         raise RuntimeError("Production collection failed (exit " + str(process.returncode) + "): " + stderr.strip()[-1800:])
     envelope = json.loads(stdout)
@@ -808,7 +820,7 @@ def execute(args):
             # when a historical date is regenerated.
             dates = sorted(path.name for path in output.iterdir() if path.is_dir() and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.name) and (path / "index.html").is_file())
             index_body = output / ".index-body.html"
-            index_body.write_text('<nav data-report-toc><a href="#report-result">报告结果</a><a href="#history">历史报告</a></nav><header class="masthead"><h1>调度与扣费日报</h1></header><main class="report-content"><section id="report-result" data-report-result data-report-state="completed"><h2>报告结果</h2><table><thead><tr><th>还差什么</th><th>是否需要人工协助或者确认点</th></tr></thead><tbody><tr><td>全部已完成</td><td>无</td></tr></tbody></table><p>最近一期：<a href="' + dates[-1] + '/index.html">' + dates[-1] + '</a></p></section><section id="history"><h2>历史报告</h2><ul>' + ''.join('<li><a href="' + value + '/index.html">' + value + '</a></li>' for value in reversed(dates)) + '</ul></section></main>')
+            index_body.write_text('<header class="masthead"><h1>调度与扣费日报</h1></header><main class="report-content" data-report-layout="task" data-report-state="completed" data-report-run="index"><section id="task-summary"><h2>任务说明</h2><p>查看已生成的经营调度与定价报告。</p></section><section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li><p>最近一期：<a href="' + dates[-1] + '/index.html">' + dates[-1] + '</a></p><ul>' + ''.join('<li><a href="' + value + '/index.html">' + value + '</a></li>' for value in reversed(dates)) + '</ul></li></ol></section><section id="task-remaining"><h2>还差什么</h2><p>无</p></section><section id="task-assistance"><h2>是否需要人工协助或者确认点</h2><p>无</p></section></main>')
             candidate = output / ".index-next.html"
             if candidate.exists():
                 candidate.unlink()

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "timezone": "Asia/Shanghai",
+  "active_supplier_ids": [1, 3, 5, 6, 7, 10, 11],
+  "excluded_origins": ["https://aishenji.top", "https://aishenji.ai", "https://www.xiaobaishu.org", "https://mdkj.lol"],
+  "expected_suppliers": ["哈基米biu", "TNTAPI", "小白 API", "聪明 AI", "元点 AI", "黄桃", "CCCX 中转站"],
+  "login_accounts": {"https://ai.hththt.top": "mhdeyao@qq.com"},
+  "enumerate_exact_vault_accounts": true,
+  "free_tier_rules": [{
+    "origin": "https://ai.hththt.top",
+    "group_id": 113,
+    "tier": "ultrafast",
+    "evidence": "2026-12-10站内公告39：codex-Ultrafast免费ultrafast；按同模型、同长上下文普通档账单复算",
+    "advertised_rate": "0.15"
+  }],
+  "session_cache": "device-private-encrypted",
+  "snapshot_cache_minutes": 15,
+  "late_billing_recheck_days": 1
+}
