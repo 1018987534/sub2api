@@ -49,6 +49,6 @@ function recordTitle(record: IntelligenceRecord) {
 .probe-bar{display:block;width:100%;height:100%;border:0;border-radius:2px;padding:0;cursor:pointer;transition:filter .15s}
 .probe-bar:hover{filter:brightness(1.15)}
 .probe-bar:focus-visible{outline:2px solid #3b82f6;outline-offset:2px}
-.normal{background:#10b981}.degraded{background:#fbbf24}.error{background:#ef4444}.unknown{background:#9ca3af}
-.normal:is(.dark *){background:#34d399}.error:is(.dark *){background:#f87171}
+.normal{background:#10b981}.degraded{background:#fbbf24}.error{background:#9ca3af}.unknown{background:#9ca3af}
+.normal:is(.dark *){background:#34d399}.error:is(.dark *){background:#4b5563}
 </style>

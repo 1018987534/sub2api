@@ -97,6 +97,8 @@ describe('independent V2 cards', () => {
     })
     const primary = wrapper.get('[data-probe-id="0"]')
     const extra = wrapper.get('[data-probe-id="5"]')
+    expect(primary.text()).toContain('绿色答对 · 黄色未通过 · 灰色无结果')
+    expect(extra.text()).toContain('绿色答对 · 黄色未通过 · 灰色无结果')
     expect(wrapper.findAll('.intelligence-section > .intelligence-caption').map(node => node.text())).toEqual([INTELLIGENCE_CAPTION])
     expect(primary.get('.intelligence-model-label').text()).toBe('primary-model · low')
     expect(extra.get('.intelligence-model-label').text()).toBe('additional-model · high')
