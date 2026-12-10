@@ -161,6 +161,32 @@ func TestAccountStabilitySchedulerUsesSavedMode(t *testing.T) {
 	}
 	require.EqualValues(t, 2, selection.Account.ID, "stable fast account beats cheaper failure-prone account and stable slow account")
 }
+
+func TestAccountStabilityWSErrorBeforeDownstreamWrite(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want AccountStabilityOutcome
+	}{
+		{"model_access_denied", AccountStabilityExcluded},
+		{"model_not_found", AccountStabilityExcluded},
+		{"content_policy_violation", AccountStabilityExcluded},
+		{"server_error", AccountStabilityFailure},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			cache := &stabilityMemoryCache{}
+			svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{firstTokenLatencyStatsCache: cache}}
+			c, _ := newNonStreamingFailoverContext(t)
+			account := &Account{ID: 1, Platform: PlatformOpenAI}
+			BeginAccountStabilityTurn(c, 1)
+			rememberAccountStabilityWSError(c, account, []byte(`{"type":"response.failed","response":{"error":{"code":"`+tc.code+`","message":"rejected"}}}`))
+			svc.RememberOpenAIRequestFailure(c, "round", account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.failed"})
+			require.Equal(t, tc.want, cache.records[0])
+			BeginAccountStabilityTurn(c, 2)
+			svc.RememberOpenAIRequestFailure(c, "round", account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"})
+			require.Equal(t, AccountStabilitySuccess, cache.records[1])
+		})
+	}
+}
 func TestAccountStabilityFailureAfterOutputAndWSTurnIsolation(t *testing.T) {
 	cache := &stabilityMemoryCache{}
 	svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{firstTokenLatencyStatsCache: cache}}

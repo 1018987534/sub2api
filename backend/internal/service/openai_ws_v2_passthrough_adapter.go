@@ -1327,6 +1327,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					return nil
 				}
 				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+				rememberAccountStabilityWSError(c, account, payload)
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}

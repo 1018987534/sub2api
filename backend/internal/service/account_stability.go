@@ -35,6 +35,42 @@ type AccountStabilityStats struct {
 	WindowHours   int
 }
 
+type accountStabilityWSError struct {
+	accountID     int64
+	turn          int
+	status        int
+	message       string
+	compatibility bool
+}
+
+// The passthrough relay completes a turn before the downstream-write callback.
+// Freeze only error-envelope evidence before completion; do not mark it visible.
+func rememberAccountStabilityWSError(c *gin.Context, account *Account, payload []byte) {
+	if c == nil || account == nil {
+		return
+	}
+	event, _, _ := parseOpenAIWSEventEnvelope(payload)
+	if event != "error" && event != "response.failed" {
+		return
+	}
+	code, kind, message := parseOpenAIWSErrorEventFields(payload)
+	if event == "response.failed" {
+		code = strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String())
+		kind = strings.TrimSpace(gjson.GetBytes(payload, "response.error.type").String())
+		message = strings.TrimSpace(gjson.GetBytes(payload, "response.error.message").String())
+	}
+	status := openAIWSErrorHTTPStatusFromRaw(code, kind)
+	for _, path := range []string{"response.error.status_code", "response.error.status", "error.status_code", "error.status", "status"} {
+		if explicit := int(gjson.GetBytes(payload, path).Int()); explicit >= 400 && explicit < 600 {
+			status = explicit
+			break
+		}
+	}
+	turn, _ := c.Get("account_stability_turn")
+	number, _ := turn.(int)
+	c.Set("account_stability_ws_error", accountStabilityWSError{account.ID, number, status, code + " " + kind + " " + message, accountStabilityModelIncompatible(payload)})
+}
+
 func (s AccountStabilityStats) Rate() *float64 {
 	n := s.SuccessCount + s.FailureCount
 	if n <= 0 {
@@ -48,6 +84,7 @@ func BeginAccountStabilityTurn(c *gin.Context, turn int) {
 	if c != nil {
 		c.Set("account_stability_turn", turn)
 		c.Set("account_stability_event_start", 0)
+		c.Set("account_stability_ws_error", nil)
 		if raw, ok := c.Get(OpsUpstreamErrorsKey); ok {
 			if events, valid := raw.([]*OpsUpstreamErrorEvent); valid {
 				c.Set("account_stability_event_start", len(events))
@@ -195,6 +232,11 @@ func (s *OpenAIGatewayService) recordAccountStability(c *gin.Context, account *A
 		}
 		turn, _ := c.Get("account_stability_turn")
 		turnNumber, _ := turn.(int)
+		if value, ok := c.Get("account_stability_ws_error"); ok {
+			if ws, ok := value.(accountStabilityWSError); ok && ws.accountID == account.ID && ws.turn == turnNumber {
+				inBandFailure, status, message, compatibility = true, ws.status, ws.message, ws.compatibility
+			}
+		}
 		for _, streamErr := range GetOpsStreamErrors(c) {
 			if streamErr.Turn != turnNumber || (streamErr.AccountID != account.ID && !streamErr.RequestScoped) {
 				continue
