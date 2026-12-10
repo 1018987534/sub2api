@@ -544,6 +544,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	requiredCapability OpenAIEndpointCapability,
 	requireCompact bool,
 ) (int64, *Account, string, OpenAIWSStateStore) {
+	excludedIDs = userAccountExclusions(ctx, excludedIDs)
 	if s == nil {
 		return 0, nil, "", nil
 	}

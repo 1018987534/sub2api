@@ -42,6 +42,8 @@ type User struct {
 // 注意：普通用户接口不得返回 notes 等管理员备注信息。
 type AdminUser struct {
 	User
+	BlockedAccountIDs []int64                      `json:"blocked_account_ids"`
+	BlockedAccounts   []service.UserBlockedAccount `json:"blocked_accounts"`
 
 	Notes      string     `json:"notes"`
 	LastUsedAt *time.Time `json:"last_used_at"`

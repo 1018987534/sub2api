@@ -74,6 +74,7 @@ func selectWithGroupSwitchPreference(
 	excludedIDs map[int64]struct{}, canMove bool,
 	selectAccount func(context.Context, map[int64]struct{}) (*AccountSelectionResult, error),
 ) (*AccountSelectionResult, error) {
+	excludedIDs = userAccountExclusions(ctx, excludedIDs)
 	if applied, _ := ctx.Value(groupSwitchSelectionContextKey{}).(bool); applied {
 		return selectAccount(ctx, excludedIDs)
 	}

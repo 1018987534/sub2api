@@ -623,6 +623,15 @@ export default {
 
     // Users Management
     users: {
+      accountBlacklist: {
+        title: '账号调度黑名单',
+        hint: '此用户的所有 API Key 都会跳过这些账号，其他用户不受影响。',
+        search: '搜索要屏蔽的账号名称',
+        remove: '移除账号 #{id}',
+        clear: '清空黑名单',
+        empty: '未找到匹配账号',
+        loadFailed: '账号加载失败，请重新搜索'
+      },
       title: '用户管理',
       description: '管理用户账户和权限',
       createUser: '创建用户',

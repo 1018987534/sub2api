@@ -10,6 +10,7 @@ import (
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
+	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/Wei-Shaw/sub2api/ent/announcementread"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
@@ -332,6 +333,18 @@ func (_u *UserUpdate) SetNillableRestrictPublicGroups(v *bool) *UserUpdate {
 	if v != nil {
 		_u.SetRestrictPublicGroups(*v)
 	}
+	return _u
+}
+
+// SetBlockedAccountIds sets the "blocked_account_ids" field.
+func (_u *UserUpdate) SetBlockedAccountIds(v []int64) *UserUpdate {
+	_u.mutation.SetBlockedAccountIds(v)
+	return _u
+}
+
+// AppendBlockedAccountIds appends value to the "blocked_account_ids" field.
+func (_u *UserUpdate) AppendBlockedAccountIds(v []int64) *UserUpdate {
+	_u.mutation.AppendBlockedAccountIds(v)
 	return _u
 }
 
@@ -1085,6 +1098,14 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.RestrictPublicGroups(); ok {
 		_spec.SetField(user.FieldRestrictPublicGroups, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.BlockedAccountIds(); ok {
+		_spec.SetField(user.FieldBlockedAccountIds, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedBlockedAccountIds(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, user.FieldBlockedAccountIds, value)
+		})
 	}
 	if value, ok := _u.mutation.BalanceNotifyEnabled(); ok {
 		_spec.SetField(user.FieldBalanceNotifyEnabled, field.TypeBool, value)
@@ -2028,6 +2049,18 @@ func (_u *UserUpdateOne) SetNillableRestrictPublicGroups(v *bool) *UserUpdateOne
 	return _u
 }
 
+// SetBlockedAccountIds sets the "blocked_account_ids" field.
+func (_u *UserUpdateOne) SetBlockedAccountIds(v []int64) *UserUpdateOne {
+	_u.mutation.SetBlockedAccountIds(v)
+	return _u
+}
+
+// AppendBlockedAccountIds appends value to the "blocked_account_ids" field.
+func (_u *UserUpdateOne) AppendBlockedAccountIds(v []int64) *UserUpdateOne {
+	_u.mutation.AppendBlockedAccountIds(v)
+	return _u
+}
+
 // SetBalanceNotifyEnabled sets the "balance_notify_enabled" field.
 func (_u *UserUpdateOne) SetBalanceNotifyEnabled(v bool) *UserUpdateOne {
 	_u.mutation.SetBalanceNotifyEnabled(v)
@@ -2808,6 +2841,14 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if value, ok := _u.mutation.RestrictPublicGroups(); ok {
 		_spec.SetField(user.FieldRestrictPublicGroups, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.BlockedAccountIds(); ok {
+		_spec.SetField(user.FieldBlockedAccountIds, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedBlockedAccountIds(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, user.FieldBlockedAccountIds, value)
+		})
 	}
 	if value, ok := _u.mutation.BalanceNotifyEnabled(); ok {
 		_spec.SetField(user.FieldBalanceNotifyEnabled, field.TypeBool, value)

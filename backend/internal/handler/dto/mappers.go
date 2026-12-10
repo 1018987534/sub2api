@@ -70,6 +70,8 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 		return nil
 	}
 	return &AdminUser{
+		BlockedAccountIDs:    append([]int64{}, u.BlockedAccountIDs...),
+		BlockedAccounts:      append([]service.UserBlockedAccount{}, u.BlockedAccounts...),
 		User:                 *base,
 		Notes:                u.Notes,
 		LastUsedAt:           u.LastUsedAt,

@@ -61,6 +61,11 @@ func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, fi
 			s.loadUserGroupRatesOneByOne(ctx, users)
 		}
 	}
+	blockedUsers := make([]*User, len(users))
+	for i := range users {
+		blockedUsers[i] = &users[i]
+	}
+	s.loadUserBlockedAccountDetails(ctx, blockedUsers...)
 	return users, result.Total, nil
 }
 
@@ -98,6 +103,7 @@ func (s *adminServiceImpl) GetUser(ctx context.Context, id int64) (*User, error)
 			user.GroupRates = rates
 		}
 	}
+	s.loadUserBlockedAccountDetails(ctx, user)
 	return user, nil
 }
 
@@ -234,10 +240,22 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	oldRole := user.Role
 	oldRPMLimit := user.RPMLimit
 	oldAllowedGroups := append([]int64(nil), user.AllowedGroups...)
+	oldBlockedAccounts := append([]int64(nil), user.BlockedAccountIDs...)
+	var blockedAccounts []int64
+	if input.BlockedAccountIDs != nil {
+		blockedAccounts, err = s.validateUserBlockedAccounts(ctx, *input.BlockedAccountIDs, oldBlockedAccounts)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	// fields 与下面的 input.X 判空条件一一对应：管理员没提交的列不写回，
 	// 避免这份快照回滚并发的扣费、状态变更或批量限额调整。
 	var fields UserUpdateFields
+	if input.BlockedAccountIDs != nil {
+		user.BlockedAccountIDs = blockedAccounts
+		fields.BlockedAccountIDs = true
+	}
 
 	if input.Email != "" {
 		user.Email = input.Email
@@ -305,6 +323,7 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if err := s.userRepo.Update(ctx, user, fields); err != nil {
 		return nil, err
 	}
+	s.loadUserBlockedAccountDetails(ctx, user)
 
 	// 角色变更属权限敏感操作，落审计日志（含操作者），便于事后追溯。
 	if user.Role != oldRole {
@@ -322,7 +341,7 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if s.authCacheInvalidator != nil {
 		// RPMLimit 直接参与 billing_cache_service.checkRPM 的三级级联，
 		// allowed_groups 参与 API Key 专属分组授权判断；不失效缓存会让修改在一个 L2 TTL 内失去效果。
-		if user.Concurrency != oldConcurrency || user.Status != oldStatus || user.Role != oldRole || user.RPMLimit != oldRPMLimit || user.RestrictPublicGroups != oldRestrictPublicGroups || !sameInt64Set(user.AllowedGroups, oldAllowedGroups) {
+		if user.Concurrency != oldConcurrency || user.Status != oldStatus || user.Role != oldRole || user.RPMLimit != oldRPMLimit || user.RestrictPublicGroups != oldRestrictPublicGroups || !sameInt64Set(user.AllowedGroups, oldAllowedGroups) || !sameInt64Set(user.BlockedAccountIDs, oldBlockedAccounts) {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, user.ID)
 		}
 	}

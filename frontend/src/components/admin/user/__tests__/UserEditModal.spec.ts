@@ -48,6 +48,7 @@ const mountModal = (concurrency: number) => mount(UserEditModal, {
       Select: true,
       Icon: true,
       UserAttributeForm: true,
+      UserAccountBlacklistField: true,
       TotpStepUpDialog: true
     }
   }
@@ -86,5 +87,17 @@ describe('UserEditModal concurrency', () => {
 
     expect(showError).toHaveBeenCalledWith('admin.users.concurrencyNonNegative')
     expect(update).not.toHaveBeenCalled()
+  })
+
+  it('saves and clears the selected user account blacklist', async () => {
+    const wrapper = mountModal(3)
+    await wrapper.setProps({ user: { ...wrapper.props('user'), blocked_account_ids: [11] } as never })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenLastCalledWith(7, expect.objectContaining({ blocked_account_ids: [11] }))
+    wrapper.findComponent({ name: 'UserAccountBlacklistField' }).vm.$emit('update:modelValue', [])
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenLastCalledWith(7, expect.objectContaining({ blocked_account_ids: [] }))
   })
 })

@@ -643,6 +643,9 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		}
 		for i := range accounts {
 			account := accounts[i]
+			if userAccountBlocked(ctx, account.ID) {
+				continue
+			}
 			if !account.IsSchedulable() || !provider.SupportsAccount(&account) {
 				continue
 			}
@@ -960,6 +963,9 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 		for i := range accounts {
 			account := accounts[i]
 			if !account.IsSchedulable() || !account.IsModelSupported(model) {
+				continue
+			}
+			if userAccountBlocked(ctx, account.ID) {
 				continue
 			}
 			if provider.SupportsAccount(&account) {

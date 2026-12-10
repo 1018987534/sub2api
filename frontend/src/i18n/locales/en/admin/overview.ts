@@ -623,6 +623,15 @@ export default {
 
     // Users
     users: {
+      accountBlacklist: {
+        title: 'Account scheduling blacklist',
+        hint: 'All API keys owned by this user skip these accounts. Other users are unaffected.',
+        search: 'Search accounts to block by name',
+        remove: 'Unblock account #{id}',
+        clear: 'Clear blacklist',
+        empty: 'No matching accounts',
+        loadFailed: 'Failed to load accounts. Search again to retry.'
+      },
       title: 'User Management',
       description: 'Manage users and their permissions',
       createUser: 'Create User',

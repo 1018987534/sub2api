@@ -23,6 +23,9 @@ type User struct {
 	Concurrency    int
 	Status         string
 	AllowedGroups  []int64
+	// BlockedAccountIDs are per-user hard scheduling exclusions across all groups.
+	BlockedAccountIDs []int64
+	BlockedAccounts   []UserBlockedAccount // Display-only projection, never used for admission.
 	// RestrictPublicGroups narrows the public groups this user may bind to the
 	// ones listed in AllowedGroups. False keeps the default, where every public
 	// group is bindable.

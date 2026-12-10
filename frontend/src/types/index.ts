@@ -102,6 +102,8 @@ export interface User {
 }
 
 export interface AdminUser extends User {
+  blocked_account_ids?: number[]
+  blocked_accounts?: { id: number, name: string, platform: string }[]
   // 管理员备注（普通用户接口不返回）
   notes: string
   last_used_at?: string | null
@@ -2287,6 +2289,7 @@ export interface ApiKeyUsageTrendPoint {
 // ==================== Admin User Management ====================
 
 export interface UpdateUserRequest {
+  blocked_account_ids?: number[]
   email?: string
   password?: string
   username?: string

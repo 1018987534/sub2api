@@ -75,6 +75,7 @@ type CreateUserRequest struct {
 // UpdateUserRequest represents admin update user request
 // 使用指针类型来区分"未提供"和"设置为0"
 type UpdateUserRequest struct {
+	BlockedAccountIDs    *[]int64 `json:"blocked_account_ids"`
 	Email                string   `json:"email" binding:"omitempty,email"`
 	Password             string   `json:"password" binding:"omitempty,min=6"`
 	Username             *string  `json:"username"`
@@ -360,6 +361,7 @@ func (h *UserHandler) Update(c *gin.Context) {
 
 	// 使用指针类型直接传递，nil 表示未提供该字段
 	user, err := h.adminService.UpdateUser(c.Request.Context(), userID, &service.UpdateUserInput{
+		BlockedAccountIDs:    req.BlockedAccountIDs,
 		Email:                req.Email,
 		Password:             req.Password,
 		Username:             req.Username,

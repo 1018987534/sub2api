@@ -156,6 +156,7 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		SetNillableLastActiveAt(userIn.LastActiveAt).
 		SetRpmLimit(userIn.RPMLimit).
 		SetRestrictPublicGroups(userIn.RestrictPublicGroups).
+		SetBlockedAccountIds(append([]int64{}, userIn.BlockedAccountIDs...)).
 		Save(txCtx)
 	if err != nil {
 		return translateUserPersistenceError(err, nil, service.ErrEmailExists)
@@ -321,6 +322,9 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	}
 	if fields.RestrictPublicGroups {
 		updateOp = updateOp.SetRestrictPublicGroups(userIn.RestrictPublicGroups)
+	}
+	if fields.BlockedAccountIDs {
+		updateOp = updateOp.SetBlockedAccountIds(append([]int64{}, userIn.BlockedAccountIDs...))
 	}
 	if fields.BalanceNotifySettings {
 		updateOp = updateOp.
