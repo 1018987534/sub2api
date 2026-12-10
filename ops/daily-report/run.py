@@ -532,6 +532,36 @@ def multipliers(values):
     return "、".join(format(dec(value).normalize(), "f") for value in values) or "未记录"
 
 
+def margin_example_html(pricing, data):
+    margins = pricing["estimated_margin_groups"]
+    if not margins:
+        return ""
+    row = next((row for row in margins if row["model"] == "gpt-6.1-sol"), margins[0])
+    explanation = row["explanation"]
+    sample = explanation["sample"]
+    names = {account["id"]: account.get("name", "") for account in data.get("accounts", [])}
+    confirmed = sum(item["explanation"]["confirmed_rows"] for item in margins)
+    total = sum(item["affected_rows"] for item in margins)
+    cause = ("共 " + str(confirmed) + "/" + str(total) + " 笔由请求号、账号和时间匹配日志确认：" +
+             "请求未选加速档，上游却返回 priority（加速档）；用户按普通档收费，账号成本按两倍加速档估算。不是模型漏价或用户倍率乘错。") if confirmed == total else (
+             "共 " + str(confirmed) + "/" + str(total) + " 笔确认存在普通档收费与上游加速档成本不一致；其余记录仍需档位日志查因。")
+    labels = {"input_tokens": "普通输入", "output_tokens": "输出", "cache_read_tokens": "缓存读取", "cache_creation_tokens": "缓存写入"}
+    components = [{"项目": labels[item["component"]], "token数": item["tokens"],
+                   "用户基础单价/百万": fmt(item["unit_price_per_million"]),
+                   "基础费用": amount(item["base_cost"])} for item in sample["components"]]
+    at = datetime.fromisoformat(sample["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%m月%d日 %H:%M:%S")
+    result = '<p><strong>差额原因：</strong>' + esc(cause) + '</p><h4>一笔真实账单</h4><p>' + esc(
+        at + '，记录 ' + str(sample["id"]) + '，' + row["model"] + ' / ' + row["group_name"] +
+        '，上游账号 ' + str(sample["account_id"]) + '（' + names.get(sample["account_id"], '') + '）。') + '</p>' + table(components)
+    result += '<p>基础费用 ' + amount(sample["total_cost"]) + ' × 用户倍率 ' + multipliers([sample["rate_multiplier"]]) + ' ＝实际收费 <strong>' + amount(sample["actual_cost"]) + '</strong> coins。' + \
+              '账号统计基础费用 ' + amount(sample["account_stats_cost"]) + ' × 账号倍率 ' + multipliers([sample["account_rate_multiplier"]]) + ' ＝估算成本 <strong>' + amount(sample["estimated_cost"]) + '</strong>；差额 <strong>' + amount(sample["gap"]) + '</strong> coins。</p>'
+    evidence = sample.get("tier_evidence")
+    if evidence:
+        result += '<p>这笔请求的结算日志：请求没有选择加速档；上游返回加速档；用户按普通档计费；账号成本按加速档估算。账号统计基础费 ' + amount(sample["total_cost"]) + ' × 2 ＝ ' + amount(sample["account_stats_cost"]) + '。</p>'
+    result += '<p><strong>处理决定：</strong>先核对供应商该请求是否真按加速档扣款。若仍收普通档，是账号成本统计高估，应调整成本档位依据；若真收加速档，应阻止普通请求被按加速价结算或重配售价。现有倍率接口不提供逐笔账单，不能把上游返回的档位标签直接当成实际扣款，也不应为消除告警直接调低成本倍率。</p>'
+    return result
+
+
 def report_body(result, data, navigation):
     summary, focus = result["summary"], result["insights"]
     pricing, models = focus["pricing"], focus["scheduling"]
@@ -576,11 +606,7 @@ def report_body(result, data, navigation):
             amount(margin_total["affected_charge_coins"]) + '，估算成本 ' + amount(margin_total["estimated_cost_coins"]) +
             '，成本比收费高 ' + amount(margin_total["estimated_gap_coins"]) + '。</p>', table(margin_rows),
             '<p>估算成本＝账号统计基础费用×该笔记录的账号倍率。差额＝估算成本－用户费用；这是需核账的金额，尚未证实实际亏损。</p>'])
-        largest = pricing["estimated_margin_groups"][0]
-        parts.append('<p><strong>优先核对：</strong>' + esc(largest["group_name"] + ' / ' + largest["model"]) +
-                     ' 差额最大。记录用户倍率 ' + esc(multipliers(largest["user_rate_multipliers"])) +
-                     '，账号倍率 ' + esc(multipliers(largest["account_rate_multipliers"])) +
-                     '；先核对该组售价是否符合用途，再与供应商账单核实。</p>')
+        parts.append(margin_example_html(pricing, data))
     else:
         parts.append('<p>未发现估算成本高于用户费用的记录。</p>')
     parts.extend(['<h3>Gemini 单价与扣费</h3><p>共 ' + str(pricing["gemini_calls"]) + ' 次调用，实际扣费合计 ' +
@@ -706,7 +732,8 @@ def execute(args):
         existing = day_dir / "manifest.json"
         if existing.is_file() and not args.refresh and not args.input:
             manifest = load(existing)
-            if (output / "index.html").is_file() and manifest.get("script_sha256") == script_sha() and all((day_dir / name).is_file() and hashlib.sha256((day_dir / name).read_bytes()).hexdigest() == checksum for name, checksum in manifest["sha256"].items()):
+            evidence_covered = not (day_dir / "cost-evidence.json").is_file() or "cost-evidence.json" in manifest.get("sha256", {})
+            if evidence_covered and (output / "index.html").is_file() and manifest.get("script_sha256") == script_sha() and all((day_dir / name).is_file() and hashlib.sha256((day_dir / name).read_bytes()).hexdigest() == checksum for name, checksum in manifest["sha256"].items()):
                 digest = load(day_dir / "analysis.json")
                 digest["reused_existing"] = True
                 return digest
@@ -736,7 +763,16 @@ def execute(args):
             pending_next.replace(pending_snapshot)
             earlier = sorted(path for path in output.glob("????-??-??/pricing-state.json") if path.parent.name < target_date)
             previous_state = load(earlier[-1]) if earlier else None
-            result = analyze(data, previous_state)
+            analysis_data = data
+            cost_evidence = day_dir / "cost-evidence.json"
+            if cost_evidence.is_file():
+                evidence = load(cost_evidence)
+                if (evidence.get("version") != 1 or evidence.get("date") != target_date or
+                    evidence.get("snapshot_sha256") != hashlib.sha256(compressed_snapshot).hexdigest()):
+                    raise ValueError("Cost evidence does not match this exact snapshot and date")
+                analysis_data = {**data, "cost_evidence": evidence}
+                shutil.copy2(cost_evidence, stage / cost_evidence.name)
+            result = analyze(analysis_data, previous_state)
             (stage / "snapshot.json.gz").write_bytes(compressed_snapshot)
             (stage / "summary.json").write_text(dump(result["summary"]))
             (stage / "findings.json").write_text(dump(result["findings"]))
@@ -744,7 +780,7 @@ def execute(args):
             (stage / "pricing-risks.json").write_text(dump(result["pricing_risks"]))
             for name in FILES:
                 csv_write(stage / (name + ".csv"), result[name])
-            render(result, data, stage, skills)
+            render(result, analysis_data, stage, skills)
             digest = {"status": "completed", "date": target_date, "report": str(day_dir / "index.html"),
                       "summary_file": str(day_dir / "summary.json"), "findings_file": str(day_dir / "findings.json"),
                       "metrics": {key: result["summary"][key] for key in ("usage_rows", "charge_coins", "multiplier_mismatch_rows")},

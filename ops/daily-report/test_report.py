@@ -36,6 +36,112 @@ def snapshot(rows=None, errors=None):
 
 
 class ReportTests(unittest.TestCase):
+    def margin_trace_fixture(self):
+        data = snapshot([usage(account_stats_cost="0.006", account_rate_multiplier="1")])
+        event = {"msg": "billing.service_tier_resolution", "client_request_id": "req-1", "request_id": "local-1",
+                 "account_id": 3, "ts": "2026-12-08T09:00:00+08:00", "requested_tier": "",
+                 "observed_tier": "priority", "billed_tier": "", "account_cost_tier": "priority"}
+        data["cost_evidence"] = {"version": 1, "date": data["date"], "events": [event]}
+        return data, event
+
+    def test_margin_trace_proves_tier_split_and_keeps_exact_example(self):
+        data, event = self.margin_trace_fixture()
+        result = report.analyze(data)
+        row = result["insights"]["pricing"]["estimated_margin_groups"][0]
+        explanation = row["explanation"]
+        self.assertEqual(explanation["confirmed_rows"], 1)
+        self.assertEqual(explanation["cause_code"], "UPSTREAM_PRIORITY_CUSTOMER_STANDARD")
+        self.assertEqual(explanation["sample"]["id"], 1)
+        self.assertEqual(explanation["sample"]["gap"], Decimal("0.00225"))
+        self.assertEqual(explanation["sample"]["components"][0]["unit_price_per_million"], Decimal("10"))
+        body = report.report_body(result, data, lambda _: "<nav></nav>")
+        self.assertIn("1/1 笔", body)
+        self.assertIn("一笔真实账单", body)
+        self.assertIn("请求没有选择加速档", body)
+        self.assertFalse(result["pricing_risks"][0]["proven_loss"])
+
+    def test_margin_two_times_without_logs_is_not_a_proven_cause(self):
+        data, _ = self.margin_trace_fixture()
+        data.pop("cost_evidence")
+        explanation = report.analyze(data)["insights"]["pricing"]["estimated_margin_groups"][0]["explanation"]
+        self.assertEqual(explanation["confirmed_rows"], 0)
+        self.assertEqual(explanation["cause_code"], "NEEDS_RECORD_TRACE")
+        self.assertIsNone(explanation["sample"]["tier_evidence"])
+
+    def test_margin_trace_wrong_account_date_or_time_does_not_match(self):
+        for change in ("account", "day", "time", "ratio", "tier"):
+            with self.subTest(change=change):
+                data, event = self.margin_trace_fixture()
+                if change == "account": event["account_id"] = 99
+                if change == "day": data["cost_evidence"]["date"] = "2026-12-07"
+                if change == "time": event["ts"] = "2026-12-08T08:59:50+08:00"
+                if change == "ratio": data["usage"][0]["account_stats_cost"] = "0.009"
+                if change == "tier": event["requested_tier"] = "priority"
+                explanation = report.analyze(data)["insights"]["pricing"]["estimated_margin_groups"][0]["explanation"]
+                self.assertEqual(explanation["confirmed_rows"], 0)
+
+    def test_margin_trace_ambiguous_request_or_duplicate_event_is_not_proof(self):
+        for duplicate in ("usage", "event"):
+            data, event = self.margin_trace_fixture()
+            if duplicate == "usage":
+                data["usage"].append(usage(2, request_id="req-1", api_key_id=88))
+                data["db_snapshot"][0]["usage_count"] += 1
+            else:
+                data["cost_evidence"]["events"].append(dict(event))
+            explanation = report.analyze(data)["insights"]["pricing"]["estimated_margin_groups"][0]["explanation"]
+            self.assertEqual(explanation["confirmed_rows"], 0)
+
+    def test_cost_log_reader_supports_json_console_and_redacts_payloads(self):
+        import gzip
+        import json
+        collect_spec = importlib.util.spec_from_file_location("cost_log_collector", Path(__file__).with_name("collect.py"))
+        collector = importlib.util.module_from_spec(collect_spec)
+        collect_spec.loader.exec_module(collector)
+        data, event = self.margin_trace_fixture()
+        event["authorization"] = "PRIVATE_TOKEN"
+        event["prompt"] = "PRIVATE_PROMPT"
+        data["usage"][0]["request_id"] = "client:req-1"
+        start = collector.datetime.fromisoformat(data["start"])
+        end = collector.datetime.fromisoformat(data["end"])
+        with tempfile.TemporaryDirectory() as folder:
+            logs = Path(folder)
+            (logs / "sub2api.log").write_text(json.dumps(event) + chr(10))
+            console = event["ts"] + chr(9) + "INFO" + chr(9) + event["msg"] + chr(9) + json.dumps(event) + chr(10)
+            with gzip.open(logs / "sub2api-2026-12-08T12-00-00.000.log.gz", "wt") as f:
+                f.write(console)
+            result = collector.read_cost_tier_logs(logs, data["usage"], start, end)
+            self.assertEqual(len(result["events"]), 2)
+            self.assertEqual(result["rejected_lines"], 0)
+            self.assertNotIn("PRIVATE_", json.dumps(result))
+            self.assertNotIn("prompt", json.dumps(result))
+
+    def test_cost_evidence_wrong_snapshot_refuses_to_replace_report(self):
+        import hashlib
+        skills = report.skills_root()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input.json"
+            source.write_text(report.dump(snapshot()))
+            args = SimpleNamespace(date="2026-12-08", input=str(source), output_root=str(root / "reports"),
+                                   skills_root=str(skills), refresh=False, ssh="unused")
+            report.execute(args)
+            day = root / "reports" / args.date
+            original = (day / "index.html").read_bytes()
+            args.input = None
+            sidecar = day / "cost-evidence.json"
+            sidecar.write_text(report.dump({"version": 1, "date": args.date, "snapshot_sha256": "wrong", "events": []}))
+            with self.assertRaisesRegex(ValueError, "Cost evidence does not match"):
+                report.execute(args)
+            self.assertEqual((day / "index.html").read_bytes(), original)
+            sidecar.write_text(report.dump({"version": 1, "date": args.date,
+                "snapshot_sha256": hashlib.sha256((day / "snapshot.json.gz").read_bytes()).hexdigest(), "events": []}))
+            report.execute(args)
+            manifest = report.load(day / "manifest.json")
+            self.assertIn("cost-evidence.json", manifest["sha256"])
+            args.input = None
+            with patch.object(report, "collect_remote", side_effect=AssertionError("Offline evidence must not query production")):
+                self.assertTrue(report.execute(args)["reused_existing"])
+
     def test_scope_excludes_owner_across_groups_and_test_group_for_other_users(self):
         rows = [usage(1, user_id=1, api_key_id=100), usage(2, user_id=1, api_key_id=101, group_id=5),
                 usage(3, group_id=103), usage(4, account_id=3)]

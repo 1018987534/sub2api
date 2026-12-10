@@ -8,7 +8,7 @@ import hashlib
 import gzip
 import json
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -169,6 +169,70 @@ def runtime(app):
     return result, catalogs
 
 
+def read_cost_tier_logs(log_dir, usage, start, end):
+    targets = set()
+    for row in usage:
+        if row.get("account_stats_cost") is None or row.get("account_rate_multiplier") is None:
+            continue
+        if Decimal(str(row["account_stats_cost"])) * Decimal(str(row["account_rate_multiplier"])) - Decimal(str(row.get("actual_cost") or 0)) <= Decimal("0.00000001"):
+            continue
+        request = row.get("request_id") or ""
+        if request.startswith(("client:", "local:")):
+            namespace, value = request.split(":", 1)
+            targets.add((namespace, value, row.get("account_id")))
+    events, files, rejected = [], [], 0
+    if not targets or not log_dir.is_dir():
+        return {"events": events, "files": files, "rejected_lines": rejected}
+    paths = []
+    for path in log_dir.iterdir():
+        if not path.is_file() or path.is_symlink():
+            continue
+        if path.name == "sub2api.log":
+            paths.append(path)
+        elif path.name.startswith("sub2api-") and path.name.endswith((".log", ".log.gz")):
+            # Rotation name is the end of a segment in the application's timezone.
+            day = path.name[len("sub2api-"):len("sub2api-") + 10]
+            if start.date().isoformat() <= day <= (end + timedelta(days=1)).date().isoformat():
+                paths.append(path)
+    safe = "request_id client_request_id account_id requested_tier observed_tier billed_tier account_cost_tier policy".split()
+    for path in sorted(paths):
+        files.append(path.name)
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if "billing.service_tier_resolution" not in line:
+                    continue
+                try:
+                    if line.lstrip().startswith("{"):
+                        event = json.loads(line)
+                    else:
+                        parts = line.rstrip().split(chr(9))
+                        event = json.loads(parts[-1])
+                        event.update(ts=parts[0], msg=parts[-2])
+                    at = event.get("ts") or event.get("time")
+                    instant = datetime.fromisoformat(at.replace("Z", "+00:00"))
+                    if instant.tzinfo is None:
+                        raise ValueError("Log timestamp requires timezone")
+                except (ValueError, TypeError, IndexError, AttributeError):
+                    rejected += 1
+                    continue
+                if event.get("msg", event.get("message")) != "billing.service_tier_resolution" or not start <= instant < end:
+                    continue
+                if not any((namespace, event.get(field), event.get("account_id")) in targets
+                           for namespace, field in (("client", "client_request_id"), ("local", "request_id"))):
+                    continue
+                events.append({**{key: event[key] for key in safe if key in event},
+                               "ts": at, "msg": "billing.service_tier_resolution"})
+    return {"events": events, "files": files, "rejected_lines": rejected}
+
+
+def collect_cost_evidence(args, usage, start, end):
+    mounts = json.loads(execute(["docker", "inspect", "--format", "{{json .Mounts}}", args.app]))
+    data_mount = next((row["Source"] for row in mounts if row.get("Destination") == "/app/data"), None)
+    evidence = read_cost_tier_logs(Path(data_mount) / "logs", usage, start, end) if data_mount else {"events": [], "files": [], "rejected_lines": 0}
+    return {"version": 1, "date": args.date, "source": "read-only local billing tier logs", **evidence}
+
+
 def collect(args):
     day = date.fromisoformat(args.date)
     start = datetime.combine(day, time(), ZoneInfo("Asia/Shanghai"))
@@ -240,6 +304,7 @@ def collect(args):
                           "request_price_snapshot": False, "balance_ledger_reconciliation": False,
                           "queue_wait_success_requests": False, "historical_candidate_trace": False})
     data.update(billing_context_version=1, pricing_context_at=now.isoformat())
+    data["cost_evidence"] = collect_cost_evidence(args, data["usage"], start, end)
     return data
 
 
