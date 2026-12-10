@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -58,10 +59,12 @@ func newGeminiSignalService(contentType string, body string) *GeminiMessagesComp
 			Body:       io.NopCloser(strings.NewReader(body)),
 		},
 	}
+	repo := &errorPolicyRepoStub{}
 	return &GeminiMessagesCompatService{
+		accountRepo:      repo,
 		httpUpstream:     httpStub,
 		cfg:              &config.Config{},
-		rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil, nil),
+		rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil),
 	}
 }
 
@@ -203,29 +206,22 @@ func TestGeminiForwardNative_StreamPromptBlockedWithOnlyCachedTokensKeepsInputNo
 	require.Equal(t, "PROHIBITED_CONTENT", streamErrs[0].Code)
 }
 
-func TestGeminiForwardNative_EmptyStreamMarksUpstreamFailure(t *testing.T) {
+func TestGeminiForwardNative_EmptyStreamFailsOverBeforeOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newGeminiSignalService("text/event-stream", "")
 	c, rec := newGeminiNativeTestContext(t)
 
 	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Equal(t, http.StatusOK, rec.Code)
+	require.Nil(t, result)
+	var failover *UpstreamFailoverError
+	require.True(t, errors.As(err, &failover))
+	require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+	require.False(t, c.Writer.Written())
 	require.Zero(t, rec.Body.Len())
-	require.Nil(t, result.FirstTokenMs)
-
-	streamErrs := GetOpsStreamErrors(c)
-	require.Len(t, streamErrs, 1)
-	require.Equal(t, "upstream_error", streamErrs[0].ErrType)
-	require.Equal(t, geminiSignalEmptyStreamReason, streamErrs[0].Code)
-	require.Equal(t, http.StatusBadGateway, streamErrs[0].IntendedStatus)
-	require.True(t, streamErrs[0].CountTowardsSLA)
-
 	events := upstreamErrorEventsFromContext(t, c)
 	require.Len(t, events, 1)
-	require.Equal(t, "stream_failed", events[0].Kind)
+	require.Equal(t, "failover", events[0].Kind)
 	require.Equal(t, int64(703), events[0].AccountID)
 }
 
@@ -270,7 +266,7 @@ func TestGeminiForwardNative_NonStreamProhibitedContentMarksInBandError(t *testi
 	require.Empty(t, upstreamErrorEventsFromContext(t, c))
 }
 
-func TestGeminiForwardNative_NonStreamErrorEnvelopeOn200MarksUpstreamFailure(t *testing.T) {
+func TestGeminiForwardNative_NonStreamErrorEnvelopeOn200FailsOverBeforeOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := `{"error":{"code":500,"message":"Internal error encountered.","status":"INTERNAL"}}`
 	svc := newGeminiSignalService("application/json", body)
@@ -278,22 +274,16 @@ func TestGeminiForwardNative_NonStreamErrorEnvelopeOn200MarksUpstreamFailure(t *
 
 	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "generateContent", false, geminiSignalTestRequest())
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Equal(t, body, rec.Body.String())
-
-	streamErrs := GetOpsStreamErrors(c)
-	require.Len(t, streamErrs, 1)
-	require.Equal(t, "upstream_error", streamErrs[0].ErrType)
-	require.Equal(t, "INTERNAL", streamErrs[0].Code)
-	require.Equal(t, http.StatusInternalServerError, streamErrs[0].IntendedStatus)
-	require.True(t, streamErrs[0].CountTowardsSLA)
-
-	require.True(t, streamErrs[0].NonStream)
-
+	require.Nil(t, result)
+	var failover *UpstreamFailoverError
+	require.True(t, errors.As(err, &failover))
+	require.Equal(t, http.StatusInternalServerError, failover.StatusCode)
+	require.JSONEq(t, body, string(failover.ResponseBody))
+	require.False(t, c.Writer.Written())
+	require.Empty(t, rec.Body.String())
 	events := upstreamErrorEventsFromContext(t, c)
 	require.Len(t, events, 1)
-	require.Equal(t, "http_error", events[0].Kind)
+	require.Equal(t, "failover", events[0].Kind)
 }
 
 func TestGeminiForwardNative_StreamErrorEnvelopeAfterContentFilterWins(t *testing.T) {
@@ -350,11 +340,10 @@ func TestGeminiForwardNative_StreamNonSSEJSONBodyIsInspected(t *testing.T) {
 		c, _ := newGeminiNativeTestContext(t)
 		_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 			"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
-		require.NoError(t, err)
-		streamErrs := GetOpsStreamErrors(c)
-		require.Len(t, streamErrs, 1)
-		require.Equal(t, "RESOURCE_EXHAUSTED", streamErrs[0].Code)
-		require.True(t, streamErrs[0].CountTowardsSLA)
+		var failover *UpstreamFailoverError
+		require.True(t, errors.As(err, &failover))
+		require.Equal(t, http.StatusTooManyRequests, failover.StatusCode)
+		require.False(t, c.Writer.Written())
 	})
 	t.Run("healthy json object leaves no mark", func(t *testing.T) {
 		body := `{"candidates":[{"content":{"parts":[{"text":"hello"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}` + "\n"
@@ -395,12 +384,11 @@ func TestGeminiForwardNative_StreamNonSSEEmptyBodyIsEmpty(t *testing.T) {
 			c, rec := newGeminiNativeTestContext(t)
 			_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
-			require.NoError(t, err)
-			require.Equal(t, body, rec.Body.String())
-			streamErrs := GetOpsStreamErrors(c)
-			require.Len(t, streamErrs, 1)
-			require.Equal(t, geminiSignalEmptyStreamReason, streamErrs[0].Code)
-			require.True(t, streamErrs[0].CountTowardsSLA)
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+			require.False(t, c.Writer.Written())
+			require.Empty(t, rec.Body.String())
 		})
 	}
 }
@@ -418,13 +406,11 @@ func TestGeminiForwardNative_StreamWithoutDataEventsIsEmpty(t *testing.T) {
 			c, rec := newGeminiNativeTestContext(t)
 			_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
-			require.NoError(t, err)
-			require.Equal(t, body, rec.Body.String())
-			streamErrs := GetOpsStreamErrors(c)
-			require.Len(t, streamErrs, 1)
-			require.Equal(t, geminiSignalEmptyStreamReason, streamErrs[0].Code)
-			require.True(t, streamErrs[0].CountTowardsSLA)
-			require.False(t, streamErrs[0].NonStream)
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+			require.False(t, c.Writer.Written())
+			require.Empty(t, rec.Body.String())
 		})
 	}
 }
@@ -471,18 +457,15 @@ func TestGeminiForwardNative_NonStreamEmptyBodyMarksEmptyResponse(t *testing.T) 
 			c, rec := newGeminiNativeTestContext(t)
 			result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "generateContent", false, geminiSignalTestRequest())
-			require.NoError(t, err)
-			require.NotNil(t, result)
-			require.Equal(t, body, rec.Body.String())
-			streamErrs := GetOpsStreamErrors(c)
-			require.Len(t, streamErrs, 1)
-			require.Equal(t, geminiSignalEmptyResponseReason, streamErrs[0].Code)
-			require.Equal(t, "upstream_error", streamErrs[0].ErrType)
-			require.True(t, streamErrs[0].CountTowardsSLA)
-			require.True(t, streamErrs[0].NonStream)
+			require.Nil(t, result)
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+			require.False(t, c.Writer.Written())
+			require.Empty(t, rec.Body.String())
 			events := upstreamErrorEventsFromContext(t, c)
 			require.Len(t, events, 1)
-			require.Equal(t, "http_error", events[0].Kind)
+			require.Equal(t, "failover", events[0].Kind)
 		})
 	}
 }

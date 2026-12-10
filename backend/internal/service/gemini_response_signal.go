@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -321,6 +322,14 @@ func (b *geminiSSEFallbackBody) Truncated() bool {
 //     只记请求级带内错误，不归因上游账号，不计入 SLA。
 //   - 错误信封与空响应按上游失败登记：写上游错误上下文与尝试事件，并按语义状态计入 SLA。
 func (s *GeminiMessagesCompatService) markGeminiResponseSignal(c *gin.Context, account *Account, sig geminiResponseSignal, stream bool, upstreamRequestID string) {
+	var cfg *config.Config
+	if s != nil {
+		cfg = s.cfg
+	}
+	markGeminiResponseSignal(c, account, sig, stream, upstreamRequestID, cfg)
+}
+
+func markGeminiResponseSignal(c *gin.Context, account *Account, sig geminiResponseSignal, stream bool, upstreamRequestID string, cfg *config.Config) {
 	if c == nil || sig.Kind == geminiSignalNone {
 		return
 	}
@@ -339,8 +348,8 @@ func (s *GeminiMessagesCompatService) markGeminiResponseSignal(c *gin.Context, a
 	}
 
 	detail := ""
-	if sig.Detail != "" && s != nil && s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
-		maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
+	if sig.Detail != "" && cfg != nil && cfg.Gateway.LogUpstreamErrorBody {
+		maxBytes := cfg.Gateway.LogUpstreamErrorBodyMaxBytes
 		if maxBytes <= 0 {
 			maxBytes = 2048
 		}

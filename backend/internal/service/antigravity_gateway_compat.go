@@ -443,12 +443,17 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 	if resp.StatusCode >= http.StatusBadRequest {
 		return nil, s.handleAntigravityCompatHTTPError(ctx, c, account, call, resp)
 	}
+	prepared, err := s.prepareAntigravityPreoutputResponse(ctx, c, account, resp)
+	if err != nil {
+		return nil, err
+	}
+	resp = prepared
 
 	requestID := resp.Header.Get("x-request-id")
 	if requestID != "" {
 		c.Header("x-request-id", requestID)
 	}
-	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp)
+	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp, account)
 	if err != nil {
 		return nil, err
 	}
@@ -476,6 +481,7 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatSuccess(
 	c *gin.Context,
 	call *antigravityCompatUpstreamCall,
 	resp *http.Response,
+	accounts ...*Account,
 ) (*antigravityStreamResult, error) {
 	if call.request.clientStream {
 		if call.request.protocol == antigravityCompatChatCompletions {
@@ -485,15 +491,16 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatSuccess(
 				call.request.startTime,
 				call.request.originalModel,
 				call.request.includeUsage,
+				accounts...,
 			)
 		}
-		return s.handleResponsesStreamingFromAntigravity(c, resp, call.request.startTime, call.request.originalModel)
+		return s.handleResponsesStreamingFromAntigravity(c, resp, call.request.startTime, call.request.originalModel, accounts...)
 	}
 
 	if call.request.protocol == antigravityCompatChatCompletions {
-		return s.handleChatCompletionsNonStreamingFromAntigravity(c, resp, call.request.startTime, call.request.originalModel)
+		return s.handleChatCompletionsNonStreamingFromAntigravity(c, resp, call.request.startTime, call.request.originalModel, accounts...)
 	}
-	return s.handleResponsesNonStreamingFromAntigravity(c, resp, call.request.startTime, call.request.originalModel)
+	return s.handleResponsesNonStreamingFromAntigravity(c, resp, call.request.startTime, call.request.originalModel, accounts...)
 }
 
 func (s *AntigravityGatewayService) handleAntigravityCompatHTTPError(
@@ -617,8 +624,9 @@ func (s *AntigravityGatewayService) handleChatCompletionsNonStreamingFromAntigra
 	resp *http.Response,
 	startTime time.Time,
 	originalModel string,
+	accounts ...*Account,
 ) (*antigravityStreamResult, error) {
-	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel)
+	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel, accounts...)
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
 	}
@@ -636,8 +644,9 @@ func (s *AntigravityGatewayService) handleResponsesNonStreamingFromAntigravity(
 	resp *http.Response,
 	startTime time.Time,
 	originalModel string,
+	accounts ...*Account,
 ) (*antigravityStreamResult, error) {
-	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel)
+	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel, accounts...)
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
 	}

@@ -40,6 +40,10 @@ func newAntigravityChatStreamAdapter(model string, includeUsage bool) *antigravi
 }
 
 func (a *antigravityChatStreamAdapter) Emit(event *apicompat.AnthropicStreamEvent, writer *antigravityClientWriter) {
+	if event.Type == "error" {
+		a.WriteError(writer, "Upstream generation failed")
+		return
+	}
 	for _, responseEvent := range apicompat.AnthropicEventToResponsesEvents(event, a.anthropicState) {
 		a.emitResponseEvent(&responseEvent, writer)
 	}
@@ -80,6 +84,10 @@ func newAntigravityResponsesStreamAdapter(model string) *antigravityResponsesStr
 }
 
 func (a *antigravityResponsesStreamAdapter) Emit(event *apicompat.AnthropicStreamEvent, writer *antigravityClientWriter) {
+	if event.Type == "error" {
+		a.WriteError(writer, "Upstream generation failed")
+		return
+	}
 	for _, responseEvent := range apicompat.AnthropicEventToResponsesEvents(event, a.anthropicState) {
 		a.emitResponseEvent(responseEvent, writer)
 	}
@@ -175,7 +183,9 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 		}
 		return nil, antigravityCompatEmptyStreamError()
 	}
-	s.adapter.Finalize(s.writer)
+	if !s.processor.Failed() {
+		s.adapter.Finalize(s.writer)
+	}
 	return s.result(s.writer.Disconnected()), nil
 }
 
@@ -304,6 +314,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamAfterHeaders(
 	originalModel string,
 	adapter antigravityCompatStreamAdapter,
 	prefix string,
+	accounts ...*Account,
 ) (*antigravityStreamResult, error) {
 	return s.handleAntigravityCompatStreamWithTiming(
 		c,
@@ -315,6 +326,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamAfterHeaders(
 		prefix,
 		s.antigravityCompatPreContentKeepaliveInterval(),
 		s.antigravityCompatPreContentMaxWait(),
+		accounts...,
 	)
 }
 
@@ -328,6 +340,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithKeepaliveIn
 func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 	c *gin.Context, resp *http.Response, startTime, streamStart time.Time, originalModel string,
 	adapter antigravityCompatStreamAdapter, prefix string, interval, maxPreContentWait time.Duration,
+	accounts ...*Account,
 ) (*antigravityStreamResult, error) {
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
@@ -402,7 +415,14 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 			}
 			resetAntigravityCompatTimer(timeoutTimer, timeout)
 			s.observeAntigravityGeminiSSELine(c, event.line)
+			if trimmed := strings.TrimSpace(event.line); strings.HasPrefix(trimmed, "data:") {
+				payload := []byte(strings.TrimSpace(strings.TrimPrefix(trimmed, "data:")))
+				_ = s.antigravityInBandFailure(c, resp, payload, true, accounts)
+			}
 			session.consume(event.line)
+			if session.processor.Failed() {
+				return session.finish()
+			}
 
 		case <-timeoutCh:
 			if writer.Disconnected() {
@@ -594,6 +614,7 @@ func (s *AntigravityGatewayService) handleChatCompletionsStreamingFromAntigravit
 	startTime time.Time,
 	originalModel string,
 	includeUsage bool,
+	accounts ...*Account,
 ) (*antigravityStreamResult, error) {
 	return s.handleAntigravityCompatStreamAfterHeaders(
 		c,
@@ -602,6 +623,7 @@ func (s *AntigravityGatewayService) handleChatCompletionsStreamingFromAntigravit
 		originalModel,
 		newAntigravityChatStreamAdapter(originalModel, includeUsage),
 		"antigravity chat completions stream",
+		accounts...,
 	)
 }
 
@@ -610,6 +632,7 @@ func (s *AntigravityGatewayService) handleResponsesStreamingFromAntigravity(
 	resp *http.Response,
 	startTime time.Time,
 	originalModel string,
+	accounts ...*Account,
 ) (*antigravityStreamResult, error) {
 	return s.handleAntigravityCompatStreamAfterHeaders(
 		c,
@@ -618,5 +641,6 @@ func (s *AntigravityGatewayService) handleResponsesStreamingFromAntigravity(
 		originalModel,
 		newAntigravityResponsesStreamAdapter(originalModel),
 		"antigravity responses stream",
+		accounts...,
 	)
 }

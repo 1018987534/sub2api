@@ -747,6 +747,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		requestIDHeader = idHeader
 
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		if err == nil {
+			resp, err = prepareGeminiUpstreamResponse(ctx, resp, useUpstreamStream, s.cfg)
+		}
 		if err != nil {
 			return nil, s.handleUpstreamTransportError(ctx, c, account, err)
 		}
@@ -944,7 +947,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
-				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
+				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: isGeminiEmptyPreoutputError(respBody)}
 			}
 		}
 
@@ -1010,7 +1013,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				Message:            upstreamMsg,
 				Detail:             upstreamDetail,
 			})
-			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
+			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: isGeminiEmptyPreoutputError(respBody)}
 		}
 		upstreamReqID := resp.Header.Get(requestIDHeader)
 		if upstreamReqID == "" {
@@ -1034,9 +1037,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	if req.Stream {
 		var streamRes *geminiStreamResult
 		if renderWithAntigravity {
-			streamRes, err = s.handleStreamingResponseWithAntigravity(c, resp, startTime, originalModel)
+			streamRes, err = s.handleStreamingResponseWithAntigravity(c, resp, startTime, originalModel, account)
 		} else {
-			streamRes, err = s.handleStreamingResponse(c, resp, startTime, originalModel)
+			streamRes, err = s.handleStreamingResponse(c, resp, startTime, originalModel, account)
 		}
 		if err != nil {
 			return nil, err
@@ -1047,9 +1050,20 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		streamFinished = streamRes.finished
 	} else {
 		if useUpstreamStream {
-			collected, usageObj, err := collectGeminiSSE(s.cfg, resp.Body, true)
+			var best geminiResponseSignal
+			collected, usageObj, _, err := collectGeminiSSEObserved(s.cfg, resp.Body, true, func(payload []byte) {
+				if sig, ok := detectGeminiResponseSignal(payload); ok && sig.Kind > best.Kind {
+					best = sig
+				}
+			}, true)
 			if err != nil {
+				if failover := s.geminiCollectedResponseFailover(ctx, c, account, requestID, best); failover != nil {
+					return nil, failover
+				}
 				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream stream")
+			}
+			if failover := s.geminiCollectedResponseFailover(ctx, c, account, requestID, best); failover != nil {
+				return nil, failover
 			}
 			collectedBytes, _ := json.Marshal(collected)
 			upstreamResponseModelObserverFromContext(c).ObserveGemini(collectedBytes)
@@ -1314,6 +1328,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		requestIDHeader = idHeader
 
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		if err == nil && action != "countTokens" {
+			resp, err = prepareGeminiUpstreamResponse(ctx, resp, useUpstreamStream, s.cfg)
+		}
 		if err != nil {
 			transportErr := s.handleUpstreamTransportError(ctx, c, account, err)
 			// countTokens 不因上游链路故障而失败：本地估算兜底，不换号。
@@ -1504,7 +1521,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
-				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody}
+				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameAccount: isGeminiEmptyPreoutputError(respBody)}
 			}
 		}
 
@@ -1591,9 +1608,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 					best = sig
 				}
-			})
+			}, true)
 			if err != nil {
+				if failover := s.geminiCollectedResponseFailover(ctx, c, account, requestID, best); failover != nil {
+					return nil, failover
+				}
 				return nil, s.writeGoogleError(c, http.StatusBadGateway, "Failed to read upstream stream")
+			}
+			if failover := s.geminiCollectedResponseFailover(ctx, c, account, requestID, best); failover != nil {
+				return nil, failover
 			}
 			s.finalizeGeminiSSESignal(c, account, false, requestID, best, stats.dataEvents > 0, stats.fallback)
 			b, _ := json.Marshal(collected)
@@ -1758,9 +1781,10 @@ func (s *GeminiMessagesCompatService) skippedErrorPolicyFailoverError(c *gin.Con
 		Detail:             upstreamDetail,
 	})
 	return &UpstreamFailoverError{
-		StatusCode:             statusCode,
-		ResponseBody:           respBody,
-		RetryableOnSameAccount: account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode),
+		StatusCode:   statusCode,
+		ResponseBody: respBody,
+		RetryableOnSameAccount: (account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode)) ||
+			gjson.GetBytes(respBody, "error.status").String() == geminiSignalEmptyResponseReason,
 	}
 }
 
@@ -2210,9 +2234,10 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 
 // handleStreamingResponseWithAntigravity 用 antigravity 的流式处理器把上游 SSE 渲染为 Claude SSE。
 // 计费所需的用量（含图片输出 token）、图片张数与结束标记，按 handleStreamingResponse 的口径逐行取自上游。
-func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, accounts ...*Account) (*geminiStreamResult, error) {
 	var usage *ClaudeUsage
 	finished := false
+	failed := false
 	observeLine := func(line string) {
 		payload := strings.TrimSpace(line)
 		if !strings.HasPrefix(payload, "data:") {
@@ -2231,6 +2256,10 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 			observer = beginUpstreamResponseModelObservation(c)
 		}
 		observer.ObserveGemini(unwrappedBytes)
+		if sig, ok := detectGeminiResponseSignal(unwrappedBytes); ok && sig.Kind == geminiSignalError && !failed {
+			failed = true
+			s.markGeminiConvertedStreamFailure(c, resp, sig, accounts)
+		}
 		observeGeminiImageOutputs(c, unwrappedBytes)
 		if u := extractGeminiUsage(unwrappedBytes); u != nil {
 			usage = u
@@ -2255,11 +2284,11 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		usage:            usage,
 		firstTokenMs:     streamRes.firstTokenMs,
 		clientDisconnect: streamRes.clientDisconnect,
-		finished:         finished,
+		finished:         finished && !failed,
 	}, nil
 }
 
-func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, accounts ...*Account) (*geminiStreamResult, error) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
@@ -2341,6 +2370,14 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		unwrappedBytes, err := unwrapGeminiResponse([]byte(payload))
 		if err != nil {
 			continue
+		}
+		if sig, ok := detectGeminiResponseSignal(unwrappedBytes); ok && sig.Kind == geminiSignalError {
+			s.markGeminiConvertedStreamFailure(c, resp, sig, accounts)
+			writeSSE(c.Writer, "error", map[string]any{"type": "error", "error": map[string]any{
+				"type": geminiSignalOpsErrorType(sig.Status), "message": sanitizeUpstreamErrorMessage(sig.Message),
+			}})
+			flusher.Flush()
+			return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, finished: false}, nil
 		}
 		observer := upstreamResponseModelObserverFromContext(c)
 		if observer == nil {
@@ -2689,7 +2726,7 @@ type geminiSSECollectStats struct {
 }
 
 // collectGeminiSSEObserved 在聚合的同时把每个解包后的事件原文交给 observe（可为 nil）。
-func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, observe func(rawBytes []byte)) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
+func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, observe func(rawBytes []byte), stopOnError ...bool) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
 	reader := newBoundedSSELineReader(body, cfg)
 
 	var last map[string]any
@@ -2731,6 +2768,11 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 						stats.dataEvents++
 						if observe != nil {
 							observe(rawBytes)
+						}
+						if len(stopOnError) > 0 && stopOnError[0] {
+							if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind == geminiSignalError {
+								return nil, usage, stats, errors.New("Gemini upstream returned an error while collecting the response")
+							}
 						}
 					}
 					if parsed != nil {

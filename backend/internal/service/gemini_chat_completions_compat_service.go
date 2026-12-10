@@ -158,6 +158,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 		requestIDHeader = idHeader
 
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		if err == nil {
+			resp, err = prepareGeminiUpstreamResponse(ctx, resp, useUpstreamStream, s.cfg)
+		}
 		if err != nil {
 			return nil, s.handleUpstreamTransportError(ctx, c, account, err)
 		}
@@ -256,7 +259,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
 				ResponseBody:           evBody,
-				RetryableOnSameAccount: account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+				RetryableOnSameAccount: (account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode)) || isGeminiEmptyPreoutputError(evBody),
 			}
 		}
 
@@ -273,7 +276,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 	clientDisconnect := false
 	streamFinished := false
 	if clientStream {
-		streamRes, err := s.handleOpenAIStreamingResponseFromGemini(ctx, c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, opts)
+		streamRes, err := s.handleOpenAIStreamingResponseFromGemini(ctx, c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, opts, account)
 		if err != nil {
 			return nil, err
 		}
@@ -282,9 +285,20 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 		clientDisconnect = streamRes.clientDisconnect
 		streamFinished = streamRes.finished
 	} else if useUpstreamStream {
-		collected, usageObj, err := collectGeminiSSE(s.cfg, resp.Body, account.Type == AccountTypeOAuth)
+		var best geminiResponseSignal
+		collected, usageObj, _, err := collectGeminiSSEObserved(s.cfg, resp.Body, account.Type == AccountTypeOAuth, func(payload []byte) {
+			if sig, ok := detectGeminiResponseSignal(payload); ok && sig.Kind > best.Kind {
+				best = sig
+			}
+		}, true)
 		if err != nil {
+			if failover := s.geminiCollectedResponseFailover(ctx, c, account, requestID, best); failover != nil {
+				return nil, failover
+			}
 			return nil, s.writeGeminiOpenAIError(c, opts.protocol, http.StatusBadGateway, "upstream_error", "Failed to read upstream stream")
+		}
+		if failover := s.geminiCollectedResponseFailover(ctx, c, account, requestID, best); failover != nil {
+			return nil, failover
 		}
 		collectedBytes, _ := json.Marshal(collected)
 		responsesResp, usageObj2, err := geminiResponseToResponses(collected, originalModel, collectedBytes, usageObj)
@@ -565,6 +579,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	originalModel string,
 	isOAuth bool,
 	opts geminiOpenAIForwardOptions,
+	accounts ...*Account,
 ) (*geminiStreamResult, error) {
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -726,6 +741,18 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 						if innerBytes, uwErr := unwrapGeminiResponse(rawBytes); uwErr == nil {
 							rawBytes = innerBytes
 						}
+					}
+					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind == geminiSignalError {
+						s.markGeminiConvertedStreamFailure(c, resp, sig, accounts)
+						message := sanitizeUpstreamErrorMessage(sig.Message)
+						if opts.protocol == geminiOpenAIProtocolResponses {
+							writeSSE(c.Writer, "error", map[string]any{"type": "error", "code": sig.Reason, "message": message})
+						} else {
+							payload, _ := json.Marshal(map[string]any{"error": map[string]any{"type": geminiSignalOpsErrorType(sig.Status), "code": sig.Reason, "message": message}})
+							_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
+						}
+						flusher.Flush()
+						return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, finished: false}, nil
 					}
 
 					var geminiResp map[string]any

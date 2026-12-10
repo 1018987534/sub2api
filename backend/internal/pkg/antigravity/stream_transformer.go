@@ -111,9 +111,29 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 	var v1Resp V1InternalResponse
 	var envelope struct {
 		Response json.RawMessage `json:"response"`
+		Error    json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(data), &envelope); err != nil {
 		return nil
+	}
+	errorPayload := envelope.Error
+	if len(envelope.Response) > 0 {
+		var inner struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(envelope.Response, &inner) == nil && len(inner.Error) > 0 {
+			errorPayload = inner.Error
+		}
+	}
+	if len(errorPayload) > 0 && string(errorPayload) != "null" {
+		if p.streamFailed {
+			return nil
+		}
+		p.streamFailed = true
+		return p.formatSSE("error", map[string]any{
+			"type":  "error",
+			"error": map[string]any{"type": "api_error", "message": "Upstream generation failed"},
+		})
 	}
 	if len(envelope.Response) == 0 {
 		// A direct response also unmarshals into V1InternalResponse without
@@ -134,7 +154,7 @@ func (p *StreamingProcessor) ProcessLine(line string) []byte {
 	var result bytes.Buffer
 
 	// 发送 message_start
-	if !p.messageStartSent {
+	if !p.messageStartSent && !p.streamFailed {
 		_, _ = result.Write(p.emitMessageStart(&v1Resp))
 	}
 
@@ -219,6 +239,12 @@ func (p *StreamingProcessor) MessageStartSent() bool {
 // HasContent reports whether any substantive text, thinking, or tool calls were emitted.
 func (p *StreamingProcessor) HasContent() bool {
 	return p.hasContent
+}
+
+// Failed reports a terminal upstream failure. Callers must not synthesize a
+// successful protocol completion after the error event.
+func (p *StreamingProcessor) Failed() bool {
+	return p.streamFailed
 }
 
 // emitMessageStart 发送 message_start 事件
