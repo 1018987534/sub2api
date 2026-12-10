@@ -219,6 +219,41 @@ describe('intelligence admin', () => {
       expect(wrapper.get<HTMLInputElement>('input[maxlength="128"]').element.value).toBe(config.model)
     } finally { confirm.mockRestore(); wrapper.unmount() }
   })
+  it('shows the actual check error in history and separates it from the model answer', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 97839, group_id: 1, checked_at: '2026-12-10T05:58:33Z',
+      duration_ms: 191, status: 'error', error: '检测 HTTP 502'
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.text()).toContain('检测 HTTP 502')
+      expect(row.text()).toContain('未记录被测账号')
+      expect(row.text()).not.toContain('账号未归属')
+      await row.trigger('click')
+      expect(wrapper.findAll('h3').map(heading => heading.text())).toContain('检测错误')
+      expect(wrapper.findAll('h3').map(heading => heading.text())).not.toContain('模型答案（原文）')
+      expect(wrapper.get('pre').text()).toBe('检测 HTTP 502')
+    } finally { wrapper.unmount() }
+  })
+  it('preserves answers and account attribution independently from error details', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [
+      { id: 1, group_id: 1, checked_at: '2026-12-10T05:58:33Z', duration_ms: 100, status: 'normal', answer: '21' },
+      { id: 2, group_id: 1, checked_at: '2026-12-10T05:48:33Z', duration_ms: 200, status: 'error', account_id: 42, error: '检测响应不完整、为空或格式无效', answer: 'partial answer' }
+    ], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const rows = wrapper.findAll('.history-row')
+      expect(rows[0].text()).toContain('未记录被测账号')
+      await rows[0].trigger('click')
+      expect(wrapper.get('pre').text()).toBe('21')
+      expect(wrapper.findAll('h3').map(heading => heading.text())).not.toContain('检测错误')
+      expect(rows[1].text()).toContain('账号 #42')
+      await rows[1].trigger('click')
+      expect(wrapper.findAll('pre').map(pre => pre.text())).toEqual(['检测响应不完整、为空或格式无效', 'partial answer'])
+      expect(wrapper.text()).toContain('被测账号 #42')
+    } finally { wrapper.unmount() }
+  })
   it('reports manual enqueue failure and does not synthesize a successful result', async () => {
     const wrapper = mountView(); await flushPromises()
     vi.mocked(runIntelligenceCheck).mockRejectedValue({ response: { data: { message: '检测正在运行' } } })

@@ -112,7 +112,15 @@
           <div v-if="!adding && draft.version" class="panel history-panel">
             <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold text-gray-900 dark:text-white">最近 7 天记录</h2><p class="text-xs text-gray-500">{{ draft.model }} · 点击记录查看检测回答</p></div><div class="flex gap-2"><button class="btn-secondary" :disabled="busy || dirty || !draft.version || !draft.api_key_id || keySelectionBlocked" @click="run">{{ running ? '已排队…' : '立即检测' }}</button><button class="btn-secondary" :disabled="historyLoading" @click="loadHistory()">刷新</button></div></div>
             <div v-if="!history.length" class="rounded-lg bg-gray-50 px-4 py-8 text-center text-sm text-gray-400 dark:bg-dark-800">暂无已检测记录</div>
-            <div v-else class="space-y-2"><button v-for="record in history" :key="record.id" class="history-row" @click="detail = record"><span><b class="status-badge" :class="statusClass(record.status)">{{ statusLabel(record.status) }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 text-xs">{{ record.account_id ? '账号 #' + record.account_id : '账号未归属' }}</span></span><span class="text-xs text-gray-500">{{ (record.duration_ms / 1000).toFixed(1) }}s <span class="ml-2 text-gray-400">#{{ record.id }}</span></span></button></div>
+            <div v-else class="space-y-2">
+              <button v-for="record in history" :key="record.id" class="history-row" @click="detail = record">
+                <span class="min-w-0 flex-1">
+                  <span><b class="status-badge" :class="statusClass(record.status)">{{ statusLabel(record.status) }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 text-xs">{{ record.account_id ? '账号 #' + record.account_id : '未记录被测账号' }}</span></span>
+                  <span v-if="record.status === 'error'" class="mt-1 block break-words text-xs text-red-600 dark:text-red-400">{{ record.error || '检测失败，未记录错误详情' }}</span>
+                </span>
+                <span class="text-xs text-gray-500">{{ (record.duration_ms / 1000).toFixed(1) }}s <span class="ml-2 text-gray-400">#{{ record.id }}</span></span>
+              </button>
+            </div>
             <button v-if="hasMore" class="btn-secondary mt-3" :disabled="historyLoading" @click="loadMore">加载更早记录</button>
           </div>
         </section>
@@ -122,8 +130,9 @@
     <BaseDialog :show="!!detail" title="检测详情" width="wide" @close="detail = null">
       <div v-if="detail" class="space-y-4 text-sm">
         <p>{{ statusLabel(detail.status) }} · {{ formatTime(detail.checked_at) }} · {{ detail.duration_ms }}ms · #{{ detail.id }}</p>
-        <p>{{ detail.account_id ? '被测账号 #' + detail.account_id : '账号未归属' }}</p>
-        <section><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || detail.error || '无' }}</pre></section>
+        <p>{{ detail.account_id ? '被测账号 #' + detail.account_id : '未记录被测账号' }}</p>
+        <section v-if="detail.status === 'error'"><h3>检测错误</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ detail.error || '检测失败，未记录错误详情' }}</pre></section>
+        <section v-if="detail.answer || detail.status !== 'error'"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
         <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p><p>规则：{{ detail.config.match_mode }} / {{ detail.config.expected.join('、') }}</p><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.config.prompt }}</pre></section>
       </div>
     </BaseDialog>

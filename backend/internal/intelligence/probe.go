@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type CredentialResolver func(context.Context, Config) (string, error)
@@ -70,6 +72,9 @@ func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (stri
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	// Checks are independent samples, even when their saved payload is identical.
+	// Keep gateway failover within this request, without inheriting a prior run's failures.
+	req.Header.Set("session-id", uuid.NewString())
 	if c.Protocol == "messages" {
 		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", "2023-06-01")
