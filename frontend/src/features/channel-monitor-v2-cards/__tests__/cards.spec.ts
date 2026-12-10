@@ -81,6 +81,14 @@ describe('independent V2 cards', () => {
     expect(wrapper.findAll('.probe-bar.error')).toHaveLength(1)
     expect(wrapper.findAll('.probe-bar.degraded')).toHaveLength(1)
   })
+  it('shows only the remaining model after the legacy configuration is removed', () => {
+    const added = { probe_id: 17, model: 'remaining-model', reasoning_effort: 'high' as const, records: [records[0]] }
+    const wrapper = mount(GroupMonitorCard, { props: { row, now, countdown: 0, models: [added] }, global: { stubs: { PlatformIcon: true } } })
+    expect(wrapper.findAll('.intelligence-model-row')).toHaveLength(1)
+    expect(wrapper.get('.intelligence-model-row').attributes('data-probe-id')).toBe('17')
+    expect(wrapper.text()).toContain('remaining-model')
+    expect(wrapper.findAll('.probe-bar')).toHaveLength(1)
+  })
   it('keeps actual records fixed when only the clock changes', async () => {
     const wrapper = mount(GroupMonitorCard, { props: { row, records, now, countdown: 0 }, global: { stubs: { PlatformIcon: true } } })
     await wrapper.setProps({ now: now + 60 * 60000 })

@@ -63,7 +63,6 @@ func TestIntelligenceMultiModelPostgres(t *testing.T) {
 	exec(legacyInsert, raw) // Prior binaries still write primary records after the migration.
 
 	s := SQLStore{DB: db, ProtectionEligible: func(_ context.Context, c Config) (bool, error) {
-		require.Zero(t, c.ProbeID, "secondary checks must never reach account protection")
 		return true, nil
 	}}
 	configs, err := s.Configs(ctx)
@@ -110,7 +109,7 @@ func TestIntelligenceMultiModelPostgres(t *testing.T) {
 	require.ErrorIs(t, s.Finish(ctx, modelClaim, run), ErrConflict)
 	var secondaryEligible bool
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT protection_eligible FROM intelligence_check_runs WHERE probe_id=$1`, saved.ProbeID).Scan(&secondaryEligible))
-	require.False(t, secondaryEligible)
+	require.True(t, secondaryEligible, "all model checks participate in account protection")
 	from := now.Add(-time.Hour)
 	history, err := s.History(ctx, saved.Key(), from, 0, 25)
 	require.NoError(t, err)
@@ -138,7 +137,16 @@ func TestIntelligenceMultiModelPostgres(t *testing.T) {
 	_, err = s.Record(ctx, 1, history[0].ID, from)
 	require.NoError(t, err, "deleting a configuration preserves its run records until retention expires")
 
-	for index := 1; index < MaxGroupModels; index++ {
+	require.ErrorIs(t, s.DeleteModel(ctx, primary.Key(), primary.Version+1), ErrConflict)
+	busyClaim, err := s.Claim(ctx, primary.Key(), true)
+	require.NoError(t, err)
+	require.ErrorIs(t, s.DeleteModel(ctx, primary.Key(), primary.Version), ErrConflict)
+	require.NoError(t, s.Finish(ctx, busyClaim, run))
+	require.NoError(t, s.DeleteModel(ctx, primary.Key(), primary.Version))
+	_, err = s.Claim(ctx, primary.Key(), true)
+	require.ErrorIs(t, err, ErrConflict)
+
+	for index := 0; index < MaxGroupModels; index++ {
 		extra.Model = fmt.Sprintf("model-%d", index)
 		_, err = s.AddModel(ctx, extra)
 		require.NoError(t, err)
@@ -146,6 +154,21 @@ func TestIntelligenceMultiModelPostgres(t *testing.T) {
 	extra.Model = "over-limit"
 	_, err = s.AddModel(ctx, extra)
 	require.ErrorIs(t, err, ErrModelLimit)
+	_, err = s.Save(ctx, DefaultConfig(1))
+	require.ErrorIs(t, err, ErrModelLimit, "legacy create cannot exceed the shared limit")
+	configs, err = s.Configs(ctx)
+	require.NoError(t, err)
+	for _, cfg := range configs {
+		require.NoError(t, s.DeleteModel(ctx, cfg.Key(), cfg.Version))
+	}
+	configs, err = s.Configs(ctx)
+	require.NoError(t, err)
+	require.Empty(t, configs)
+	for index := 0; index < MaxGroupModels; index++ {
+		extra.Model = fmt.Sprintf("readded-%d", index)
+		_, err = s.AddModel(ctx, extra)
+		require.NoError(t, err)
+	}
 	exec(`UPDATE groups SET name='普通分组' WHERE id=1`)
 	configs, err = s.Configs(ctx)
 	require.NoError(t, err)

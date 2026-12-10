@@ -87,7 +87,7 @@ describe('intelligence admin', () => {
     expect(wrapper.get('[aria-pressed="true"]').text()).toContain('不降智-稳定')
     expect(wrapper.find('.group-sidebar').text()).not.toContain('013不降智')
     expect(wrapper.find('.group-sidebar').text()).not.toContain('018不降智')
-    expect(getIntelligenceHistory).toHaveBeenCalledWith(5, 0)
+    expect(getIntelligenceHistory).not.toHaveBeenCalled()
     expect(getIntelligenceKeyOptions).toHaveBeenCalledWith(5, 1, '', expect.any(AbortSignal))
     wrapper.unmount()
   })
@@ -143,7 +143,7 @@ describe('intelligence admin', () => {
     expect(saveIntelligenceConfig).not.toHaveBeenCalled()
     wrapper.unmount()
   })
-  it('creates, runs, edits and removes the selected additional model without replacing the primary config', async () => {
+  it('creates, runs, edits and removes each selected model independently', async () => {
     vi.mocked(addIntelligenceModel).mockImplementation(async c => ({ ...c, version: 1, probe_id: 21 }))
     vi.mocked(saveIntelligenceConfig).mockImplementation(async c => ({ ...c, version: 2 }))
     vi.mocked(runIntelligenceCheck).mockResolvedValue({ started: true })
@@ -176,6 +176,49 @@ describe('intelligence admin', () => {
       wrapper.unmount()
     }
   })
+  it('removes the original model and the last model, then creates a fresh model', async () => {
+    const extra = { ...config, probe_id: 21, model: 'second-model' }
+    const result = await getIntelligenceConfigs()
+    vi.mocked(getIntelligenceConfigs).mockResolvedValue({ ...result, items: [config, extra] })
+    vi.mocked(deleteIntelligenceModel).mockResolvedValue({ deleted: true })
+    vi.mocked(addIntelligenceModel).mockImplementation(async c => ({ ...c, probe_id: 22, version: 1 }))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = mountView(); await flushPromises()
+    const button = (text: string) => wrapper.findAll('button').find(b => b.text() === text)!
+    try {
+      expect(wrapper.text()).not.toContain('主检测')
+      await button('移除模型').trigger('click'); await flushPromises()
+      expect(deleteIntelligenceModel).toHaveBeenLastCalledWith(1, 0, 2)
+      expect(wrapper.findAll('button.model-option').map(b => b.text())).toEqual(['second-model'])
+      expect(wrapper.get<HTMLInputElement>('input[maxlength="128"]').element.value).toBe('second-model')
+      await button('添加检测模型').trigger('click')
+      await wrapper.get('input[maxlength="128"]').setValue('third-model')
+      await button('保存配置').trigger('click'); await flushPromises()
+      expect(addIntelligenceModel).toHaveBeenLastCalledWith(expect.objectContaining({ probe_id: undefined, version: 0, model: 'third-model' }))
+      await button('移除模型').trigger('click'); await flushPromises()
+      await button('移除模型').trigger('click'); await flushPromises()
+      expect(deleteIntelligenceModel).toHaveBeenLastCalledWith(1, 21, 2)
+      expect(wrapper.findAll('button.model-option')).toHaveLength(0)
+      expect(wrapper.find('.history-panel').exists()).toBe(false)
+      expect(button('添加检测模型').attributes('disabled')).toBeUndefined()
+      await button('添加检测模型').trigger('click')
+      await wrapper.get('input[maxlength="128"]').setValue('fresh-model')
+      await button('保存配置').trigger('click'); await flushPromises()
+      expect(wrapper.findAll('button.model-option').map(b => b.text())).toEqual(['fresh-model'])
+      expect(addIntelligenceModel).toHaveBeenCalledTimes(2)
+    } finally { confirm.mockRestore(); wrapper.unmount() }
+  })
+  it('keeps a model selected when its deletion conflicts with an active check', async () => {
+    vi.mocked(deleteIntelligenceModel).mockRejectedValue({ response: { data: { message: '检测正在运行或配置已变更' } } })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.findAll('button').find(b => b.text() === '移除模型')!.trigger('click'); await flushPromises()
+      expect(wrapper.text()).toContain('检测正在运行或配置已变更')
+      expect(wrapper.findAll('button.model-option')).toHaveLength(1)
+      expect(wrapper.get<HTMLInputElement>('input[maxlength="128"]').element.value).toBe(config.model)
+    } finally { confirm.mockRestore(); wrapper.unmount() }
+  })
   it('reports manual enqueue failure and does not synthesize a successful result', async () => {
     const wrapper = mountView(); await flushPromises()
     vi.mocked(runIntelligenceCheck).mockRejectedValue({ response: { data: { message: '检测正在运行' } } })
@@ -194,7 +237,7 @@ describe('intelligence admin', () => {
     resolveOld({ items: [{ id: 99, group_id: 1, checked_at: '2026-09-25T12:00:00Z', duration_ms: 100, status: 'normal', answer: 'old group secret' }], has_more: false })
     await flushPromises()
     expect(wrapper.text()).not.toContain('#99')
-    expect(wrapper.text()).toContain('暂无已检测记录')
+    expect(wrapper.find('.history-panel').exists()).toBe(false)
     wrapper.unmount()
   })
   it('shows conflicts without overwriting the unsaved draft', async () => {

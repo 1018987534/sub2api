@@ -36,7 +36,7 @@ const DefaultPrompt = "不使用任何外部工具回答以下问题：在一个
 
 type Config struct {
 	GroupID         int64    `json:"group_id"`
-	ProbeID         int64    `json:"probe_id,omitempty"` // 0 is the original primary check.
+	ProbeID         int64    `json:"probe_id,omitempty"` // 0 identifies a legacy stored configuration.
 	Version         int      `json:"version"`
 	Enabled         bool     `json:"enabled"`
 	IntervalMinutes int      `json:"interval_minutes"`

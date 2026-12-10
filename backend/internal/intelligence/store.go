@@ -121,10 +121,11 @@ func (s *SQLStore) save(ctx context.Context, c Config, addModel bool) (Config, e
 	if duplicate {
 		return c, ErrDuplicateModel
 	}
-	if addModel && !primaryExists {
-		return c, ErrConflict
+	modelCount := extraCount
+	if primaryExists {
+		modelCount++
 	}
-	if addModel && extraCount >= MaxGroupModels-1 {
+	if (addModel || (c.ProbeID == 0 && c.Version == 0 && !primaryExists)) && modelCount >= MaxGroupModels {
 		return c, ErrModelLimit
 	}
 	var version int
@@ -156,11 +157,25 @@ func (s *SQLStore) save(ctx context.Context, c Config, addModel bool) (Config, e
 }
 
 func (s *SQLStore) DeleteModel(ctx context.Context, key ProbeKey, version int) error {
-	if key.GroupID <= 0 || key.ProbeID <= 0 || version <= 0 {
+	if key.GroupID <= 0 || key.ProbeID < 0 || version <= 0 {
 		return ErrInvalid
 	}
-	result, err := s.DB.ExecContext(ctx, `DELETE FROM intelligence_check_model_configs
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('intelligence_check_configs'),hashtext($1::text))`, key.GroupID); err != nil {
+		return err
+	}
+	var result sql.Result
+	if key.ProbeID == 0 {
+		result, err = tx.ExecContext(ctx, `DELETE FROM intelligence_check_configs
+ WHERE group_id=$1 AND version=$2 AND (lease_until IS NULL OR lease_until<NOW())`, key.GroupID, version)
+	} else {
+		result, err = tx.ExecContext(ctx, `DELETE FROM intelligence_check_model_configs
  WHERE group_id=$1 AND id=$2 AND version=$3 AND (lease_until IS NULL OR lease_until<NOW())`, key.GroupID, key.ProbeID, version)
+	}
 	if err != nil {
 		return err
 	}
@@ -168,7 +183,10 @@ func (s *SQLStore) DeleteModel(ctx context.Context, key ProbeKey, version int) e
 	if err == nil && n != 1 {
 		return ErrConflict
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLStore) Claim(ctx context.Context, key ProbeKey, manual bool) (*Claim, error) {
@@ -217,9 +235,8 @@ func scanConfig(raw []byte, version int, key ProbeKey) (Config, error) {
 func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 	// Usage is persisted asynchronously after the completed response. Wait only
 	// for this exact request/key/group, never guess from recent group traffic.
-	// Additional model checks observe quality only; they neither pause nor recover accounts.
-	primary := claim.Config.ProbeID == 0
-	if primary && s.Protect != nil && r.RequestID != "" {
+	// Every model contributes to the same attributed account protection history.
+	if s.Protect != nil && r.RequestID != "" {
 		lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		r.AccountID = s.resolveAccount(lookupCtx, claim.Config, r.RequestID)
 		cancel()
@@ -230,7 +247,7 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 	}
 	defer tx.Rollback()
 	var result sql.Result
-	if primary {
+	if claim.Config.ProbeID == 0 {
 		result, err = tx.ExecContext(ctx, `UPDATE intelligence_check_configs SET lease_token=NULL,lease_until=NULL WHERE group_id=$1 AND lease_token=$2`, claim.Config.GroupID, claim.Token)
 	} else {
 		result, err = tx.ExecContext(ctx, `UPDATE intelligence_check_model_configs SET lease_token=NULL,lease_until=NULL WHERE group_id=$1 AND lease_token=$2 AND id=$3`, claim.Config.GroupID, claim.Token, claim.Config.ProbeID)
@@ -249,7 +266,7 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 		return ErrInvalid
 	}
 	eligible := false
-	if primary && s.ProtectionEligible != nil {
+	if s.ProtectionEligible != nil {
 		eligible, err = s.ProtectionEligible(ctx, claim.Config)
 		if err != nil {
 			return err
@@ -316,7 +333,7 @@ func (s *SQLStore) pauseThresholdReached(ctx context.Context, tx *sql.Tx, accoun
 	var reached bool
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*)=$3 AND COALESCE(BOOL_AND(status='degraded'),false)
  FROM (SELECT status FROM intelligence_check_runs
- WHERE account_id=$1 AND protection_eligible AND probe_id=0 AND checked_at >= $2
+ WHERE account_id=$1 AND protection_eligible AND checked_at >= $2
  ORDER BY id DESC LIMIT $3) recent`, accountID, cutoff, threshold-1).Scan(&reached)
 	return reached, err
 }

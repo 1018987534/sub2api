@@ -65,24 +65,7 @@ func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyR
 	h.runner = intelligence.NewRunner(h.store, probe, enabled)
 	if gateway != nil && db != nil {
 		recoveryStore.Recover = gateway.RecoverIntelligenceAccount
-		h.recovery = intelligence.NewRecoveryRunner(recoveryStore, gateway, func(ctx context.Context) (intelligence.Config, error) {
-			// Recovery is independent of the public monitor switch. Reuse one
-			// enabled OpenAI group's saved test, without routing through its pool.
-			configs, err := h.store.Configs(ctx)
-			if err != nil {
-				return intelligence.Config{}, err
-			}
-			for _, c := range configs {
-				if c.ProbeID != 0 || !c.Enabled || c.Validate() != nil {
-					continue
-				}
-				group, err := groups.GetByID(ctx, c.GroupID)
-				if err == nil && group != nil && group.Platform == service.PlatformOpenAI && group.Status == service.StatusActive {
-					return c, nil
-				}
-			}
-			return intelligence.Config{}, intelligence.ErrInvalid
-		})
+		h.recovery = intelligence.NewRecoveryRunner(recoveryStore, gateway, h.recoveryConfig)
 	}
 	if cfg.IsControl() && os.Getenv("INTELLIGENCE_CHECKS_DISABLE_RUNNER") != "1" {
 		h.runner.Start()
@@ -92,6 +75,25 @@ func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyR
 	}
 	return h
 }
+
+func (h *IntelligenceHandler) recoveryConfig(ctx context.Context) (intelligence.Config, error) {
+	// Recovery reuses any enabled OpenAI test, without routing through its pool.
+	configs, err := h.store.Configs(ctx)
+	if err != nil {
+		return intelligence.Config{}, err
+	}
+	for _, c := range configs {
+		if !c.Enabled || c.Validate() != nil {
+			continue
+		}
+		group, err := h.groups.GetByID(ctx, c.GroupID)
+		if err == nil && group != nil && group.Platform == service.PlatformOpenAI && group.Status == service.StatusActive {
+			return c, nil
+		}
+	}
+	return intelligence.Config{}, intelligence.ErrInvalid
+}
+
 func (h *IntelligenceHandler) Stop() {
 	if h != nil && h.runner != nil {
 		h.runner.Stop()
@@ -178,7 +180,7 @@ func (h *IntelligenceHandler) SaveModel(c *gin.Context) {
 
 func intelligenceModelID(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("probeID"), 10, 64)
-	if err != nil || id <= 0 {
+	if err != nil || id < 0 {
 		response.BadRequest(c, "invalid probe id")
 		return 0, false
 	}
@@ -247,7 +249,7 @@ func (h *IntelligenceHandler) saveConfig(c *gin.Context, probeID int64, addModel
 		saved, err = h.store.Save(c.Request.Context(), input)
 	}
 	if errors.Is(err, intelligence.ErrConflict) {
-		response.Error(c, 409, "检测配置已变更，或尚未保存主检测，请刷新后重试")
+		response.Error(c, 409, "检测配置已变更，请刷新后重试")
 		return
 	}
 	if errors.Is(err, intelligence.ErrDuplicateModel) || errors.Is(err, intelligence.ErrModelLimit) || errors.Is(err, intelligence.ErrInvalid) {
@@ -481,7 +483,7 @@ func (h *IntelligenceHandler) Status(c *gin.Context) {
 		}
 		meta := intelligenceDisplayMetadata{cfg.Model, cfg.ReasoningEffort, cfg.Protocol, cfg.IntervalMinutes, cfg.Enabled}
 		if cfg.ProbeID == 0 {
-			// Preserve the primary response fields for pages already open during rollout.
+			// Preserve legacy response fields for pages already open during rollout.
 			groups[cfg.GroupID], metadata[cfg.GroupID] = records, meta
 		} else {
 			models[cfg.GroupID] = append(models[cfg.GroupID], intelligenceModelTimeline{meta, cfg.ProbeID, records})

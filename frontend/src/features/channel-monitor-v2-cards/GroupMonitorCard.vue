@@ -28,7 +28,7 @@
    <h4 class="text-xs font-semibold">降智状态</h4>
    <p class="intelligence-caption mb-2 mt-1 text-[10px] leading-[15px] text-gray-500 dark:text-gray-400">{{ INTELLIGENCE_CAPTION }}</p>
    <div class="divide-y divide-gray-200/70 dark:divide-dark-700/60 [&>*+*]:mt-2 [&>*+*]:pt-2">
-    <IntelligenceTimelineRow :key="'primary:' + (probeMetadata?.model ?? '')" :probe-id="0" :records="records" :metadata="probeMetadata" :now="now" @open="openRecord" />
+    <IntelligenceTimelineRow v-if="probeMetadata || !models?.length" :key="'legacy:' + (probeMetadata?.model ?? '')" :probe-id="0" :records="records" :metadata="probeMetadata" :now="now" @open="openRecord" />
     <IntelligenceTimelineRow v-for="model in models" :key="model.probe_id + ':' + model.model" :probe-id="model.probe_id" :records="model.records" :metadata="model" :now="now" @open="openRecord" />
    </div>
   </section>
