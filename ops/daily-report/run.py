@@ -732,7 +732,8 @@ def execute(args):
         existing = day_dir / "manifest.json"
         if existing.is_file() and not args.refresh and not args.input:
             manifest = load(existing)
-            if (output / "index.html").is_file() and manifest.get("script_sha256") == script_sha() and all((day_dir / name).is_file() and hashlib.sha256((day_dir / name).read_bytes()).hexdigest() == checksum for name, checksum in manifest["sha256"].items()):
+            evidence_covered = not (day_dir / "cost-evidence.json").is_file() or "cost-evidence.json" in manifest.get("sha256", {})
+            if evidence_covered and (output / "index.html").is_file() and manifest.get("script_sha256") == script_sha() and all((day_dir / name).is_file() and hashlib.sha256((day_dir / name).read_bytes()).hexdigest() == checksum for name, checksum in manifest["sha256"].items()):
                 digest = load(day_dir / "analysis.json")
                 digest["reused_existing"] = True
                 return digest
