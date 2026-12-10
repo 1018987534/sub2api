@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = 1
-SOURCE_FILES = ("run.py", "collect.py", "insights.py")
+SOURCE_FILES = ("run.py", "collect.py", "insights.py", "scope.json")
 LOADED_SOURCE_SHA = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes() for name in SOURCE_FILES)).hexdigest()
 INSIGHTS_SPEC = importlib.util.spec_from_file_location("daily_report_insights", Path(__file__).with_name("insights.py"))
 INSIGHTS = importlib.util.module_from_spec(INSIGHTS_SPEC)
@@ -140,6 +140,57 @@ def safe_snapshot(data):
     return data
 
 
+def report_scope(data):
+    policy = load(Path(__file__).with_name("scope.json"))
+    if policy.get("version") != 1:
+        raise ValueError("Unsupported report-scope policy version")
+    excluded_users = set(policy["excluded_user_ids"])
+    excluded_groups = set(policy["excluded_group_ids"])
+    excluded_names = set(policy["excluded_group_names"])
+    excluded_groups.update(group["id"] for group in data.get("groups", [])
+                           if group.get("name") in excluded_names)
+    all_rows = data["usage"] + data["errors"]
+    owned_keys = {row["api_key_id"] for row in all_rows
+                  if row.get("user_id") in excluded_users and row.get("api_key_id") is not None}
+
+    def excluded(row):
+        return (row.get("user_id") in excluded_users or row.get("api_key_id") in owned_keys or
+                row.get("group_id") in excluded_groups)
+
+    def identities(row):
+        keys = set()
+        if row.get("api_key_id") is None:
+            return keys
+        if row.get("request_id"):
+            keys.add((row["api_key_id"], row["request_id"]))
+        if row.get("client_request_id"):
+            keys.add((row.get("api_key_id"), "client:" + row["client_request_id"]))
+        if row.get("request_id") and not row["request_id"].startswith(("client:", "local:")):
+            keys.add((row.get("api_key_id"), "local:" + row["request_id"]))
+        return keys
+
+    excluded_requests = set().union(*(identities(row) for row in all_rows if excluded(row)))
+    scoped = dict(data)
+    removed = {}
+    for name in ("usage", "errors"):
+        scoped[name] = [row for row in data[name]
+                        if not excluded(row) and not identities(row).intersection(excluded_requests)]
+        removed[name] = len(data[name]) - len(scoped[name])
+    scoped["users"] = [row for row in data["users"] if row["id"] not in excluded_users]
+    for name in ("groups", "account_groups", "channel_groups"):
+        scoped[name] = [row for row in data.get(name, [])
+                        if row.get("id" if name == "groups" else "group_id") not in excluded_groups]
+    scoped["db_snapshot"] = [{**data["db_snapshot"][0], "usage_count": len(scoped["usage"]),
+                              "error_count": len(scoped["errors"])}]
+    scope = {"excluded_user_ids": sorted(excluded_users), "excluded_group_ids": sorted(excluded_groups),
+             "excluded_group_names": sorted(excluded_names),
+             "excluded_usage_rows": removed["usage"], "excluded_error_rows": removed["errors"],
+             "excluded_charge_coins": sum((dec(row.get("actual_cost")) for row in data["usage"]), ZERO) -
+                                      sum((dec(row.get("actual_cost")) for row in scoped["usage"]), ZERO),
+             "raw_usage_rows": len(data["usage"]), "raw_error_rows": len(data["errors"])}
+    return scoped, scope
+
+
 def configuration_prices(data):
     """Full configured price rows; keep explicit null distinct from zero."""
     group_by_channel = defaultdict(list)
@@ -227,6 +278,7 @@ def model_inventory(data):
 
 def analyze(data, previous_state=None):
     safe_snapshot(data)
+    data, scope = report_scope(data)
     users = {row["id"]: dict(row) for row in data.get("users", [])}
     for uid, user in users.items():
         user["username"] = user.get("username") or "用户#" + str(uid)
@@ -405,6 +457,7 @@ def analyze(data, previous_state=None):
         raise ValueError("User/model/usage charge totals do not reconcile")
     all_status = Counter(req["outcome"] for req in requests.values())
     summary = {"date": data["date"], "window": [data["start"], data["end"]], "collected_at": data["collected_at"],
+               "scope": scope,
                "registered_users": len(data["users"]), "active_users_observed": sum(not r["无调用"] for r in user_rows),
                "observed_requests": len(requests), "usage_rows": len(data["usage"]), "error_rows": len(data["errors"]),
                "outcomes": dict(all_status), "charge_coins": sums["usage"], "reconciliation": sums,
@@ -417,6 +470,7 @@ def analyze(data, previous_state=None):
                "historical_price_verification": "未能独立验证：没有完整请求单价快照", "runtime": data["runtime"],
                "coverage": data["coverage"], "limitations": LIMITATIONS}
     insights, pricing_state, pricing_risks, pricing_coverage = INSIGHTS.focused_insights(data, list(requests.values()), previous_state)
+    insights["scope"] = scope
     return {"summary": summary, "insights": insights, "pricing_state": pricing_state, "pricing_risks": pricing_risks,
             "pricing_coverage": pricing_coverage, "users": user_rows, "model_prices": list(price_groups.values()), "user_models": list(user_models.values()),
             "routes": route_rows, "ledger": ledger, "findings": findings_list, "configuration_prices": configuration_prices(data), "model_inventory": model_inventory(data),
@@ -508,7 +562,9 @@ def report_body(result, data, navigation):
              '<main class="report-content"><section id="report-result" data-report-result data-report-state="completed"><h2>报告结果</h2>',
              '<table><thead><tr><th>还差什么</th><th>是否需要人工协助或者确认点</th></tr></thead><tbody><tr><td>全部已完成</td><td>无</td></tr></tbody></table>',
              '<p><strong>调度：</strong>' + esc(routing_text) + '</p><p><strong>定价：</strong>' + esc(pricing_text) +
-             '</p><p>日报分析已完成；下列异常仍需按建议排查处理。</p></section>',
+             '</p><p>统计范围：已排除自用用户 ' + esc('、'.join(map(str, focus["scope"]["excluded_user_ids"]))) +
+             ' 的所有分组调用，以及“' + esc('、'.join(focus["scope"]["excluded_group_names"])) +
+             '”分组。调度、费用、定价风险和 Gemini 扣费均使用同一范围。</p></section>',
              '<section id="scheduling"><h2>主流模型调度</h2>' + table(model_rows),
              '<p>失败已排除恢复成功的中间错误、已识别的不支持模型和客户端取消。失败率以观测请求为分母，不代表代码 bug 已确认。</p>',
              '<p><strong>处理：</strong>' + (esc(main["top_failed_group_names"][0]["group"]) + ' 集中 ' + str(main["top_failed_group_names"][0]["failures"]) + ' 次失败，优先核对该组候选过滤和换号分支。' if main["top_failed_group_names"] else '本期未观察到需要优先处理的调度失败。') + '</p></section>',
