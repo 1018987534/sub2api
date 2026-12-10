@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 )
@@ -108,23 +107,14 @@ func codexOAuthResponseTierIsNonAuthoritative(observed string) bool {
 	}
 }
 
-// resolveOpenAIAccountCostTier selects the upstream tier for account cost and quota estimates.
-func (s *OpenAIGatewayService) resolveOpenAIAccountCostTier(ctx context.Context, account *Account, result *OpenAIForwardResult) (ServiceTierBillingResolution, error) {
+// resolveOpenAIAccountCostTier retains tier metadata and non-OpenAI downgrade
+// semantics. OpenAI account costs use the final customer quote in RecordUsage;
+// the persisted legacy response-tier flag no longer participates in billing.
+func (s *OpenAIGatewayService) resolveOpenAIAccountCostTier(_ context.Context, account *Account, result *OpenAIForwardResult) (ServiceTierBillingResolution, error) {
 	requested := optionalStringValue(result.ServiceTier)
 	observed := result.UpstreamResponseServiceTier
 	if account == nil || !account.IsOpenAI() {
 		return ResolveBillingServiceTier(requested, observed), nil
-	}
-	settings := openAIFastPolicySettingsFromContext(ctx)
-	if settings == nil && s.settingService != nil {
-		var err error
-		settings, err = s.settingService.GetOpenAIFastPolicySettings(ctx)
-		if err != nil {
-			return ServiceTierBillingResolution{}, fmt.Errorf("get account cost tier policy: %w", err)
-		}
-	}
-	if settings != nil && settings.BillingFollowUpstreamTier {
-		return resolveUpstreamReportedServiceTier(requested, observed), nil
 	}
 	return ResolveOpenAIServiceTierBilling(account, requested, observed), nil
 }

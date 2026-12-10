@@ -728,8 +728,8 @@ type OpenAIFastPolicyRule struct {
 
 // OpenAIFastPolicySettings OpenAI fast 策略配置
 type OpenAIFastPolicySettings struct {
-	// BillingFollowUpstreamTier estimates OpenAI account costs from the response
-	// tier. Missing or unknown tiers use the Standard price for this estimate.
+	// BillingFollowUpstreamTier is retained for persisted/API compatibility only.
+	// Account estimates now share the customer base quote regardless of this flag.
 	BillingFollowUpstreamTier bool                   `json:"billing_follow_upstream_tier"`
 	Rules                     []OpenAIFastPolicyRule `json:"rules"`
 }

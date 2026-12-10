@@ -51,7 +51,8 @@ func TestServiceTierAuditCorrelatesResponseAndBilling(t *testing.T) {
 	require.Equal(t, "priority", entries[2].ContextMap()["requested_tier"])
 	require.Equal(t, "default", entries[2].ContextMap()["observed_tier"])
 	require.Equal(t, "priority", entries[2].ContextMap()["billed_tier"])
-	require.Equal(t, "default", entries[2].ContextMap()["account_cost_tier"])
+	require.Equal(t, "priority", entries[2].ContextMap()["account_cost_tier"])
+	require.Equal(t, "customer_base_quote", entries[2].ContextMap()["policy"])
 	require.Equal(t, "client-tier-audit", entries[2].ContextMap()["client_request_id"])
 	require.Equal(t, map[string]string{"X-Service-Tier": "priority"}, entries[2].ContextMap()["header_tiers"])
 }

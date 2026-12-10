@@ -1388,7 +1388,7 @@
                 </div>
                 <Toggle
                   v-model="openaiFastPolicyForm.billing_follow_upstream_tier"
-                  :disabled="!openaiFastPolicyLoaded"
+                  disabled
                   aria-labelledby="openai-billing-follow-upstream-tier-label"
                   data-testid="openai-billing-follow-upstream-tier"
                 />

@@ -238,8 +238,8 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.upstreamBillingProbe.saved": "上游倍率自动探测设置已保存",
     "admin.settings.upstreamBillingProbe.saveFailed": "保存上游倍率自动探测设置失败",
     "admin.settings.openaiFastPolicy.summaryTargetModels": "目标模型",
-    "admin.settings.openaiFastPolicy.billingFollowUpstreamTier": "按上游返回档位估算账号成本",
-    "admin.settings.openaiFastPolicy.billingFollowUpstreamTierHint": "客户收费和用量记录仍按出站档位及分组配置处理。",
+    "admin.settings.openaiFastPolicy.billingFollowUpstreamTier": "旧版上游档位成本开关（已停用）",
+    "admin.settings.openaiFastPolicy.billingFollowUpstreamTierHint": "账号成本和配额使用客户本次计费的同一基础报价，再应用账号倍率。",
     "admin.settings.openaiFastPolicy.summaryAllModels": "全部模型",
     "admin.settings.openaiFastPolicy.summaryOtherModels": "其他模型",
     "admin.settings.openaiFastPolicy.summaryAction.filter": "过滤",
@@ -1562,32 +1562,29 @@ describe("admin SettingsView payment visible method controls", () => {
     }));
   });
 
-  it("loads and saves the account-cost tier switch without changing routing rules", async () => {
+  it.each([false, true])("disables the legacy account-cost tier switch and preserves its saved value %s", async (enabled) => {
     const rules = [{ service_tier: "priority", action: "pass", scope: "all" }];
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
-      openai_fast_policy_settings: { billing_follow_upstream_tier: true, rules },
+      openai_fast_policy_settings: { billing_follow_upstream_tier: enabled, rules },
     });
     const wrapper = mountView();
     await flushPromises();
     await openGatewayTab(wrapper);
     const toggle = wrapper.get('[data-testid="openai-billing-follow-upstream-tier"]');
-    expect(wrapper.text()).toContain("按上游返回档位估算账号成本");
-    expect((toggle.element as HTMLInputElement).checked).toBe(true);
-    await toggle.setValue(false);
+    expect(wrapper.text()).toContain("旧版上游档位成本开关（已停用）");
+    expect(wrapper.text()).toContain("同一基础报价，再应用账号倍率");
+    expect(toggle.attributes("disabled")).toBeDefined();
+    expect((toggle.element as HTMLInputElement).checked).toBe(enabled);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
       openai_fast_policy_settings: expect.objectContaining({
-        billing_follow_upstream_tier: false,
+        billing_follow_upstream_tier: enabled,
         rules: [expect.objectContaining(rules[0])],
       }),
     }));
-    expect((toggle.element as HTMLInputElement).checked).toBe(false);
-    await toggle.setValue(true);
-    await wrapper.find("form").trigger("submit.prevent");
-    await flushPromises();
-    expect(updateSettings.mock.calls.at(-1)?.[0].openai_fast_policy_settings.billing_follow_upstream_tier).toBe(true);
+    expect((toggle.element as HTMLInputElement).checked).toBe(enabled);
   });
 
   it("defaults the billing switch off for older settings and preserves unloaded settings", async () => {
