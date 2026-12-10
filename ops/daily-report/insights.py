@@ -146,8 +146,17 @@ def focused_insights(data, requests, previous=None):
         state_models[key] = {"model": model, "group_id": gid, "custom": custom or media,
             "match": match, "source": source, "config": {field: entry.get(field) for field in PRICE_FIELDS} if entry else None,
             "observed_price_points": price_points}
-        info = {"model": model, "group_id": gid, "calls": len(rows), "charge_coins": charge,
+        info = {"model": model, "group_id": gid, "group_name": group_names.get(gid) or str(gid),
+                "calls": len(rows), "charge_coins": charge,
                 "custom_price": custom or media, "match": match, "source": source, "price_points": price_points}
+        if model.lower().startswith("gemini"):
+            info["user_rate_multipliers"] = sorted({number(row["rate_multiplier"]) for row in rows
+                                                     if row.get("rate_multiplier") is not None})
+            info["effective_price_points"] = sorted({canonical({
+                field: (number(row.get(cost)) * number(row["rate_multiplier"]) * 1000000 /
+                        number(row[field])).quantize(Decimal("0.000001"))
+                for field, cost in COMPONENTS if number(row.get(field)) > 0})
+                for row in rows if row.get("rate_multiplier") is not None})
         coverage.append(info)
 
         def risk(code, severity, reason, action, **extra):
@@ -172,10 +181,17 @@ def focused_insights(data, requests, previous=None):
                     number(row["account_stats_cost"]) * number(row["account_rate_multiplier"]) -
                     number(row.get("actual_cost")) > Decimal("0.00000001")]
         if inverted:
+            affected_charge = sum((number(row.get("actual_cost")) for row in inverted), Decimal(0))
+            estimated_cost = sum((number(row["account_stats_cost"]) * number(row["account_rate_multiplier"])
+                                  for row in inverted), Decimal(0))
             risk("ESTIMATED_MARGIN_INVERSION", "P1", "部分记录的账号统计成本高于用户费用；统计成本尚未与上游账单核实。",
                  "先核对真实成本、订阅结算和适用倍率，再确认是否倒挂。", affected_rows=len(inverted),
-                 estimated_gap_coins=sum((number(row["account_stats_cost"]) * number(row["account_rate_multiplier"]) -
-                                         number(row.get("actual_cost")) for row in inverted), Decimal(0)))
+                 affected_charge_coins=affected_charge, estimated_cost_coins=estimated_cost,
+                 estimated_gap_coins=estimated_cost - affected_charge,
+                 user_rate_multipliers=sorted({number(row["rate_multiplier"]) for row in inverted
+                                               if row.get("rate_multiplier") is not None}),
+                 account_rate_multipliers=sorted({number(row["account_rate_multiplier"]) for row in inverted}),
+                 account_ids=sorted({row["account_id"] for row in inverted if row.get("account_id") is not None}))
         if previous and key not in previous.get("models", {}) and (not custom or match == "wildcard") and not media and not any(
                 risk_row["group_id"] == gid and risk_row["model"] == model for risk_row in risks):
             risk("NEW_MODEL_PRICE_REVIEW", "P2", "相对上一期新增调用，当前使用目录、默认或通配价格。",
@@ -213,11 +229,24 @@ def focused_insights(data, requests, previous=None):
                 "ESTIMATED_MARGIN_INVERSION": 3, "NEW_MODEL_PRICE_REVIEW": 4}
     risks.sort(key=lambda row: (priority[row["code"]], -row["calls"], row["model"]))
     gemini = [row for row in coverage if row["model"].lower().startswith("gemini")]
+    margins = sorted((row for row in risks if row["code"] == "ESTIMATED_MARGIN_INVERSION"),
+                     key=lambda row: -row["estimated_gap_coins"])
+    margin_fields = ("model", "group_id", "group_name", "affected_rows", "affected_charge_coins",
+                     "estimated_cost_coins", "estimated_gap_coins", "user_rate_multipliers",
+                     "account_rate_multipliers", "account_ids")
     gaps = [row for row in risks if row["code"] == "CUSTOM_PRICE_GAP"]
     focus = {"scheduling": scheduling, "pricing": {"risk_count": len(risks), "risks": risks[:5],
         "additional_risks": max(len(risks) - 5, 0), "gemini_calls": sum(row["calls"] for row in gemini),
         "model_price_review_count": sum(row["code"] in ("CUSTOM_PRICE_GAP", "RARE_MODEL_WITHOUT_PRICE", "NEW_MODEL_PRICE_REVIEW") for row in risks),
         "estimated_margin_risk_groups": sum(row["code"] == "ESTIMATED_MARGIN_INVERSION" for row in risks),
+        "estimated_margin_groups": [{key: row[key] for key in margin_fields} for row in margins],
+        "estimated_margin_totals": {
+            "affected_rows": sum(row["affected_rows"] for row in margins),
+            "affected_charge_coins": sum((row["affected_charge_coins"] for row in margins), Decimal(0)),
+            "estimated_cost_coins": sum((row["estimated_cost_coins"] for row in margins), Decimal(0)),
+            "estimated_gap_coins": sum((row["estimated_gap_coins"] for row in margins), Decimal(0))},
+        "gemini_models": sorted(gemini, key=lambda row: (-row["charge_coins"], row["model"], str(row["group_id"]))),
+        "gemini_charge_coins": sum((row["charge_coins"] for row in gemini), Decimal(0)),
         "gemini_uncovered_calls": sum(row["calls"] for row in gaps if row["model"].startswith("gemini")),
         "gemini_covered_models": [row["model"] for row in gemini if row["custom_price"]],
         "upstream_rate_increases": changes[:3], "upstream_rate_increase_count": len(changes),

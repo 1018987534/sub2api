@@ -455,9 +455,10 @@ def table(rows, columns=None):
         "<tr>" + "".join("<td>" + cell(row.get(k)) + "</td>" for k in columns) + "</tr>" for row in rows) + "</tbody></table>"
 
 
-def unit_price_summary(risk):
-    points = [json.loads(value) for value in risk.get("price_points", [])]
-    labels = (("input_tokens", "入"), ("output_tokens", "出"), ("cache_read_tokens", "缓存读"))
+def unit_price_summary(risk, field="price_points"):
+    points = [json.loads(value) for value in risk.get(field, [])]
+    labels = (("input_tokens", "输入"), ("output_tokens", "输出"),
+              ("cache_read_tokens", "缓存读"), ("cache_creation_tokens", "缓存写"))
     parts = []
     for key, label in labels:
         values = sorted({dec(point[key]) for point in points if key in point})
@@ -469,6 +470,14 @@ def unit_price_summary(risk):
     return " / ".join(parts) or "无非零用量可反推"
 
 
+def amount(value):
+    return format(dec(value).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP), "f")
+
+
+def multipliers(values):
+    return "、".join(format(dec(value).normalize(), "f") for value in values) or "未记录"
+
+
 def report_body(result, data, navigation):
     summary, focus = result["summary"], result["insights"]
     pricing, models = focus["pricing"], focus["scheduling"]
@@ -477,13 +486,24 @@ def report_body(result, data, navigation):
     main = models[0]
     routing_text = (main["model"] + "：" + str(main.get("service_failures", 0)) + " 个调度或上游终态失败请求，" +
                     "其中调度阶段失败 " + str(main.get("routing_failures", 0)) + " 个，影响 " + str(main["affected_users"]) + " 位用户。")
-    pricing_text = ("有 " + str(pricing["model_price_review_count"]) + " 个型号需要核价；Gemini 有 " + str(pricing["gemini_uncovered_calls"]) +
+    pricing_text = ("有 " + str(pricing["model_price_review_count"]) + " 项型号核价线索；Gemini 有 " + str(pricing["gemini_uncovered_calls"]) +
                     " 次调用的原名未被自定义价覆盖。" if pricing["model_price_review_count"] else "未发现型号漏配价；上游逐模型改价尚不能独立验证。")
     model_rows = [{"模型": row["model"], "请求": row.get("requests", 0),
                    "调度/上游失败": str(row.get("service_failures", 0)) + "（" + fmt(row["failure_percent"]) + "%）",
                    "其中调度失败": row.get("routing_failures", 0), "影响用户": row["affected_users"]} for row in models]
-    risk_rows = [{"模型": row["model"], "调用": row["calls"], "记录基础价/百万token": unit_price_summary(row),
-                  "风险与下一步": row["reason"] + row["next_action"]} for row in pricing["risks"][:3]]
+    price_reviews = [row for row in result["pricing_risks"] if row["code"] != "ESTIMATED_MARGIN_INVERSION"]
+    risk_rows = [{"模型 / 分组": row["model"] + " / " + row["group_name"], "调用": row["calls"],
+                  "基础单价/百万token": unit_price_summary(row),
+                  "风险与下一步": row["reason"] + row["next_action"]} for row in price_reviews[:3]]
+    margin_rows = [{"模型": row["model"], "分组": row["group_name"], "异常笔数": row["affected_rows"],
+                    "用户费用": amount(row["affected_charge_coins"]), "估算成本": amount(row["estimated_cost_coins"]),
+                    "高出金额": amount(row["estimated_gap_coins"])} for row in pricing["estimated_margin_groups"]]
+    margin_total = pricing["estimated_margin_totals"]
+    gemini_rows = [{"模型 / 分组": row["model"] + " / " + row["group_name"], "调用": row["calls"],
+                    "用户倍率": multipliers(row["user_rate_multipliers"]), "基础单价/百万token": unit_price_summary(row),
+                    "折后单价/百万token": unit_price_summary(row, "effective_price_points"),
+                    "实际扣费": amount(row["charge_coins"]), "自定义价覆盖": "是" if row["custom_price"] else "否"}
+                   for row in pricing["gemini_models"]]
     parts = [nav, '<header class="masthead"><h1>每日调度与定价摘要</h1><p class="lede">' + esc(summary["date"]) + ' · 北京时间全天</p></header>',
              '<main class="report-content"><section id="report-result" data-report-result data-report-state="completed"><h2>报告结果</h2>',
              '<table><thead><tr><th>还差什么</th><th>是否需要人工协助或者确认点</th></tr></thead><tbody><tr><td>全部已完成</td><td>无</td></tr></tbody></table>',
@@ -492,16 +512,34 @@ def report_body(result, data, navigation):
              '<section id="scheduling"><h2>主流模型调度</h2>' + table(model_rows),
              '<p>失败已排除恢复成功的中间错误、已识别的不支持模型和客户端取消。失败率以观测请求为分母，不代表代码 bug 已确认。</p>',
              '<p><strong>处理：</strong>' + (esc(main["top_failed_group_names"][0]["group"]) + ' 集中 ' + str(main["top_failed_group_names"][0]["failures"]) + ' 次失败，优先核对该组候选过滤和换号分支。' if main["top_failed_group_names"] else '本期未观察到需要优先处理的调度失败。') + '</p></section>',
-             '<section id="pricing"><h2>定价与亏损风险</h2>' + (table(risk_rows) if risk_rows else '<p>未命中本期价格风险规则。</p>'),
-             '<p>Gemini 共 ' + str(pricing["gemini_calls"]) + ' 次调用；覆盖自定义价的型号：' + esc('、'.join(pricing["gemini_covered_models"]) or '无') +
-             '。单价来自实际费用与用量，单位 coins，尚未乘用户倍率；配置检查以采集时刻为准。</p>',
-             '<p>' + esc(pricing["upstream_model_price_verification"]) + '</p>']
+             '<section id="pricing"><h2>定价与亏损风险</h2><h3>估算成本高于收费</h3>',
+             '<p>这里提示的是估算成本比向用户收的费用高。下表仅统计发生差额的记录，收费、成本和差额均对应同一批记录；金额单位为 coins。</p>']
+    if margin_rows:
+        parts.extend([
+            '<p>共 ' + str(len(margin_rows)) + ' 组、' + str(margin_total["affected_rows"]) + ' 笔。用户费用 ' +
+            amount(margin_total["affected_charge_coins"]) + '，估算成本 ' + amount(margin_total["estimated_cost_coins"]) +
+            '，成本比收费高 ' + amount(margin_total["estimated_gap_coins"]) + '。</p>', table(margin_rows),
+            '<p>估算成本＝账号统计基础费用×该笔记录的账号倍率。差额＝估算成本－用户费用；这是需核账的金额，尚未证实实际亏损。</p>'])
+        largest = pricing["estimated_margin_groups"][0]
+        parts.append('<p><strong>优先核对：</strong>' + esc(largest["group_name"] + ' / ' + largest["model"]) +
+                     ' 差额最大。记录用户倍率 ' + esc(multipliers(largest["user_rate_multipliers"])) +
+                     '，账号倍率 ' + esc(multipliers(largest["account_rate_multipliers"])) +
+                     '；先核对该组售价是否符合用途，再与供应商账单核实。</p>')
+    else:
+        parts.append('<p>未发现估算成本高于用户费用的记录。</p>')
+    parts.extend(['<h3>Gemini 单价与扣费</h3><p>共 ' + str(pricing["gemini_calls"]) + ' 次调用，实际扣费合计 ' +
+                  amount(pricing["gemini_charge_coins"]) + ' coins。</p>',
+                  table(gemini_rows) if gemini_rows else '<p>本期没有 Gemini 调用。</p>',
+                  '<p>单价单位为 coins/百万 token。基础单价由费用分项和用量反推，折后单价再乘该笔用户倍率；实际扣费直接汇总用量记录，不是估算成本。</p>',
+                  '<p>无非零用量的分项无法反推单价；范围表示存在多个实价。自定义价覆盖检查以采集时刻为准。</p>',
+                  '<h3>其他需要核价的型号</h3>' + (table(risk_rows) if risk_rows else '<p>未发现其他型号核价线索。</p>'),
+                  '<p>' + esc(pricing["upstream_model_price_verification"]) + '</p>'])
     if pricing["upstream_rate_increase_count"]:
-        parts.append('<p><strong>上游倍率上涨：</strong>' + str(pricing["upstream_rate_increase_count"]) + ' 个账号，需对照售价复核毛利。</p>')
+        changes = '；'.join('账号 ' + str(row["account_id"]) + '：' + fmt(row["before"]) + ' → ' + fmt(row["now"])
+                           for row in pricing["upstream_rate_increases"])
+        parts.append('<p><strong>上游倍率上涨：</strong>' + esc(changes) + '。需对照售价复核毛利。</p>')
     if pricing["reference_catalog_increase_count"]:
         parts.append('<p><strong>参考目录涨价：</strong>' + str(pricing["reference_catalog_increase_count"]) + ' 个调用型号，需复核供应商成本与本地售价。</p>')
-    if pricing["estimated_margin_risk_groups"]:
-        parts.append('<p>另有 ' + str(pricing["estimated_margin_risk_groups"]) + ' 组成本估算高于用户费用的记录，需对上游账单确认；暂不列为已证实亏损。</p>')
     parts.append('<p>' + ('已与 ' + esc(pricing["comparison_date"]) + ' 的价格记录比较。' if pricing["comparison_date"] else '本期建立对比基线，后续自动提示新增调用及上游倍率上涨。') + '</p></section>')
     parts.append('<section id="details"><h2>查证明细</h2><p>正文只列重点。' +
                  '<a href="pricing-risks.json">完整价格风险</a> · <a href="model_prices.csv" download>模型单价</a> · ' +
