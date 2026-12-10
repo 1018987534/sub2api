@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "excluded_user_ids": [1],
+  "excluded_group_ids": [103],
+  "excluded_group_names": ["测试不降智"]
+}

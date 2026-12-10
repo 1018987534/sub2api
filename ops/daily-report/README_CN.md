@@ -17,6 +17,8 @@ python3 -B ops/daily-report/run.py --date 2026-12-08 \
 
 脚本只支持已经结束的北京时间自然日。重复执行会校验本日期产物与脚本摘要，完整结果直接复用；代码变化后从原快照重新生成，不重复查询生产。--refresh 才会重新采集。
 
+统计范围由同目录scope.json固定：排除站主自用用户ID 1在所有分组的调用，同时排除分组ID 103及精确名称“测试不降智”。不按“所有管理员”、上游账号ID或模糊名称批量排除。自用用户已知API Key及其关联错误链一并过滤，正常用户使用相同上游账号时继续统计。调度失败率、金额合计、定价风险、Gemini扣费和导出明细都采用同一范围；原脱敏快照保留完整数据用于离线复算。insights.scope给出排除范围和排除笔数，配置改动计入脚本摘要，旧结果不会错误复用。
+
 需要 Python 3.9 及以上、Node、已有的 pwd-xiaofanqie-login 和 html-report 技能。--skills-root 可指定实际技能主目录；默认使用 CODEX_SKILLS_ROOT 或本机 ~/.agents/skills。不需要安装 Python 第三方包。POSIX 文件锁负责防止并发运行；本版适用 macOS/Linux，Windows 未验证。
 
 ## 脚本做什么

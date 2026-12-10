@@ -14,7 +14,7 @@ spec.loader.exec_module(report)
 
 
 def usage(identifier=1, **changes):
-    row = {"id": identifier, "user_id": 1, "api_key_id": 2, "account_id": 3, "request_id": "req-" + str(identifier),
+    row = {"id": identifier, "user_id": 2, "api_key_id": 2, "account_id": 3, "request_id": "req-" + str(identifier),
            "created_at": "2026-12-08T01:00:00+00:00", "model": "test-model", "requested_model": "requested-model",
            "billing_mode": "token", "input_tokens": 100, "output_tokens": 50, "input_cost": "0.001", "output_cost": "0.002",
            "cache_creation_cost": "0", "cache_read_cost": "0", "total_cost": "0.003", "actual_cost": "0.00375", "rate_multiplier": "1.25",
@@ -30,12 +30,54 @@ def snapshot(rows=None, errors=None):
             "start": "2026-12-08T00:00:00+08:00", "end": "2026-12-09T00:00:00+08:00", "collected_at": "2026-12-09T09:00:00+08:00",
             "coverage": {"sql_read_only": "on"}, "billing_context_version": 1,
             "db_snapshot": [{"usage_count": len(rows), "error_count": len(errors)}],
-            "runtime": {"version": "fixture"}, "users": [{"id": 1, "username": "user"}, {"id": 9, "username": "idle"}],
+            "runtime": {"version": "fixture"}, "users": [{"id": 2, "username": "user"}, {"id": 9, "username": "idle"}],
             "groups": [{"id": 4, "name": "group"}], "accounts": [{"id": 3, "name": "account"}],
             "usage": rows, "errors": errors, "prices": [], "intervals": [], "channel_groups": []}
 
 
 class ReportTests(unittest.TestCase):
+    def test_scope_excludes_owner_across_groups_and_test_group_for_other_users(self):
+        rows = [usage(1, user_id=1, api_key_id=100), usage(2, user_id=1, api_key_id=101, group_id=5),
+                usage(3, group_id=103), usage(4, account_id=3)]
+        data = snapshot(rows)
+        data["groups"].extend([{"id": 103, "name": "测试不降智"}, {"id": 5, "name": "customer-group"}])
+        data["users"].append({"id": 1, "username": "owner"})
+        original = copy.deepcopy(data)
+        result = report.analyze(data)
+        self.assertEqual(result["summary"]["usage_rows"], 1)
+        self.assertEqual(result["summary"]["charge_coins"], Decimal("0.00375"))
+        self.assertEqual(result["summary"]["scope"]["excluded_usage_rows"], 3)
+        self.assertEqual(result["summary"]["scope"]["excluded_charge_coins"], Decimal("0.01125"))
+        self.assertEqual([r["用量ID"] for r in result["ledger"]], [4])
+        self.assertFalse(any(row["用户ID"] == 1 for row in result["users"]))
+        self.assertFalse(any(row.get("group_id") == 103 for row in result["pricing_coverage"]))
+        self.assertEqual(data, original)
+
+    def test_scope_excludes_owner_error_chain_but_keeps_other_api_key(self):
+        rows = [usage(user_id=1, api_key_id=100, request_id="client:shared", requested_model="gpt-6.1-sol"),
+                usage(2, api_key_id=200, request_id="client:shared", requested_model="gpt-6.1-sol")]
+        base = {"user_id": None, "group_id": None, "client_request_id": "shared", "model": "gpt-6.1-sol",
+                "created_at": "2026-12-08T01:00:00+00:00", "error_phase": "routing",
+                "error_type": "upstream_error", "status_code": 503}
+        errors = [{**base, "id": 10, "api_key_id": 100, "request_id": "owner-local"},
+                  {**base, "id": 11, "api_key_id": 200, "request_id": "customer-local"}]
+        result = report.analyze(snapshot(rows, errors))
+        main = result["insights"]["scheduling"][0]
+        self.assertEqual(main["requests"], 1)
+        self.assertEqual(main["routing_failures"], 1)
+        self.assertEqual(result["summary"]["scope"]["excluded_error_rows"], 1)
+
+    def test_scope_excludes_name_match_without_joining_missing_request_ids(self):
+        data = snapshot([usage(request_id=None, api_key_id=None)])
+        data["groups"].append({"id": 901, "name": "测试不降智"})
+        data["errors"] = [{"id": 1, "user_id": None, "group_id": 901, "request_id": None, "api_key_id": None,
+                           "created_at": "2026-12-08T01:00:00+00:00", "status_code": 503, "error_phase": "routing"}]
+        data["db_snapshot"][0]["error_count"] = 1
+        result = report.analyze(data)
+        self.assertEqual(result["summary"]["usage_rows"], 1)
+        self.assertEqual(result["summary"]["error_rows"], 0)
+        self.assertIn(901, result["insights"]["scope"]["excluded_group_ids"])
+
     def test_all_users_and_exact_charge_reconciliation(self):
         result = report.analyze(snapshot())
         self.assertEqual(len(result["users"]), 2)
@@ -49,7 +91,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(report.analyze(data)["model_prices"]), 3)
 
     def test_recovered_error_and_stream_error_with_usage(self):
-        base = {"id": 1, "user_id": 1, "api_key_id": 2, "request_id": "req-1", "status_code": 200,
+        base = {"id": 1, "user_id": 2, "api_key_id": 2, "request_id": "req-1", "status_code": 200,
                 "error_type": "upstream_error", "created_at": "2026-12-08T01:00:00+00:00", "attempts": []}
         result = report.analyze(snapshot(errors=[base]))
         self.assertEqual(result["summary"]["outcomes"], {"成功观察值": 1})
@@ -57,7 +99,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report.analyze(snapshot(errors=[base]))["summary"]["outcomes"], {"终态错误": 1})
 
     def test_real_billing_id_namespaces_and_http200_stream_failure(self):
-        error = {"id": 1, "user_id": 1, "api_key_id": 2, "request_id": "local-123", "client_request_id": "client-123", "status_code": 200,
+        error = {"id": 1, "user_id": 2, "api_key_id": 2, "request_id": "local-123", "client_request_id": "client-123", "status_code": 200,
                  "error_type": "upstream_error", "created_at": "2026-12-08T01:00:00+00:00", "attempts": [{"kind": "failover"}]}
         for row in (usage(request_id="client:client-123"), usage(request_id="local:local-123")):
             result = report.analyze(snapshot([row], [error]))
@@ -133,7 +175,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("<script>", report.table([{"user": "<script>"}]))
 
     def test_focus_retains_mainstream_failures_ignores_noise_and_recovery(self):
-        base = {"user_id": 1, "api_key_id": 2, "model": "gpt-6.1-sol", "group_id": 4,
+        base = {"user_id": 2, "api_key_id": 2, "model": "gpt-6.1-sol", "group_id": 4,
                 "created_at": "2026-12-08T01:00:00+00:00", "error_phase": "upstream", "error_type": "upstream_error"}
         errors = [{**base, "id": 1, "request_id": "req-1", "status_code": 200},
                   {**base, "id": 2, "request_id": "fail", "status_code": 503, "error_phase": "routing"},
