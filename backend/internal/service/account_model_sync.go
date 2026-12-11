@@ -47,7 +47,7 @@ func SupportsAutomaticModelSync(a *Account) bool {
 		return false
 	}
 	switch a.Platform {
-	case PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek:
+	case PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax:
 		return true
 	}
 	return false
@@ -119,21 +119,23 @@ func followedModelMapping(a *Account, models []string) (map[string]string, int, 
 }
 
 type AccountModelSyncService struct {
-	accounts AccountRepository
-	store    AccountModelSyncRepository
-	fetch    func(context.Context, *Account) (models []string, inferenceCatalog []string, err error)
-	ctx      context.Context
-	cancel   context.CancelFunc
-	start    sync.Once
-	wg       sync.WaitGroup
-	cycle    sync.Mutex
-	flights  singleflight.Group
+	accounts           AccountRepository
+	store              AccountModelSyncRepository
+	fetch              func(context.Context, *Account) (models []string, inferenceCatalog []string, err error)
+	ctx                context.Context
+	cancel             context.CancelFunc
+	start              sync.Once
+	wg                 sync.WaitGroup
+	cycle              sync.Mutex
+	flights            singleflight.Group
+	fetchSlots         chan struct{}
+	invalidateCatalogs func()
 }
 
 func NewAccountModelSyncService(accounts AccountRepository, test *AccountTestService) *AccountModelSyncService {
 	ctx, cancel := context.WithCancel(context.Background())
 	store, _ := accounts.(AccountModelSyncRepository)
-	s := &AccountModelSyncService{accounts: accounts, store: store, ctx: ctx, cancel: cancel}
+	s := &AccountModelSyncService{accounts: accounts, store: store, ctx: ctx, cancel: cancel, fetchSlots: make(chan struct{}, 4)}
 	if test != nil {
 		s.fetch = func(ctx context.Context, a *Account) ([]string, []string, error) {
 			models, body, err := test.fetchUpstreamModelList(ctx, a)
@@ -146,11 +148,15 @@ func NewAccountModelSyncService(accounts AccountRepository, test *AccountTestSer
 	return s
 }
 
-func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, cfg *config.Config) *AccountModelSyncService {
+func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, _ *config.Config, gateway *GatewayService, openAI *OpenAIGatewayService, gemini *GeminiMessagesCompatService, batchImages *BatchImagePublicService) *AccountModelSyncService {
 	s := NewAccountModelSyncService(accounts, test)
-	if controlPlaneEnabled(cfg) {
-		s.Start()
-	}
+	// Model catalogs are refreshed on demand on every serving node; no periodic
+	// model-list polling or manual synchronization is required.
+	gateway.SetAccountModelSyncService(s)
+	openAI.SetAccountModelSyncService(s)
+	gemini.SetAccountModelSyncService(s)
+	batchImages.SetAccountModelSyncService(s)
+	s.invalidateCatalogs = func() { gateway.InvalidateAvailableModelsCache(nil, "") }
 	return s
 }
 
@@ -236,6 +242,14 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
+		if automatic && s.fetchSlots != nil {
+			select {
+			case s.fetchSlots <- struct{}{}:
+				defer func() { <-s.fetchSlots }()
+			case <-requestCtx.Done():
+				return nil, requestCtx.Err()
+			}
+		}
 		models, catalog, fetchErr := s.fetch(requestCtx, account)
 		validModels := make([]string, 0, len(models))
 		for _, model := range models {
@@ -277,6 +291,9 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		}
 		if !applied {
 			return nil, ErrModelSyncChanged
+		}
+		if mapping != nil && s.invalidateCatalogs != nil {
+			s.invalidateCatalogs()
 		}
 		if fetchErr != nil {
 			return &snapshot, infraerrors.New(502, "UPSTREAM_MODEL_SYNC_FAILED", snapshot.Error)

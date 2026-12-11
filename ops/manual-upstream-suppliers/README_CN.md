@@ -15,8 +15,8 @@
 - 账号操作复用账号管理的连接测试、定时测试、统计、复制、恢复状态和重置额度；本地调度开关、编辑、解除关联与删除直接可用，删除前确认。
 - 模型类型先选，分组按类型筛选；供应商关联的 Key 默认自动跟随上游模型，GPT / Claude 开启透传。
 - 余额和倍率手动维护；此流程不登录供应商、不创建上游 Key、不自动探测倍率。
-- 「自动跟随上游」开关立即保存；每 30 分钟用账号已保存的 Key 和地址读取上游模型，每分钟分批处理到期账号。
-- 「立即同步」将上游模型直接保存到本地白名单。普通的「同步上游支持的模型」仍只向编辑表单追加模型。
+- 「自动跟随上游」开关立即保存。开启后，客户端每次获取模型列表都用账号已保存的 Key、地址和代理实时查询上游，不再等待定时同步。适用于 OpenAI、Anthropic、Gemini、Grok、Kimi、智谱、DeepSeek 和 MiniMax 的 API Key 账号，不限于 Gemini。
+- 跟随开启时不显示「立即同步」按钮；关闭后仍可使用它手动保存白名单。普通的「同步上游支持的模型」只向编辑表单追加模型。
 - 自动跟随移除下架的白名单项，加入新模型，并保留显式自定义映射。超时、错误或空列表保留原模型，显示最近失败状态。
 - 单账号可显式关闭自动跟随，关闭后再手动编辑模型。解除供应商关联后，未设置独立开关的账号不再自动同步。
 - 编辑和启停复用现有账号功能。Key 的更新在现有账号编辑窗完成。
@@ -32,7 +32,9 @@
 - 账号关联：`accounts.extra.manual_supplier_id`，不改变原账号 schema、凭证或调度流程。
 - 原账号更新只增加该关联字段的保留规则，避免编辑窗旧快照覆盖或恢复已解除的关联。
 - 自动跟随配置：`accounts.extra.upstream_model_sync_enabled`；缺省时按供应商关联启用。最近结果放在 `upstream_model_sync`，无新增迁移。
-- 模型同步由 `AccountModelSyncService` 在主控运行，最多每批 20 个、并行 4 个、单次最多 30 秒。手动和自动使用相同保存逻辑。
+- `AccountModelSyncService` 在模型列表请求中按需运行，各服务节点均可查询；生产装配不启动定时轮询。同一账号的重叠查询合并，实时查询全实例最多并行 4 个，每轮最多等 5 秒；失败或未完成保留已有模型。手动同步保留原 30 秒超时。
+- 普通 `/v1/models`、组合分组、Gemini 原生列表、OpenAI/Codex 模型目录和批量生图模型目录都使用同一查询与保存机制；先限制账号所属分组及平台，再拉取并重新检查已提交配置。分组白名单、固定 Codex 目录、自定义映射、批量图片价格准入和未定价拒绝规则不变。
+- 查询成功后同步更新调度白名单并使模型目录缓存失效，确保新模型不仅能展示，也能被路由；顺序查询不会复用旧列表缓存。没有模型列表能力的账号类型保持原有规则，不伪装成实时查询。
 - 保存时比对账号类型、平台、完整凭证、代理 ID、关联、开关及前次结果；变化时拒绝旧请求。模型更新和调度通知在同一事务提交。
 - 通用账号编辑在行锁下保留最新关联、开关及同步结果；自动跟随开启时也保留最新模型，防止旧编辑窗覆盖。
 - `PUT /api/v1/admin/accounts/:id/models/auto-sync` 接受 `{ "enabled": true/false }`；`POST /api/v1/admin/accounts/:id/models/sync` 立即同步。两者返回更新后的账号。
@@ -48,7 +50,7 @@
 
 ```sh
 cd backend
-go test ./internal/service -run 'TestAutomaticModelSync|TestAccountModelSync'
+go test ./internal/service -run 'TestLiveUpstreamModels|TestAutomaticModelSync|TestAccountModelSync'
 cd ../frontend
 pnpm exec vitest run src/components/account/__tests__/AccountModelSyncControls.spec.ts
 ```

@@ -48,7 +48,7 @@ func (r *accountRepository) preserveAutomaticModelMapping(ctx context.Context, c
 
 const dueModelSyncSQL = `SELECT id FROM accounts
 WHERE deleted_at IS NULL AND type='apikey'
- AND platform IN ('openai','anthropic','gemini','grok','kimi','zhipu','deepseek')
+ AND platform IN ('openai','anthropic','gemini','grok','kimi','zhipu','deepseek','minimax')
  AND CASE WHEN extra ? 'upstream_model_sync_enabled'
    THEN extra->'upstream_model_sync_enabled'='true'::jsonb
    ELSE COALESCE(extra->>'manual_supplier_id','')<>'' END

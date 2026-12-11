@@ -138,6 +138,12 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("load group configured Codex models: %w", err)
 	}
+	if s.accountModelSync.refreshForListing(ctx, visible) {
+		visible, catalog, err = loadCodexGroupCatalogAccounts(ctx, s.accountRepo, group.ID)
+		if err != nil {
+			return nil, false, fmt.Errorf("reload group configured Codex models: %w", err)
+		}
+	}
 	configuredModels := openAIConfiguredCodexModelIDsForGroup(visible, group)
 	if len(configuredModels) == 0 {
 		return nil, false, nil

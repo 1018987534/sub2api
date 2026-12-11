@@ -82,6 +82,7 @@ type GeminiMessagesCompatService struct {
 	cfg                       *config.Config
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
 	localResponsesState       geminiResponsesLocalStateStore
+	accountModelSync          *AccountModelSyncService
 }
 
 func (s *GeminiMessagesCompatService) readUpstreamErrorBody(resp *http.Response) []byte {

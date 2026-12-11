@@ -905,6 +905,7 @@ type GatewayService struct {
 	userGroupRateSF       singleflight.Group
 	modelsListCache       *gocache.Cache
 	modelsListCacheTTL    time.Duration
+	accountModelSync      *AccountModelSyncService
 
 	modelAvailabilityDiagCache modelAvailabilityDiagnosisCache
 
@@ -1547,8 +1548,32 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	var accounts []Account
+	var err error
+	live := false
+	if s.accountModelSync != nil {
+		accounts, err = s.listModelCatalogAccounts(ctx, groupID)
+		if err != nil {
+			return nil
+		}
+		eligible := make([]Account, 0, len(accounts))
+		for _, account := range accounts {
+			if platform == "" || account.Platform == platform || mixedListingAccountAllowed(platform, &account) {
+				eligible = append(eligible, account)
+			}
+		}
+		live = s.accountModelSync.refreshForListing(ctx, eligible)
+		if live {
+			s.InvalidateAvailableModelsCache(nil, "")
+			// Recheck group membership, scheduling eligibility and committed models.
+			accounts, err = s.listModelCatalogAccounts(ctx, groupID)
+			if err != nil {
+				return nil
+			}
+		}
+	}
 	cacheKey := modelsListCacheKey(groupID, platform)
-	if s.modelsListCache != nil {
+	if !live && s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
 				modelsListCacheHitTotal.Add(1)
@@ -1558,7 +1583,9 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	}
 	modelsListCacheMissTotal.Add(1)
 
-	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
+	if accounts == nil {
+		accounts, err = s.listModelCatalogAccounts(ctx, groupID)
+	}
 
 	if err != nil || len(accounts) == 0 {
 		return nil
@@ -1587,7 +1614,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		// Treat it like an unmapped account: skip its mapping here and let
 		// supplementUnmappedOpenAIModels contribute the default set. Mappings on
 		// the ordinary accounts in the same group still count.
-		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() {
+		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() && !(live && AutomaticModelSyncEnabled(&acc)) {
 			continue
 		}
 
@@ -1624,7 +1651,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		}
 	}
 	if !hasAnyMapping {
-		if s.modelsListCache != nil {
+		if !live && s.modelsListCache != nil {
 			s.modelsListCache.Set(cacheKey, []string(nil), s.modelsListCacheTTL)
 			modelsListCacheStoreTotal.Add(1)
 		}
@@ -1639,7 +1666,16 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	sort.Strings(models)
 
 	if platform == PlatformOpenAI {
-		models = supplementUnmappedOpenAIModels(accounts, models)
+		defaultAccounts := accounts
+		if live {
+			defaultAccounts = make([]Account, 0, len(accounts))
+			for _, account := range accounts {
+				if !AutomaticModelSyncEnabled(&account) {
+					defaultAccounts = append(defaultAccounts, account)
+				}
+			}
+		}
+		models = supplementUnmappedOpenAIModels(defaultAccounts, models)
 		models = filterRetiredOpenAIModelIDs(accounts, models)
 		// nil means "use defaults" to listing callers; an empty filtered catalog
 		// must remain authoritative instead of resurrecting retired defaults.
@@ -1648,7 +1684,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		}
 	}
 
-	if s.modelsListCache != nil {
+	if !live && s.modelsListCache != nil {
 		s.modelsListCache.Set(cacheKey, cloneStringSlice(models), s.modelsListCacheTTL)
 		modelsListCacheStoreTotal.Add(1)
 	}

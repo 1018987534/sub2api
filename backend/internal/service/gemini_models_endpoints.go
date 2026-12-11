@@ -92,9 +92,15 @@ func (q GeminiListModelsQuery) toURLValues() (url.Values, error) {
 // 返回这些映射键的并集（去重排序，通配符键原样保留）。有账号未配置映射时该账号接受任意模型，返回空，
 // 模型接口由选中账号的上游应答。
 func (s *GeminiMessagesCompatService) DeclaredModelIDs(ctx context.Context, groupID *int64) ([]string, error) {
-	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformGemini, true)
+	accounts, err := s.listDeclaredModelAccounts(ctx, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
+	}
+	if s.accountModelSync.refreshForListing(ctx, accounts) {
+		accounts, err = s.listDeclaredModelAccounts(ctx, groupID)
+		if err != nil {
+			return nil, fmt.Errorf("query accounts failed: %w", err)
+		}
 	}
 	seen := make(map[string]struct{})
 	for i := range accounts {
@@ -115,6 +121,21 @@ func (s *GeminiMessagesCompatService) DeclaredModelIDs(ctx context.Context, grou
 	}
 	sort.Strings(models)
 	return models, nil
+}
+
+// Live discovery must read committed credentials, not an older scheduler snapshot.
+func (s *GeminiMessagesCompatService) listDeclaredModelAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
+	if s.accountModelSync == nil {
+		return s.listSchedulableAccountsOnce(ctx, groupID, PlatformGemini, true)
+	}
+	platforms := []string{PlatformGemini}
+	if groupID != nil {
+		return s.accountRepo.ListSchedulableByGroupIDAndPlatforms(ctx, *groupID, platforms)
+	}
+	if s.cfg.UsesSharedSimpleModePool() {
+		return s.accountRepo.ListSchedulableByPlatforms(ctx, platforms)
+	}
+	return s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, platforms)
 }
 
 // DeclaredModelsCover 判断声明的模型中是否有条目覆盖 model：键末尾的 * 按前缀匹配，

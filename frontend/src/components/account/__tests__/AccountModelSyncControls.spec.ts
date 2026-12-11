@@ -37,6 +37,7 @@ describe('upstream model following controls', () => {
     await wrapper.get('[role="switch"]').trigger('click'); await flushPromises()
     expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
     expect(api.error).toHaveBeenCalled()
+    await wrapper.setProps({ account: account() })
     let finish!: (value: Account) => void
     api.sync.mockReturnValue(new Promise<Account>(resolve => { finish = resolve }))
     await wrapper.get('button:not([role])').trigger('click')
@@ -48,5 +49,12 @@ describe('upstream model following controls', () => {
   it('hides controls for OAuth accounts', () => {
     const wrapper = mount(Controls, { props: { account: {...account(), type: 'oauth'} as Account } })
     expect(wrapper.find('[role="switch"]').exists()).toBe(false)
+  })
+  it.each(['openai', 'anthropic', 'gemini', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax'])('uses live following without a sync button for %s', (platform) => {
+    const wrapper = mount(Controls, { props: { account: { ...account({ upstream_model_sync_enabled: true }), platform } as Account } })
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.find('button:not([role])').exists()).toBe(false)
+    expect(wrapper.text()).toContain('upstreamSuppliers.autoModelsHint')
+    expect(api.sync).not.toHaveBeenCalled()
   })
 })

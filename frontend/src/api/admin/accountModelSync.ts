@@ -1,7 +1,7 @@
 import { apiClient } from '../client'
 import type { Account } from '@/types'
 
-export const automaticModelSyncPlatforms = ['openai', 'anthropic', 'gemini', 'grok', 'kimi', 'zhipu', 'deepseek']
+export const automaticModelSyncPlatforms = ['openai', 'anthropic', 'gemini', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax']
 export function supportsAutomaticModelSync(account: Account): boolean {
   return account.type === 'apikey' && automaticModelSyncPlatforms.includes(account.platform)
 }

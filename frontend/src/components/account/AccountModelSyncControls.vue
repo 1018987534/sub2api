@@ -8,7 +8,7 @@
         <span :class="['h-1.5 w-1.5 rounded-full', enabled ? 'bg-emerald-500' : 'bg-gray-400']" />
         {{ t('upstreamSuppliers.autoModels') }} · {{ t(enabled ? 'upstreamSuppliers.enabled' : 'upstreamSuppliers.disabled') }}
       </button>
-      <button type="button" :disabled="busy" class="rounded-md border border-gray-200 px-2 py-1 text-xs text-primary-600 hover:bg-gray-50 disabled:opacity-50 dark:border-dark-600 dark:text-primary-400 dark:hover:bg-dark-700" @click="sync">
+      <button v-if="!enabled" type="button" :disabled="busy" class="rounded-md border border-gray-200 px-2 py-1 text-xs text-primary-600 hover:bg-gray-50 disabled:opacity-50 dark:border-dark-600 dark:text-primary-400 dark:hover:bg-dark-700" @click="sync">
         {{ t(busy ? 'upstreamSuppliers.syncingModels' : 'upstreamSuppliers.syncModelsNow') }}
       </button>
       <span class="text-xs text-gray-400">{{ t('upstreamSuppliers.modelCount', { count: Object.keys(current.credentials?.model_mapping ?? {}).length }) }}</span>
