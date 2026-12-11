@@ -56,7 +56,10 @@ def evidence(probe):
             'usage_sources': source_names, 'underlying_model_identity_verified': False,
             'complete_required_price_matrix': all(rates[key] for key in BILLABLE_KEYS),
             'acceptance_policy': {'long_context': 'ignored_no_surcharge', 'cache': 'free', 'cache_usage_without_evidence': 0},
-            'ready_for_user_review': all(rates[key] for key in BILLABLE_KEYS) and all(c['status'] == 'passed' for c in checks),
+            'ready_for_user_review': (len(probe['results']) == len(probe['inventory']['models'])
+                                      and all(r.get('status') == 'passed' for r in probe['results'])
+                                      and all(rates[key] for key in BILLABLE_KEYS)
+                                      and bool(checks) and all(c['status'] == 'passed' for c in checks)),
             'ready_for_stage2': False,
             'reason': 'Await user review and target-group approval. Long-context and missing cache evidence are not blockers; exact end-to-end billing remains a stage-2 verification.'}
 
