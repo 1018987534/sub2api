@@ -754,6 +754,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	} else if s.shouldForceOpenAIFastPriorityForMissingTier(ctx, account, upstreamModel) {
 		markPatchSet("service_tier", OpenAIFastTierPriority)
 	}
+	if openAIGroupFreeForcedDisplayTier(ctx, account, upstreamModel) != "" {
+		// Match passthrough/compat/WS: a free forced label is not a request
+		// for paid upstream acceleration. Delete after all policy rewrites.
+		markPatchDelete("service_tier")
+	}
 
 	if account.UsesOpenAICodexProtocol() {
 		decoded, decodeErr := ensureReqBody()
@@ -794,6 +799,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			requestView = newOpenAIRequestView(body)
 		}
+	}
+	if openAIGroupFreeForcedDisplayTier(ctx, account, upstreamModel) != "" {
+		// Also clear duplicate/escaped keys left by byte-preserving patches.
+		body, err = stripOpenAIServiceTierForStandard(body)
+		if err != nil {
+			return nil, fmt.Errorf("strip free forced service_tier from upstream body: %w", err)
+		}
+		requestView = newOpenAIRequestView(body)
+		reqBody = nil
 	}
 	// Run after orphan-output filtering and all request-map rebuilds so a
 	// compaction trigger cannot remain ahead of surviving history items.

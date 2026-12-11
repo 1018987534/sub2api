@@ -1430,11 +1430,11 @@ export default {
       openaiFast: {
         title: 'OpenAI Fast mode',
         force: 'Force Fast (priority)',
-        hint: 'Forces service_tier=priority on OpenAI requests in this group. The global Fast/Flex policy can still filter or block it. New requests update immediately after saving; existing WebSocket sessions must reconnect.',
+        hint: 'Without Free Fast, forces service_tier=priority on OpenAI requests. With Free Fast also enabled, upstream requests use Standard and usage records retain the Fast label only. The global Fast/Flex policy can still filter or block it. New requests update after saving; existing WebSocket sessions must reconnect.',
         forceUltrafast: 'Force Ultra Fast (ultrafast)',
-        ultrafastHint: 'Forces Ultra Fast (service_tier=ultrafast) on supported models. Pro 200 includes GPT-6.2 Sol Ultrafast. Pro 500 includes both Sol and Astra Ultrafast. Other subscriptions use the tiers advertised by their account. If unavailable, Force Fast takes precedence over the client tier. GPT-6.2 Sol and Astra cost 3× Standard through February 28, 2027 (Pacific time), then 6×. GPT-6 Astra and GPT-6.1 Sol cost 6×.',
+        ultrafastHint: 'Selects Ultrafast on supported models. With Free Fast enabled, upstream requests use Standard while usage records display Ultrafast at the Standard price. Otherwise service_tier=ultrafast is sent upstream. GPT-6.2 availability follows the subscription or account catalog, with Force Fast or client-tier fallback. Paid GPT-6.2 Sol and Astra cost 3× Standard through February 28, 2027 (Pacific time), then 6×; GPT-6 Astra and GPT-6.1 Sol cost 6×.',
         free: 'Free Fast',
-        freeHint: 'Customers pay the Standard price for outbound Fast and Ultra Fast requests in this group. Usage records show the tier sent upstream.'
+        freeHint: 'Customers pay the Standard price. With Force Fast or Ultra Fast also enabled, upstream requests use Standard while usage records retain the configured Fast or Ultrafast label. This label does not mean upstream acceleration was used.'
       },
       invalidRequestFallback: {
         title: 'Invalid Request Fallback Group',

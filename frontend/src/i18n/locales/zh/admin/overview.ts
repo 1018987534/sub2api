@@ -1428,11 +1428,11 @@ export default {
       openaiFast: {
         title: 'OpenAI Fast 模式',
         force: '强制使用 Fast（priority）',
-        hint: '开启后，此分组的 OpenAI 请求会强制写入 service_tier=priority；全局 Fast/Flex 策略仍可过滤或拦截。保存后新请求立即生效，已建立的 WebSocket 会话需重连。',
+        hint: '未开启免费 Fast 时，此分组的 OpenAI 请求强制写入 service_tier=priority；同时开启免费 Fast 时，上游按普通档请求，仅在用量记录保留 Fast 标记。全局 Fast/Flex 策略仍可过滤或拦截。保存后新请求生效，已有 WebSocket 会话需重连。',
         forceUltrafast: '强制使用 Ultra Fast（ultrafast）',
-        ultrafastHint: '对支持的模型强制使用 Ultra Fast（service_tier=ultrafast）。GPT-6.2 订阅档位按套餐补全：Pro 200 支持 Sol，Pro 500 支持 Sol 和 Astra；其他账号使用其目录明确提供的档位。不可用时，若同时开启强制 Fast 则使用 Fast，否则跟随客户端。6.2 Sol 和 Astra 在太平洋时间 2027 年 2 月 28 日及之前按标准价 3 倍计费，之后为 6 倍。GPT-6 Astra 和 GPT-6.1 Sol 为 6 倍。',
+        ultrafastHint: '对支持的模型选择 Ultrafast。与免费 Fast 同开时，上游按普通档请求，用量记录显示 Ultrafast 并按 Standard 收费；未开启免费 Fast 时才向上游写入 service_tier=ultrafast。GPT-6.2 按账号订阅或目录校验可用性，不可用时按强制 Fast 或客户端档位处理。收费模式下，6.2 Sol 和 Astra 在太平洋时间 2027 年 2 月 28 日及之前为标准价 3 倍，之后为 6 倍；GPT-6 Astra 和 GPT-6.1 Sol 为 6 倍。',
         free: '免费 Fast',
-        freeHint: '该分组发出的 Fast 和 Ultra Fast 请求按 Standard 价格向客户收费，用量记录显示实际发出的档位。'
+        freeHint: '按 Standard 价格向客户收费。同时开启强制 Fast 或 Ultra Fast 时，上游按普通档请求，用量记录保留配置的 Fast 或 Ultrafast 标记；该标记不代表实际使用了上游加速。'
       },
       invalidRequestFallback: {
         title: '无效请求兜底分组',

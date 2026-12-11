@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -291,6 +292,22 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		return err
 	}
 	usageTier := result.ServiceTier
+	if apiKey != nil && apiKey.Group != nil {
+		// The API key carries this request's group snapshot, including WS turns.
+		// A free forced tier is a display label, never evidence of a paid
+		// upstream request; result.ServiceTier retains the actual wire tier.
+		displayCtx := context.WithValue(ctx, ctxkey.Group, apiKey.Group)
+		model := strings.TrimSpace(result.UpstreamModel)
+		if model == "" {
+			model = strings.TrimSpace(result.BillingModel)
+		}
+		if model == "" {
+			model = result.Model
+		}
+		if displayTier := openAIGroupFreeForcedDisplayTier(displayCtx, billingAccount, model); displayTier != "" {
+			usageTier = &displayTier
+		}
+	}
 	if billingAccount == nil || !billingAccount.IsOpenAI() {
 		if accountTier.Downgraded {
 			usageTier = &accountTier.Billing

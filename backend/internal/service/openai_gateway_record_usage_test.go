@@ -3260,7 +3260,11 @@ func TestOpenAIGatewayServiceRecordUsage_ForcedUltrafastWithGroupDiscount(t *tes
 			body, err := svc.applyOpenAIFastPolicyToBody(ctx, account, "gpt-6.2-sol", []byte(`{"model":"gpt-6.2-sol","stream":true,"service_tier":"default"}`))
 			require.NoError(t, err)
 			outboundTier := extractOpenAIServiceTierFromBody(body)
-			require.Equal(t, OpenAIFastTierUltrafast, optionalStringValue(outboundTier))
+			if tc.freeFast {
+				require.Nil(t, outboundTier, "free forced Ultrafast is display-only; the upstream request stays Standard")
+			} else {
+				require.Equal(t, OpenAIFastTierUltrafast, optionalStringValue(outboundTier))
+			}
 			const inputTokens, outputTokens, cacheReadTokens = 12638, 395, 364160
 			err = svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
 				Result: &OpenAIForwardResult{

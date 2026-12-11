@@ -264,8 +264,9 @@ type OpenAIForwardResult struct {
 	// UpstreamEndpoint is the actual upstream API path used for this request.
 	// It avoids guessing when one downstream protocol can use multiple upstream endpoints.
 	UpstreamEndpoint string
-	// ServiceTier is the final tier sent upstream after policy rewriting and is
-	// the basis for customer pricing and the usage display on OpenAI requests.
+	// ServiceTier is the actual tier sent upstream after policy rewriting.
+	// A group-forced free Fast/Ultrafast label may be shown separately in the
+	// usage record while this wire tier remains nil and pricing stays Standard.
 	ServiceTier *string
 	// ReasoningEffort is extracted from request body (reasoning.effort) or derived from model suffix
 	// after group policy rewriting and model-family remapping.

@@ -2670,6 +2670,36 @@ func openAIGroupForcedServiceTier(ctx context.Context, account *Account, model s
 	return ""
 }
 
+// openAIGroupFreeForcedDisplayTier keeps the configured free Fast/Ultrafast
+// label separate from the wire request. Only the trusted, hydrated group and
+// supported account/model combination can select this display-only tier.
+func openAIGroupFreeForcedDisplayTier(ctx context.Context, account *Account, model string) string {
+	if ctx == nil {
+		return ""
+	}
+	group, _ := ctx.Value(ctxkey.Group).(*Group)
+	if !IsGroupContextValid(group) || !group.FreeOpenAIFast {
+		return ""
+	}
+	return openAIGroupForcedServiceTier(ctx, account, model)
+}
+
+// Duplicate JSON keys must not leave a second paid tier behind after deleting
+// the first one. sjson preserves the input bytes and removes one occurrence.
+func stripOpenAIServiceTierForStandard(body []byte) ([]byte, error) {
+	for gjson.GetBytes(body, "service_tier").Exists() {
+		updated, err := sjson.DeleteBytes(body, "service_tier")
+		if err != nil {
+			return nil, err
+		}
+		if len(updated) >= len(body) {
+			return nil, errors.New("service_tier removal made no progress")
+		}
+		body = updated
+	}
+	return body, nil
+}
+
 // applyOpenAIFastPolicyToBody applies the OpenAI fast policy to a raw request
 // body. When action=filter it removes the service_tier field; when
 // action=block it returns (body, *OpenAIFastBlockedError). On pass it
@@ -2680,16 +2710,29 @@ func openAIGroupForcedServiceTier(ctx context.Context, account *Account, model s
 // ForceOpenAIUltrafast sets it to "ultrafast" for models that support it and
 // takes precedence there (see openAIGroupForcedServiceTier).
 // The global policy remains authoritative and may still pass, filter, or block
-// that final value.
+// that final value. A free forced tier is display-only: after the global
+// policy accepts it, service_tier is removed so the upstream request stays
+// Standard. A global block still rejects the request.
 //
 // Rationale for normalize-on-pass: chat-completions / messages 入口在调用本
 // 函数之前已经通过 normalizeResponsesBodyServiceTier 把 service_tier 归一化
 // 到了上游可识别值；passthrough（OpenAI 自动透传） / native /responses 等
 // 入口没有这一前置步骤，pass 路径下若不在此处归一化，"fast" 就会被原样
 // 透传到 OpenAI 上游导致 400/拒绝。把归一化收敛到本函数，所有入口行为一致。
-func (s *OpenAIGatewayService) applyOpenAIFastPolicyToBody(ctx context.Context, account *Account, model string, body []byte) ([]byte, error) {
+func (s *OpenAIGatewayService) applyOpenAIFastPolicyToBody(ctx context.Context, account *Account, model string, body []byte) (out []byte, err error) {
 	if len(body) == 0 {
 		return body, nil
+	}
+	if openAIGroupFreeForcedDisplayTier(ctx, account, model) != "" {
+		defer func() {
+			if err != nil {
+				return
+			}
+			out, err = stripOpenAIServiceTierForStandard(out)
+			if err != nil {
+				err = fmt.Errorf("strip free forced service_tier from upstream body: %w", err)
+			}
+		}()
 	}
 	if forcedTier := openAIGroupForcedServiceTier(ctx, account, model); forcedTier != "" {
 		updated, err := sjson.SetBytes(body, "service_tier", forcedTier)
@@ -2802,7 +2845,7 @@ func (s *OpenAIGatewayService) applyOpenAIFastPolicyToWSResponseCreate(
 	account *Account,
 	model string,
 	frame []byte,
-) ([]byte, *OpenAIFastBlockedError, error) {
+) (out []byte, blocked *OpenAIFastBlockedError, err error) {
 	if len(frame) == 0 {
 		return frame, nil, nil
 	}
@@ -2818,6 +2861,17 @@ func (s *OpenAIGatewayService) applyOpenAIFastPolicyToWSResponseCreate(
 	// upstream reject it rather than guessing at our layer.
 	if frameType != "response.create" {
 		return frame, nil, nil
+	}
+	if openAIGroupFreeForcedDisplayTier(ctx, account, model) != "" {
+		defer func() {
+			if err != nil || blocked != nil {
+				return
+			}
+			out, err = stripOpenAIServiceTierForStandard(out)
+			if err != nil {
+				err = fmt.Errorf("strip free forced service_tier from upstream ws frame: %w", err)
+			}
+		}()
 	}
 	if forcedTier := openAIGroupForcedServiceTier(ctx, account, model); forcedTier != "" {
 		updated, err := sjson.SetBytes(frame, "service_tier", forcedTier)
