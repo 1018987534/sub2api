@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/migrations"
 
@@ -135,6 +136,9 @@ func InitEnt(cfg *config.Config) (*ent.Client, *sql.DB, error) {
 	migrationCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if err := initializeDatabaseWithRetry(migrationCtx, func(ctx context.Context) error {
+		if releasecontrol.Candidate() {
+			return validateCandidateMigrations(ctx, drv.DB(), migrations.FS)
+		}
 		if cfg.IsGateway() {
 			return validateMigrationsFS(ctx, drv.DB(), migrations.FS)
 		}
@@ -149,7 +153,7 @@ func InitEnt(cfg *config.Config) (*ent.Client, *sql.DB, error) {
 
 	// gateway 只读取 control 已建立的密钥；control 负责从配置或数据库补齐密钥。
 	var secretErr error
-	if cfg.IsGateway() {
+	if cfg.IsGateway() || releasecontrol.Candidate() {
 		secretErr = loadBootstrapSecrets(migrationCtx, client, cfg)
 	} else {
 		secretErr = ensureBootstrapSecrets(migrationCtx, client, cfg)
@@ -172,6 +176,9 @@ func InitEnt(cfg *config.Config) (*ent.Client, *sql.DB, error) {
 		return nil, nil, err
 	}
 
+	if releasecontrol.Candidate() {
+		releasecontrol.BeforePromote(func(ctx context.Context) error { return applyMigrationsFS(ctx, drv.DB(), migrations.FS) })
+	}
 	return client, drv.DB(), nil
 }
 

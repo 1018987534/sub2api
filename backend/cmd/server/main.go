@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/setup"
 	"github.com/Wei-Shaw/sub2api/internal/web"
@@ -59,11 +60,22 @@ func main() {
 	// Parse command line flags
 	setupMode := flag.Bool("setup", false, "Run setup wizard in CLI mode")
 	showVersion := flag.Bool("version", false, "Show version information")
+	releaseCommand := flag.String("release-command", "", "Private local release control: status or promote")
 	flag.Parse()
 
 	if *showVersion {
 		log.Printf("Sub2API %s (commit: %s, built: %s)\n", Version, Commit, Date)
 		return
+	}
+
+	if *releaseCommand != "" {
+		if err := releasecontrol.Command(*releaseCommand); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := releasecontrol.ConfigureFromEnv(); err != nil {
+		log.Fatal(err)
 	}
 
 	// CLI setup mode
@@ -161,11 +173,16 @@ func runMainServer() {
 		log.Fatalf("Failed to initialize application: %v", err)
 	}
 	defer app.Cleanup()
-	if app.PluginManager != nil {
-		if err := app.PluginManager.Start(context.Background()); err != nil {
-			log.Printf("Plugin manager started in degraded state: %v", err)
-		}
+	if releasecontrol.Overlap() {
+		app.Server.Handler = releasecontrol.TagResponses(app.Server.Handler, Commit)
 	}
+	releasecontrol.Start("PluginManager", func() {
+		if app.PluginManager != nil {
+			if err := app.PluginManager.Start(context.Background()); err != nil {
+				log.Printf("Plugin manager started in degraded state: %v", err)
+			}
+		}
+	})
 	if app.PromptAudit != nil {
 		if err := app.PromptAudit.Start(context.Background()); err != nil {
 			// Startup continues so unrelated APIs stay up. Fail-closed (unavailable)
@@ -184,6 +201,12 @@ func runMainServer() {
 	}()
 
 	log.Printf("Server started on %s", app.Server.Addr)
+
+	stopReleaseControl, err := releasecontrol.Serve(context.Background())
+	if err != nil {
+		log.Fatalf("release control: %v", err)
+	}
+	defer stopReleaseControl()
 
 	// 等待中断信号
 	quit := make(chan os.Signal, 1)
