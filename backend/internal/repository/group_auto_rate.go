@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -28,8 +29,9 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 	// Multiple instances and manual saves take group locks in the same order.
 	// Account/membership reads below are MVCC reads, so we never lock an account
 	// while holding a group lock (membership writers may already hold accounts).
-	locked, err := client.QueryContext(ctx, `SELECT id FROM groups
-		WHERE auto_rate_enabled AND deleted_at IS NULL AND platform <> 'composite'
+	locked, err := client.QueryContext(ctx, `SELECT id FROM groups g
+		WHERE ((auto_rate_enabled AND deleted_at IS NULL AND platform <> 'composite')
+			OR EXISTS(SELECT 1 FROM group_auto_rate_changes c WHERE c.group_id=g.id AND c.applied_at IS NULL))
 			AND ($1::bigint = 0 OR id = $1)
 		ORDER BY id FOR NO KEY UPDATE`, groupID)
 	if err != nil {
@@ -49,12 +51,8 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 	if err != nil {
 		return nil, err
 	}
-	if len(groupIDs) == 0 {
-		return nil, nil
-	}
-
-	// Compare all pricing inputs again on UPDATE. A stale background calculation
-	// must not overwrite an administrator disabling auto mode or changing margin.
+	// Read pricing only after obtaining group locks so admin saves and other
+	// reconcilers cannot be overwritten by a stale calculation.
 	// Empty groups and groups with invalid costs retain their previous price.
 	rows, err := client.QueryContext(ctx, `
 		WITH costs AS (
@@ -74,26 +72,27 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 			FROM costs
 			WHERE valid_costs AND margin >= 0 AND buffer >= 0 AND margin + buffer < 1
 		)
-		UPDATE groups g SET rate_multiplier = t.target_rate, updated_at = NOW()
-		FROM targets t
-		WHERE g.id = t.id AND g.auto_rate_enabled AND g.deleted_at IS NULL
-			AND g.platform <> 'composite'
-			AND g.profit_min_margin = t.margin AND g.profit_safety_buffer = t.buffer
-			AND g.rate_multiplier = t.previous_rate
-			AND t.target_rate BETWEEN 0 AND 999999.9999
-			AND g.rate_multiplier IS DISTINCT FROM t.target_rate
-		RETURNING g.id, t.previous_rate, g.rate_multiplier, t.max_account_rate`, pq.Array(groupIDs))
+		SELECT id, previous_rate, target_rate, max_account_rate, previous_rate < max_account_rate
+		FROM targets
+		WHERE target_rate BETWEEN 0 AND 999999.9999 AND previous_rate IS DISTINCT FROM target_rate
+		ORDER BY id`, pq.Array(groupIDs))
 	if err != nil {
 		return nil, fmt.Errorf("sync group auto rates: %w", err)
 	}
-	changes := make([]service.GroupAutoRateChange, 0)
+	type candidate struct {
+		service.GroupAutoRateChange
+		loss bool
+	}
+	var candidates []candidate
+	validIDs := make([]int64, 0)
 	for rows.Next() {
-		var change service.GroupAutoRateChange
-		if err := rows.Scan(&change.GroupID, &change.PreviousRate, &change.RateMultiplier, &change.MaxAccountRate); err != nil {
+		var change candidate
+		if err := rows.Scan(&change.GroupID, &change.PreviousRate, &change.RateMultiplier, &change.MaxAccountRate, &change.loss); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
-		changes = append(changes, change)
+		candidates = append(candidates, change)
+		validIDs = append(validIDs, change.GroupID)
 	}
 	err = rows.Err()
 	closeErr := rows.Close()
@@ -103,10 +102,71 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	for _, change := range changes {
+	// Reverted prices, empty/invalid pools, disables and soft deletes cancel plans.
+	// Applied rows remain as public notification metadata, not another price.
+	if _, err := client.ExecContext(ctx, `DELETE FROM group_auto_rate_changes
+		WHERE applied_at IS NULL AND group_id = ANY($1::bigint[])
+		AND NOT (group_id = ANY($2::bigint[]))`, pq.Array(groupIDs), pq.Array(validIDs)); err != nil {
+		return nil, err
+	}
+	changes := make([]service.GroupAutoRateChange, 0)
+	for _, candidate := range candidates {
+		change := candidate.GroupAutoRateChange
+		if !candidate.loss {
+			// Never restart an unchanged countdown on periodic checks or restarts.
+			// A newly proposed price gets its own full 30-minute notice period.
+			if _, err := client.ExecContext(ctx, `INSERT INTO group_auto_rate_changes AS c
+				(group_id,previous_multiplier,multiplier,effective_at)
+				VALUES($1,$2,$3,NOW()+INTERVAL '30 minutes')
+				ON CONFLICT(group_id) DO UPDATE SET
+				previous_multiplier=EXCLUDED.previous_multiplier,multiplier=EXCLUDED.multiplier,
+				effective_at=EXCLUDED.effective_at,applied_at=NULL,immediate=FALSE
+				WHERE c.previous_multiplier IS DISTINCT FROM EXCLUDED.previous_multiplier
+				OR c.multiplier IS DISTINCT FROM EXCLUDED.multiplier OR c.applied_at IS NOT NULL`,
+				change.GroupID, change.PreviousRate, change.RateMultiplier); err != nil {
+				return nil, err
+			}
+			due, err := client.QueryContext(ctx, `SELECT effective_at <= NOW() FROM group_auto_rate_changes WHERE group_id=$1`, change.GroupID)
+			if err != nil {
+				return nil, err
+			}
+			var ready bool
+			if !due.Next() {
+				err = due.Err()
+				_ = due.Close()
+				if err != nil {
+					return nil, err
+				}
+				return nil, sql.ErrNoRows
+			}
+			err = due.Scan(&ready)
+			_ = due.Close()
+			if err != nil {
+				return nil, err
+			}
+			if !ready {
+				continue
+			}
+		}
+		if _, err := client.ExecContext(ctx, `UPDATE groups SET rate_multiplier=$2,updated_at=NOW() WHERE id=$1`, change.GroupID, change.RateMultiplier); err != nil {
+			return nil, err
+		}
+		if candidate.loss {
+			if _, err := client.ExecContext(ctx, `INSERT INTO group_auto_rate_changes AS c
+				(group_id,previous_multiplier,multiplier,effective_at,applied_at,immediate)
+				VALUES($1,$2,$3,NOW(),NOW(),TRUE) ON CONFLICT(group_id) DO UPDATE SET
+				previous_multiplier=EXCLUDED.previous_multiplier,multiplier=EXCLUDED.multiplier,
+				effective_at=EXCLUDED.effective_at,applied_at=EXCLUDED.applied_at,immediate=TRUE`,
+				change.GroupID, change.PreviousRate, change.RateMultiplier); err != nil {
+				return nil, err
+			}
+		} else if _, err := client.ExecContext(ctx, `UPDATE group_auto_rate_changes SET applied_at=NOW() WHERE group_id=$1`, change.GroupID); err != nil {
+			return nil, err
+		}
 		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventGroupChanged, nil, &change.GroupID, nil); err != nil {
 			return nil, err
 		}
+		changes = append(changes, change)
 	}
 	// The existing groups.rate_multiplier trigger queues auth-cache invalidation
 	// in this same transaction. The scheduler outbox is transactional as well.
