@@ -4,6 +4,10 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location("smooth_remote",Path(__file__).with_name("remote.py"));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 class ReleaseTests(unittest.TestCase):
+ def test_pinned_live_entrypoint_and_arguments_survive_image_defaults(self):
+  self.assertEqual(m.startup({"Config":{"Entrypoint":["/app/sub2api"],"Cmd":None}}),(["--entrypoint","/app/sub2api"],[]))
+  self.assertEqual(m.startup({"Config":{"Entrypoint":["sh","-c"],"Cmd":["exec /app/sub2api"]}}),(["--entrypoint","sh"],["-c","exec /app/sub2api"]))
+  self.assertEqual(m.startup({"Config":{"Entrypoint":None,"Cmd":["/app/sub2api"]}}),(["--entrypoint",""],["/app/sub2api"]))
  def test_origin_rewrite_is_exact_not_a_port_prefix(self):
   raw=b"proxy_pass http://127.0.0.1:8080/api; proxy_pass http://127.0.0.1:80801;"
   self.assertEqual(m.replace_origin(raw,b"http://127.0.0.1:8080",b"http://127.0.0.1:18182"),b"proxy_pass http://127.0.0.1:18182/api; proxy_pass http://127.0.0.1:80801;")

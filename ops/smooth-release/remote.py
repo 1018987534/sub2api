@@ -23,6 +23,9 @@ def replace_origin(raw,old,new):return re.sub(re.escape(old)+rb"(?=[/; ])",lambd
 def save(path,value):
  p=Path(path);tmp=p.with_name(p.name+".tmp");tmp.write_text(json.dumps(value,ensure_ascii=False,indent=2));os.chmod(tmp,0o600);os.replace(tmp,p)
 def mount(c,dest):return next(m["Source"] for m in c["Mounts"] if m["Destination"]==dest)
+def startup(c):
+ entry=c["Config"].get("Entrypoint") or [];command=c["Config"].get("Cmd") or []
+ return ["--entrypoint",entry[0] if entry else ""],entry[1:]+command
 def identity(c):return {"id":c["Id"],"started":c["State"]["StartedAt"]}
 def get(path,port,headers=None):
  req=Request("http://127.0.0.1:%d%s"%(port,path),headers=headers or {})
@@ -91,7 +94,7 @@ def stage(commit,expected_sha):
  require({m["Destination"] for m in c["Mounts"]}=={"/app/sub2api","/app/resources","/app/data","/run/secrets/sub2-ingress"},"unreviewed application mounts")
  image=json.loads(run(["docker","image","inspect",c["Image"]]))[0]
  require(image["Architecture"]=="amd64","candidate image architecture mismatch")
- require(c["Config"].get("Entrypoint")==image["Config"].get("Entrypoint") and c["Config"].get("Cmd")==image["Config"].get("Cmd"),"unreviewed custom startup command")
+ entrypoint,command=startup(c)
  version_process=subprocess.run([str(root/"sub2api"),"--version"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT);require(version_process.returncode==0 and "commit: "+commit[:10]+"," in version_process.stdout.decode(),"binary commit mismatch")
  networks=list(c["NetworkSettings"]["Networks"]);require(len(networks)==1,"unexpected application networks")
  s["port"]=next(p for p in range(18182,18222) if subprocess.run(["ss","-Hln","sport","=",":"+str(p)],stdout=subprocess.PIPE).stdout==b"")
@@ -108,7 +111,7 @@ def stage(commit,expected_sha):
  args=["docker","create","--name",s["name"],"--restart","unless-stopped","--network",networks[0],"--user",c["Config"]["User"],"--security-opt","no-new-privileges:true","--env-file",str(envpath),"--publish","127.0.0.1:%d:8080"%s["port"],"--label","org.xiaohondou.data-authority=target","--label","org.xiaohondou.release="+commit]
  for dest,src in (("/app/sub2api",root/"sub2api"),("/app/resources",root/"resources"),("/app/data",data),("/app/release-data",private),("/run/secrets/sub2-ingress",mount(c,"/run/secrets/sub2-ingress"))):
   args += ["--mount","type=bind,src=%s,dst=%s%s"%(src,dest,",readonly" if dest in ("/app/sub2api","/app/resources","/run/secrets/sub2-ingress") else "")]
- args += ["--health-cmd","wget -q -O /dev/null http://127.0.0.1:8080/health/ready || exit 1","--health-interval","5s","--health-timeout","3s","--health-retries","3",c["Image"]]
+ args += entrypoint+["--health-cmd","wget -q -O /dev/null http://127.0.0.1:8080/health/ready || exit 1","--health-interval","5s","--health-timeout","3s","--health-retries","3",c["Image"]]+command
  run(args);save(root/"state.json",s);run(["docker","start",s["name"]])
  deadline=time.monotonic()+90;last=None
  while time.monotonic()<deadline:
