@@ -4,7 +4,7 @@ import argparse,hashlib,json,os,shlex,subprocess,sys,tarfile
 from pathlib import Path
 def call(args):return subprocess.check_output(args,text=True).strip()
 def main():
- p=argparse.ArgumentParser();p.add_argument("action",choices=["preflight","stage","status","switch","finish","rollback"]);p.add_argument("--commit");p.add_argument("--repo",type=Path);p.add_argument("--binary",type=Path);p.add_argument("--output",type=Path);a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument("action",choices=["preflight","stage","status","switch","finish","rollback","health-acl"]);p.add_argument("--commit");p.add_argument("--repo",type=Path);p.add_argument("--binary",type=Path);p.add_argument("--output",type=Path);a=p.parse_args()
  if a.action!="preflight" and (not a.commit or len(a.commit)!=40):p.error("exact 40-character --commit required")
  if a.action in ("stage","switch"):
   if a.repo is None:p.error("--repo main checkout required")

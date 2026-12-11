@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """OVH candidate/traffic/drain/job handover. Never restarts the live owner."""
-import fcntl, hashlib, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, time
+import fcntl, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -20,6 +20,22 @@ def sha(p):
   for b in iter(lambda:f.read(1024*1024),b""):h.update(b)
  return h.hexdigest()
 def replace_origin(raw,old,new):return re.sub(re.escape(old)+rb"(?=[/; ])",lambda _:new,raw)
+def candidate_health_acl(raw,address):
+ ip=ipaddress.ip_address(address);require(ip.version==4 and ip in ipaddress.ip_network("172.30.189.0/24"),"candidate health address outside control network")
+ marker=b"geo $realip_remote_addr $sub2_direct_probe {"
+ require(raw.count(marker)==1,"health ACL source changed")
+ start=raw.index(marker);end=raw.index(b"}",start);rule=("    %s/32 1;"%ip).encode()
+ if rule in raw[start:end]:return raw
+ return raw[:end]+rule+b"\n"+raw[end:]
+def refresh_health_acl(s):
+ c=inspect(s["name"]);networks=list(c["NetworkSettings"]["Networks"].values());require(len(networks)==1,"unexpected candidate network")
+ p=Path("/etc/nginx/conf.d/sub2api-ovh-migration.conf");raw=p.read_bytes();changed=candidate_health_acl(raw,networks[0]["IPAddress"])
+ if changed==raw:return {"health_acl":"already_present","address":networks[0]["IPAddress"]}
+ backup=Path(s["root"])/"nginx-health-before.conf";require(not backup.exists(),"health ACL repair already attempted; read back before retry");shutil.copy2(p,backup)
+ tmp=p.with_name(p.name+".health-tmp");tmp.write_bytes(changed);shutil.copystat(p,tmp);os.replace(tmp,p)
+ try:run(["nginx","-t","-q"]);run(["nginx","-s","reload"])
+ except Exception:p.write_bytes(raw);run(["nginx","-t","-q"]);run(["nginx","-s","reload"]);raise
+ return {"health_acl":"added_exact_host","address":networks[0]["IPAddress"]}
 def save(path,value):
  p=Path(path);tmp=p.with_name(p.name+".tmp");tmp.write_text(json.dumps(value,ensure_ascii=False,indent=2));os.chmod(tmp,0o600);os.replace(tmp,p)
 def mount(c,dest):return next(m["Source"] for m in c["Mounts"] if m["Destination"]==dest)
@@ -136,7 +152,7 @@ def rewrite_nginx(s,forward):
   tmp=p.with_name(p.name+".release-tmp");tmp.write_bytes(data);shutil.copystat(p,tmp);os.replace(tmp,p);changed.append(name)
  require(changed,"no matching nginx origin references");run(["nginx","-t","-q"]);run(["nginx","-s","reload"]);return changed
 def switch(s):
- require(s["phase"]=="warmed","candidate not warmed");warm(s);require(current()==(s["old_name"],s["old_port"]),"active origin changed");s["switch_started"]=time.time();save(Path(s["root"])/"state.json",s)
+ require(s["phase"]=="warmed","candidate not warmed");warm(s);require(current()==(s["old_name"],s["old_port"]),"active origin changed");refresh_health_acl(s);s["switch_started"]=time.time();save(Path(s["root"])/"state.json",s)
  try:changed=rewrite_nginx(s,True)
  except Exception:
   rewrite_nginx(s,False);raise
@@ -168,7 +184,7 @@ def main():
   elif action=="stage":result=stage(sys.argv[2],sys.argv[3])
   else:
    commit=sys.argv[2];require(re.fullmatch(r"[a-f0-9]{40}",commit),"invalid commit");s=json.loads((BASE/commit/"state.json").read_text())
-   result={"status":lambda:{"state":s,"old_connections":old_connections(s),"jobs":control(s,"status")},"switch":lambda:switch(s),"finish":lambda:finish(s),"rollback":lambda:rollback(s)}[action]()
+   result={"health-acl":lambda:refresh_health_acl(s),"status":lambda:{"state":s,"old_connections":old_connections(s),"jobs":control(s,"status")},"switch":lambda:switch(s),"finish":lambda:finish(s),"rollback":lambda:rollback(s)}[action]()
   print(json.dumps(result,ensure_ascii=False))
 if __name__=="__main__":
  try:main()

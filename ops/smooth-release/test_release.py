@@ -4,6 +4,11 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location("smooth_remote",Path(__file__).with_name("remote.py"));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 class ReleaseTests(unittest.TestCase):
+ def test_candidate_health_acl_only_adds_exact_host_and_is_idempotent(self):
+  raw=b"geo $realip_remote_addr $sub2_direct_probe {\n    default 0;\n    172.30.189.6/32 1;\n}\n"
+  changed=m.candidate_health_acl(raw,"172.30.189.4");self.assertIn(b"172.30.189.4/32 1;",changed);self.assertIn(b"172.30.189.6/32 1;",changed);self.assertEqual(m.candidate_health_acl(changed,"172.30.189.4"),changed)
+  for ip in ("0.0.0.0","8.8.8.8","172.30.190.2"):
+   with self.assertRaises(RuntimeError):m.candidate_health_acl(raw,ip)
  def test_pinned_live_entrypoint_and_arguments_survive_image_defaults(self):
   self.assertEqual(m.startup({"Config":{"Entrypoint":["/app/sub2api"],"Cmd":None}}),(["--entrypoint","/app/sub2api"],[]))
   self.assertEqual(m.startup({"Config":{"Entrypoint":["sh","-c"],"Cmd":["exec /app/sub2api"]}}),(["--entrypoint","sh"],["-c","exec /app/sub2api"]))
@@ -29,7 +34,7 @@ class ReleaseTests(unittest.TestCase):
    calls.append(args)
    if len(calls)==1:raise RuntimeError("invalid nginx fixture")
    return ""
-  with patch.object(m,"warm"),patch.object(m,"current",return_value=("old",8080)),patch.object(m,"run",side_effect=run):
+  with patch.object(m,"warm"),patch.object(m,"refresh_health_acl"),patch.object(m,"current",return_value=("old",8080)),patch.object(m,"run",side_effect=run):
    with self.assertRaisesRegex(RuntimeError,"invalid nginx"):m.switch(self.s)
   self.assertEqual(self.conf.read_bytes(),self.original);self.assertFalse(any("docker" in c for c in calls))
  def test_rollback_does_not_kill_candidate_inflight(self):
