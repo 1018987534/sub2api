@@ -60,6 +60,15 @@ func CompositeAccountClaimStrength(account *Account, model string) CompositeClai
 	}
 
 	mapping := account.GetModelMapping()
+	if AutomaticModelSyncEnabled(account) {
+		if strength := compositeMappingClaimStrength(account, mapping, model); strength != CompositeClaimNone {
+			return strength
+		}
+		if platform, ok := DetectModelPlatform(model); ok && platform == account.Platform {
+			return CompositeClaimExplicit
+		}
+		return CompositeClaimWildcard
+	}
 	if account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled() {
 		// 未开启按模型筛选的 OpenAI 透传账号忽略残留旧 model_mapping（#4936）：
 		// 按空 mapping 进入下方受控 native 规则——对 OpenAI 原生模型（IsModelSupported 通过）

@@ -42,7 +42,7 @@ export default {
   scheduling: 'Local scheduling',
   models: 'Model sync',
   autoModels: 'Follow upstream models',
-  autoModelsHint: 'Changes save immediately. Every client model-list request queries upstream live; no periodic or manual sync is needed. Uses saved account settings. Failures keep previous models and custom mappings. Supplier accounts default to enabled. Disable before editing models manually.',
+  autoModelsHint: 'Saved immediately. Live mode does not store an upstream model directory or restrict scheduling to an old list; the upstream decides whether a model works. Every model-list request queries upstream directly, without falling back to an old directory on failure. Custom mappings, group permissions and billing safeguards remain. Disable to maintain a local whitelist.',
   syncModelsNow: 'Sync now',
   syncingModels: 'Syncing…',
   modelCount: '{count} models',

@@ -633,7 +633,7 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 	}
 
 	modelsByProvider := make(map[string]map[string]struct{})
-	refreshed := make(map[int64]bool)
+	refreshed := make(map[int64]Account)
 	for _, providerName := range batchImageProviderSelectionOrder("") {
 		provider, ok := s.ProviderRegistry.Get(providerName)
 		if !ok || provider == nil {
@@ -645,15 +645,18 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		}
 		eligible := make([]Account, 0, len(accounts))
 		for i := range accounts {
-			if !refreshed[accounts[i].ID] && !userAccountBlocked(ctx, accounts[i].ID) && accounts[i].IsSchedulable() && provider.SupportsAccount(&accounts[i]) {
+			_, alreadyRefreshed := refreshed[accounts[i].ID]
+			if !alreadyRefreshed && !userAccountBlocked(ctx, accounts[i].ID) && accounts[i].IsSchedulable() && provider.SupportsAccount(&accounts[i]) {
 				eligible = append(eligible, accounts[i])
-				refreshed[accounts[i].ID] = true
 			}
 		}
-		if s.accountModelSync.refreshForListing(ctx, eligible) {
-			accounts, err = s.listCandidateAccounts(ctx, owner.GroupID, batchImageProviderPlatform(providerName))
-			if err != nil {
-				return nil, err
+		views, _ := s.accountModelSync.refreshForListing(ctx, eligible)
+		for _, view := range views {
+			refreshed[view.ID] = view
+		}
+		for i := range accounts {
+			if view, ok := refreshed[accounts[i].ID]; ok {
+				accounts[i] = view
 			}
 		}
 		for i := range accounts {
@@ -1311,7 +1314,7 @@ func batchImageModelsFromAccountMapping(account *Account) []string {
 	if account == nil {
 		return nil
 	}
-	mapping := account.GetModelMapping()
+	mapping := modelListingMapping(account)
 	if len(mapping) == 0 {
 		return nil
 	}

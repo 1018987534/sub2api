@@ -538,6 +538,7 @@ func (r *accountRepository) updateLockedAccount(
 	if err := r.preserveAutomaticModelMapping(ctx, client, account); err != nil {
 		return nil, err
 	}
+	extra = account.Extra
 	if settings.RateMultiplier == nil && synchronizedRate != nil {
 		settings.RateMultiplier = synchronizedRate
 		account.RateMultiplier = synchronizedRate

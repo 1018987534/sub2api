@@ -44,10 +44,8 @@ func TestInferenceCatalogCapturedIncidentReplay(t *testing.T) {
 			gateway := &OpenAIGatewayService{}
 			scheduler := &defaultOpenAIAccountScheduler{service: gateway}
 			compatible, reason := scheduler.isAccountRequestCompatibleReason(context.Background(), account, OpenAIAccountScheduleRequest{RequestedModel: input.Model, RequiredCapability: OpenAIEndpointCapabilityResponses})
-			require.Equal(t, !input.WantAbsent, compatible, reason)
-			if input.WantAbsent {
-				require.Equal(t, "upstream_model_not_listed", reason)
-			}
+			require.True(t, compatible, "captured missing IDs must not exclude stateless live accounts: "+reason)
+			require.NotEqual(t, "upstream_model_not_listed", reason)
 		})
 	}
 }

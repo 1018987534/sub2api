@@ -145,7 +145,7 @@ func TestLiveUpstreamModelsAllPlatforms(t *testing.T) {
 			a, err := repo.GetByID(context.Background(), 1)
 			require.NoError(t, err)
 			require.True(t, a.IsModelSupported("new-2"), "listed model must be schedulable")
-			require.False(t, a.IsModelSupported("old"))
+			require.True(t, a.IsModelSupported("old"), "upstream, not a directory snapshot, decides availability")
 			require.Equal(t, "custom-target", a.GetModelMapping()["alias"])
 			require.Equal(t, float64(123), a.Extra["quota_used"])
 		})
@@ -166,8 +166,8 @@ func TestLiveUpstreamModelsIsolationAndOptOut(t *testing.T) {
 	require.Equal(t, []int64{1}, fetched, "do not query other groups/platforms or opted-out accounts")
 }
 
-func TestLiveUpstreamModelsFailurePreservesLastGood(t *testing.T) {
-	for _, mode := range []string{"network", "empty", "invalid", "stale-config", "canceled"} {
+func TestLiveUpstreamModelsFailureDoesNotPersistOrReuseCatalog(t *testing.T) {
+	for _, mode := range []string{"network", "empty", "invalid", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			repo := &liveModelsRepo{accounts: []Account{liveAccount(1, PlatformDeepseek, true)}, groups: map[int64]int64{1: 9}, reject: mode == "stale-config"}
 			calls := 0
@@ -188,7 +188,7 @@ func TestLiveUpstreamModelsFailurePreservesLastGood(t *testing.T) {
 			defer syncer.Stop()
 			groupID := int64(9)
 			got := gateway.GetAvailableModels(context.Background(), &groupID, PlatformDeepseek)
-			require.Equal(t, []string{"alias", "old"}, got)
+			require.Equal(t, []string{"alias"}, got)
 			require.Equal(t, 1, calls, "failure still performs a live attempt")
 			a, _ := repo.GetByID(context.Background(), 1)
 			require.True(t, a.Schedulable)
@@ -295,7 +295,7 @@ func TestLiveUpstreamModelsPassthroughDoesNotInventDefaults(t *testing.T) {
 	require.Equal(t, []string{"alias", "gpt-live"}, gateway.GetAvailableModels(context.Background(), &groupID, PlatformOpenAI))
 }
 
-func TestLiveUpstreamModelsCancellationReturnsLastGood(t *testing.T) {
+func TestLiveUpstreamModelsCancellationDoesNotReturnOldCatalog(t *testing.T) {
 	repo := &liveModelsRepo{accounts: []Account{liveAccount(1, PlatformDeepseek, true)}, groups: map[int64]int64{1: 9}}
 	var calls atomic.Int32
 	gateway, syncer := liveGateway(repo, func(ctx context.Context, _ *Account) ([]string, []string, error) {
@@ -309,7 +309,7 @@ func TestLiveUpstreamModelsCancellationReturnsLastGood(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	models := gateway.GetAvailableModels(ctx, &groupID, PlatformDeepseek)
-	require.Equal(t, []string{"alias", "old"}, models)
+	require.Equal(t, []string{"alias"}, models)
 	require.EqualValues(t, 1, calls.Load())
 	require.Less(t, time.Since(started), time.Second)
 }

@@ -84,7 +84,7 @@ func openAIInferenceCatalogBinding(a *Account) string {
 }
 
 func (a *Account) freshOpenAIInferenceCatalog(now time.Time) []string {
-	if a == nil {
+	if a == nil || AutomaticModelSyncEnabled(a) {
 		return nil
 	}
 	if projected := a.SchedulerInferenceCatalog; projected != nil && projected.ExpiresAt.After(now) {

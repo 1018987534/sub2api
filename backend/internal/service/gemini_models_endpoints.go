@@ -96,24 +96,24 @@ func (s *GeminiMessagesCompatService) DeclaredModelIDs(ctx context.Context, grou
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
 	}
-	if s.accountModelSync.refreshForListing(ctx, accounts) {
-		accounts, err = s.listDeclaredModelAccounts(ctx, groupID)
-		if err != nil {
-			return nil, fmt.Errorf("query accounts failed: %w", err)
-		}
-	}
+	accounts, _ = s.accountModelSync.refreshForListing(ctx, accounts)
 	seen := make(map[string]struct{})
+	hasDeclared := false
 	for i := range accounts {
 		if accounts[i].Platform != PlatformGemini {
 			continue
 		}
-		mapping := accounts[i].GetModelMapping()
-		if len(mapping) == 0 {
+		mapping := modelListingMapping(&accounts[i])
+		if len(mapping) == 0 && !AutomaticModelSyncEnabled(&accounts[i]) {
 			return nil, nil
 		}
+		hasDeclared = true
 		for model := range mapping {
 			seen[model] = struct{}{}
 		}
+	}
+	if !hasDeclared {
+		return nil, nil
 	}
 	models := make([]string, 0, len(seen))
 	for model := range seen {

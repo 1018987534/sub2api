@@ -46,22 +46,21 @@ func (r *inferenceCatalogSyncRepo) ApplyModelSync(_ context.Context, _ *Account,
 func TestInferenceCatalogIncidentReplay(t *testing.T) {
 	const luna, sol = "gpt-5.6-luna", "gpt-6.1-sol"
 	for _, tc := range []struct {
-		name       string
-		models     []string
-		status     int
-		mutate     func(*Account)
-		wantAbsent bool
+		name   string
+		models []string
+		status int
+		mutate func(*Account)
 	}{
-		{name: "live_omission", models: []string{sol}, status: 503, wantAbsent: true},
+		{name: "live_omission", models: []string{sol}, status: 503},
 		{name: "live_listed", models: []string{sol, luna}, status: 503},
 		{name: "unknown_catalog", status: 503},
 		{name: "listed_bad_gateway", models: []string{sol, luna}, status: 502},
 		{name: "rotated_key", models: []string{sol}, status: 503, mutate: func(a *Account) { a.Credentials["api_key"] = "fixture-rotated" }},
-		{name: "unconfigured_alias", models: []string{sol}, status: 503, wantAbsent: true, mutate: func(a *Account) {
+		{name: "unconfigured_alias", models: []string{sol}, status: 503, mutate: func(a *Account) {
 			delete(a.Credentials["model_mapping"].(map[string]any), luna)
 		}},
 		{name: "stale_catalog", models: []string{sol}, status: 503, mutate: func(a *Account) {
-			a.Extra[UpstreamModelSyncSnapshotKey].(map[string]any)["last_success_at"] = time.Now().Add(-time.Hour).Format(time.RFC3339)
+			a.Extra[UpstreamModelSyncSnapshotKey] = map[string]any{"last_success_at": time.Now().Add(-time.Hour).Format(time.RFC3339)}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,12 +91,9 @@ func TestInferenceCatalogIncidentReplay(t *testing.T) {
 			gateway := &OpenAIGatewayService{}
 			scheduler := &defaultOpenAIAccountScheduler{service: gateway}
 			compatible, reason := scheduler.isAccountRequestCompatibleReason(ctx, account, OpenAIAccountScheduleRequest{RequestedModel: luna, RequiredCapability: OpenAIEndpointCapabilityResponses})
-			if tc.wantAbsent {
-				require.False(t, compatible)
-				require.Equal(t, "upstream_model_not_listed", reason)
-			} else {
-				require.True(t, compatible, reason)
-			}
+			require.True(t, compatible, reason)
+			require.NotEqual(t, "upstream_model_not_listed", reason)
+
 		})
 	}
 }

@@ -264,10 +264,21 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     wrapper.unmount()
   })
 
+  it.each(['openai', 'anthropic'] as const)('defaults new %s API Key accounts to no local directory', async (platform) => {
+    const wrapper = await submitApiKeyAccount(platform)
+    const payload = createAccountMock.mock.calls[0]?.[0]
+    expect(payload.extra.upstream_model_sync_enabled).toBe(true)
+    expect(payload.credentials.model_mapping).toBeUndefined()
+    expect(syncUpstreamModelsMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="model-whitelist-selector"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('can create a passthrough account with model filtering enabled', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-testid="create-upstream-model-following"]').setValue(false)
     await wrapper.get('form#create-account-form input[type="text"]').setValue('filtered passthrough')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('synthetic-key')
     await wrapper.get('[data-testid="create-openai-passthrough-toggle"]').trigger('click')
@@ -445,6 +456,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-testid="create-upstream-model-following"]').setValue(false)
     await wrapper.get('form#create-account-form input[type="text"]').setValue('OpenCode account')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
     await wrapper.get('[data-testid="model-whitelist-selector"]').trigger('click')
@@ -459,6 +471,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-testid="create-upstream-model-following"]').setValue(false)
     await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
     await wrapper.get('[data-testid="model-whitelist-selector"]').trigger('click')
     await flushPromises()
@@ -472,6 +485,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-testid="create-upstream-model-following"]').setValue(false)
     await wrapper.get('form#create-account-form input[type="text"]').setValue('Mapped account')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
     await selectButtonByText(wrapper, 'admin.accounts.modelMapping')
@@ -495,6 +509,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-testid="create-upstream-model-following"]').setValue(false)
     await wrapper.get('form#create-account-form input[type="text"]').setValue('OpenCode account')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
     await wrapper.get('[data-testid="model-whitelist-selector"]').trigger('click')
@@ -943,6 +958,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   it('uses the edited adaptive Chat endpoint when previewing upstream models', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'Kimi')
+    await wrapper.get('[data-testid="create-upstream-model-following"]').setValue(false)
     await wrapper
       .get('[data-testid="cn-adaptive-base-url-chat_completions"]')
       .setValue('https://relay.example.com/v1')

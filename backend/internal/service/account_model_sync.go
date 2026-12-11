@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,35 @@ func AutomaticModelSyncEnabled(a *Account) bool {
 	}
 	value, _ := a.Extra["manual_supplier_id"].(string)
 	return strings.TrimSpace(value) != ""
+}
+
+func automaticModelAliases(a *Account) map[string]string {
+	aliases := make(map[string]string)
+	if a != nil {
+		for from, to := range stringMappingFromRaw(a.Credentials["model_mapping"]) {
+			if from != to {
+				aliases[from] = to
+			}
+		}
+	}
+	return aliases
+}
+
+// NormalizeAutomaticModelState removes obsolete discovered IDs and snapshots.
+// It is called only at an explicit account write, never while listing models.
+func NormalizeAutomaticModelState(a *Account) {
+	if !AutomaticModelSyncEnabled(a) {
+		return
+	}
+	aliases := automaticModelAliases(a)
+	a.Credentials = maps.Clone(a.Credentials)
+	delete(a.Credentials, "model_mapping")
+	if len(aliases) > 0 {
+		a.Credentials["model_mapping"] = aliases
+	}
+	a.Extra = maps.Clone(a.Extra)
+	delete(a.Extra, UpstreamModelSyncSnapshotKey)
+	delete(a.Extra, "allowed_models")
 }
 
 func modelSyncSnapshot(a *Account) UpstreamModelSyncSnapshot {
@@ -220,6 +250,11 @@ func (s *AccountModelSyncService) SetEnabled(ctx context.Context, id int64, enab
 	if !SupportsAutomaticModelSync(account) {
 		return infraerrors.BadRequest("UPSTREAM_MODEL_SYNC_UNSUPPORTED", "此账号不支持自动同步上游模型")
 	}
+	if store, ok := s.accounts.(interface {
+		SetAutomaticModelSyncEnabled(context.Context, int64, bool) error
+	}); ok {
+		return store.SetAutomaticModelSyncEnabled(ctx, id, enabled)
+	}
 	return s.accounts.UpdateExtra(ctx, id, map[string]any{UpstreamModelSyncEnabledKey: enabled})
 }
 
@@ -227,6 +262,23 @@ func (s *AccountModelSyncService) SetEnabled(ctx context.Context, id int64, enab
 func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic bool) (*UpstreamModelSyncSnapshot, error) {
 	if s == nil || s.store == nil || s.fetch == nil {
 		return nil, infraerrors.ServiceUnavailable("UPSTREAM_MODEL_SYNC_UNAVAILABLE", "模型同步服务不可用")
+	}
+	if automatic {
+		account, err := s.accounts.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if !AutomaticModelSyncEnabled(account) {
+			return nil, ErrModelSyncChanged
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, liveModelListingTimeout)
+		defer cancel()
+		models, err := s.discoverForListing(requestCtx, account)
+		if err != nil {
+			return nil, infraerrors.New(502, "UPSTREAM_MODEL_SYNC_FAILED", "获取上游模型失败")
+		}
+		now := time.Now().UTC()
+		return &UpstreamModelSyncSnapshot{Status: "ok", LastAttemptAt: now, LastSuccessAt: &now, ModelCount: len(models)}, nil
 	}
 	mode := strconv.FormatBool(automatic)
 	value, err, _ := s.flights.Do(strconv.FormatInt(id, 10)+":"+mode, func() (any, error) {
@@ -237,8 +289,8 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		if !SupportsAutomaticModelSync(account) {
 			return nil, infraerrors.BadRequest("UPSTREAM_MODEL_SYNC_UNSUPPORTED", "此账号不支持自动同步上游模型")
 		}
-		if automatic && !AutomaticModelSyncEnabled(account) {
-			return nil, ErrModelSyncChanged
+		if AutomaticModelSyncEnabled(account) {
+			return nil, infraerrors.BadRequest("UPSTREAM_MODEL_SYNC_LIVE", "请先关闭自动跟随，再保存本地模型白名单")
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()

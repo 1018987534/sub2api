@@ -40,7 +40,7 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
-      <AccountModelSyncControls v-if="account.type === 'apikey'" :account="account" @synced="onModelsSynced" />
+      <AccountModelSyncControls v-if="account.type === 'apikey'" :account="account" @updated="onModelFollowingUpdated" @synced="onModelsSynced" />
 
       <!-- API Key fields (only for apikey type) -->
       <div v-if="account.type === 'apikey'" class="space-y-4">
@@ -281,7 +281,7 @@
 
         <!-- Model Restriction Section (不适用于 Antigravity) -->
         <div
-          v-if="account.platform !== 'antigravity'"
+          v-if="account.platform !== 'antigravity' && !modelFollowingEnabled"
           class="border-t border-gray-200 pt-4 dark:border-dark-600"
           :data-testid="account.platform === 'grok' ? 'grok-model-settings' : undefined"
         >
@@ -3577,6 +3577,7 @@ import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import AccountModelSyncControls from '@/components/account/AccountModelSyncControls.vue'
+import { automaticModelSyncEnabled } from '@/api/admin/accountModelSync'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
@@ -4014,7 +4015,14 @@ const isBedrockAPIKeyMode = computed(() =>
 const modelMappings = ref<ModelMapping[]>([])
 const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
+const modelFollowingAccount = ref<Account | null>(props.account)
+watch(() => props.account, account => { modelFollowingAccount.value = account })
+const modelFollowingEnabled = computed(() => modelFollowingAccount.value ? automaticModelSyncEnabled(modelFollowingAccount.value) : false)
 const onModelsSynced = (account: Account) => loadModelRestrictionFromMapping(account.credentials?.model_mapping as Record<string, unknown> | undefined)
+function onModelFollowingUpdated(account: Account) {
+  modelFollowingAccount.value = account
+  onModelsSynced(account)
+}
 const allowedModels = ref<string[]>([])
 const DEFAULT_POOL_MODE_RETRY_COUNT = 3
 const MAX_POOL_MODE_RETRY_COUNT = 10

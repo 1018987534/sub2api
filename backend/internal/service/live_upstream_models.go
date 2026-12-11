@@ -2,6 +2,11 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -33,36 +38,84 @@ func (s *OpenAIGatewayService) SetAccountModelSyncService(syncer *AccountModelSy
 	}
 }
 
-// Every listing rechecks the eligible saved accounts, regardless of the previous
-// refresh time. Only overlapping requests are coalesced by Sync. Persistence uses
-// its existing optimistic identity check and scheduler-outbox transaction, so
-// newly advertised models are also routable, not just displayed.
-// Failure keeps the last successful mapping and never changes account health.
-func (s *AccountModelSyncService) refreshForListing(ctx context.Context, accounts []Account) bool {
-	if s == nil {
-		return false
+// Directory entries are request-local display data, never account configuration.
+// A failed discovery must not resurrect an old whitelist or constrain dispatch.
+// Explicit aliases are configuration and remain independent of this directory.
+func (s *AccountModelSyncService) refreshForListing(ctx context.Context, accounts []Account) ([]Account, bool) {
+	if s == nil || s.fetch == nil {
+		return accounts, false
 	}
-	ids := make(map[int64]struct{})
-	for i := range accounts {
-		if AutomaticModelSyncEnabled(&accounts[i]) {
-			ids[accounts[i].ID] = struct{}{}
-		}
-	}
-	if len(ids) == 0 {
-		return false
-	}
+	views := append([]Account(nil), accounts...)
+	live := false
 	ctx, cancel := context.WithTimeout(ctx, liveModelListingTimeout)
 	defer cancel()
 	var workers errgroup.Group
 	workers.SetLimit(4)
-	for id := range ids {
+	for i := range accounts {
+		if !AutomaticModelSyncEnabled(&accounts[i]) {
+			continue
+		}
+		live = true
+		i := i
+		views[i].Credentials = maps.Clone(accounts[i].Credentials)
+		if views[i].Credentials == nil {
+			views[i].Credentials = make(map[string]any)
+		}
+		views[i].Credentials["model_mapping"] = automaticModelAliases(&accounts[i])
 		workers.Go(func() error {
-			if ctx.Err() == nil {
-				_, _ = s.Sync(ctx, id, true)
+			models, err := s.discoverForListing(ctx, &accounts[i])
+			if err == nil {
+				mapping, _, _ := followedModelMapping(&accounts[i], models)
+				views[i].Credentials["model_mapping"] = mapping
 			}
 			return nil
 		})
 	}
 	_ = workers.Wait()
-	return true
+	return views, live
+}
+
+func (s *AccountModelSyncService) discoverForListing(ctx context.Context, account *Account) ([]string, error) {
+	// Include the saved route identity: a key rotation or concurrent route edit
+	// must not coalesce with a request using different upstream credentials.
+	identity, _ := json.Marshal([]any{account.ID, account.Platform, account.Credentials, account.ProxyID})
+	key := fmt.Sprintf("listing:%x", sha256.Sum256(identity))
+	result := s.flights.DoChan(key, func() (any, error) {
+		if s.fetchSlots != nil {
+			select {
+			case s.fetchSlots <- struct{}{}:
+				defer func() { <-s.fetchSlots }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		models, _, err := s.fetch(ctx, account)
+		if err != nil {
+			return nil, err
+		}
+		valid := make([]string, 0, len(models))
+		for _, model := range models {
+			model = strings.TrimSpace(model)
+			if model != "" && !strings.ContainsAny(model, "*?") {
+				valid = append(valid, model)
+			}
+		}
+		return valid, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case value := <-result:
+		if value.Err != nil {
+			return nil, value.Err
+		}
+		return value.Val.([]string), nil
+	}
+}
+
+func modelListingMapping(account *Account) map[string]string {
+	if AutomaticModelSyncEnabled(account) {
+		return stringMappingFromRaw(account.Credentials["model_mapping"])
+	}
+	return account.GetModelMapping()
 }
