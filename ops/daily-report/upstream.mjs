@@ -137,8 +137,10 @@ export async function getSession({origin,account,adapter,store,vault,httpCall=ht
 }
 export function readSub2(origin,session,start,end,call=http){
   const rows=[],ids=new Set(),headers=authHeaders('sub2api',session);let expected=null,lastId=0;
+  // The Sub2API end_date is inclusive; our reconciliation cutoff is exclusive.
+  const endDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(new Date(end).getTime()-1));
   for(let page=1;page<=10000;page++){
-    const q=new URLSearchParams({page:String(page),page_size:'1000',timezone:'Asia/Shanghai',start_date:start.slice(0,10),end_date:end.slice(0,10),sort_by:'id',sort_order:'asc'});
+    const q=new URLSearchParams({page:String(page),page_size:'1000',timezone:'Asia/Shanghai',start_date:start.slice(0,10),end_date:endDay,sort_by:'id',sort_order:'asc'});
     const data=payload(call(origin,'/api/v1/usage?'+q,{headers}));
     if(!Array.isArray(data.items)||!Number.isSafeInteger(data.total)||data.total<0)throw new SafeError('BILLING_SCHEMA_UNKNOWN');
     if(expected===null)expected=data.total;if(data.total<expected)throw new SafeError('BILLING_REMOVED_DURING_PAGINATION');

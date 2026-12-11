@@ -92,6 +92,28 @@ def stamp(value):
     return parsed
 
 
+def analysis_day(value=None, now=None):
+    today = (now or datetime.now(TZ)).astimezone(TZ).date()
+    day = datetime.fromisoformat(value).date() if value else today - timedelta(days=1)
+    if day >= today:
+        raise ValueError("Only completed Asia/Shanghai calendar days are supported")
+    return day.isoformat()
+
+
+def validate_complete_day(data, day):
+    validate_snapshot(data)
+    if data["date"] != day or stamp(data["end"]) - stamp(data["start"]) != timedelta(days=1):
+        raise ValueError("A complete single-day snapshot is required; partial or mixed dates are not accepted")
+
+
+def validate_bill_window(bills, start, end):
+    if bills.get("start") != start or bills.get("end") != end:
+        raise ValueError("Supplier bill window does not match local snapshot")
+    if any(not stamp(start) <= stamp(r["created_at"]) < stamp(end)
+           for p in bills["providers"] for r in p.get("rows", [])):
+        raise ValueError("Supplier bill contains a row outside the complete analysis day")
+
+
 def validate_snapshot(data):
     if data.get("schema_version") != 1 or data.get("timezone") != "Asia/Shanghai" or data.get("coverage", {}).get("sql_read_only") != "on":
         raise ValueError("Snapshot version, timezone or read-only provenance mismatch")
@@ -133,7 +155,10 @@ def price_findings(provider, config):
         if provider.get("adapter") != "sub2api":
             continue
         common = {"origin": provider["origin"], "account_ref": provider.get("account_ref"), "bill_id": r["id"],
-                  "request_id": r.get("request_id"), "model": r.get("model"), "actual_cost": r.get("actual_cost")}
+                  "request_id": r.get("request_id"), "created_at": r.get("created_at"),
+                  "model": r.get("model"), "actual_cost": r.get("actual_cost"),
+                  "total_cost": r.get("total_cost"), "rate_multiplier": r.get("rate_multiplier"),
+                  "service_tier": r.get("service_tier"), "group_id": r.get("group_id")}
         if r.get("actual_cost") is None or r.get("total_cost") is None or r.get("rate_multiplier") is None:
             findings.append({**common, "code": "BILLING_FIELDS_MISSING"})
             continue
@@ -145,7 +170,10 @@ def price_findings(provider, config):
             if all(r.get(cost) is not None for _, cost in COMPONENTS):
                 total = sum((daily.dec(r[cost]) for _, cost in COMPONENTS), ZERO)
                 if abs(total - daily.dec(r["total_cost"])) > Decimal("0.00000002"):
-                    findings.append({**common, "code": "COMPONENT_SUM_MISMATCH", "component_sum": total})
+                    findings.append({**common, "code": "COMPONENT_SUM_MISMATCH", "component_sum": total,
+                                     "base_difference": daily.dec(r["total_cost"]) - total,
+                                     "component_charge_gap": (daily.dec(r["total_cost"]) - total) * daily.dec(r["rate_multiplier"]),
+                                     "reason": "分项与基础合计不一致；可能有未拆分费用，不能仅凭此认定多扣"})
         rule = rules.get((r.get("group_id"), r.get("service_tier")))
         if not rule:
             continue
@@ -160,6 +188,68 @@ def price_findings(provider, config):
             findings.append({**common, "code": "FREE_TIER_SURCHARGE_CANDIDATE", "expected_free_tier": expected_free,
                              "difference": excess, "evidence": rule["evidence"], "historical_policy_verified": False})
     return findings
+
+
+def local_account_analysis(usage, errors, accounts, provider_origins):
+    """Account usage is local evidence, never a substitute for supplier debit."""
+    grouped = defaultdict(list)
+    error_groups = defaultdict(list)
+    for row in usage:
+        grouped[row.get("account_id")].append(row)
+    for row in errors:
+        error_groups[row.get("account_id")].append(row)
+    successes = {(r.get("api_key_id"), request_alias(r.get("request_id"))) for r in usage if r.get("request_id")}
+    ids = set(grouped) | set(error_groups) | {aid for aid, account in accounts.items()
+        if account.get("type") == "apikey" and not account.get("deleted_at")
+        and origin(account.get("base_origin")) in provider_origins}
+    rows = []
+    for aid in sorted(ids, key=lambda x: (x is None, x or 0)):
+        account = accounts.get(aid, {})
+        used, failed = grouped[aid], error_groups[aid]
+        estimated = sum(((daily.dec(r.get("account_stats_cost")) if r.get("account_stats_cost") is not None
+                          else daily.dec(r.get("total_cost"))) * daily.dec(r.get("account_rate_multiplier")
+                          if r.get("account_rate_multiplier") is not None else 1) for r in used), ZERO)
+        terminal = {(r.get("api_key_id"), request_alias(r.get("client_request_id") or r.get("request_id")) or 'error:' + str(r.get("id")))
+                    for r in failed if daily.is_terminal(r) and not r.get("resolved")} - successes
+        charge = sum((daily.dec(r.get("actual_cost")) for r in used), ZERO)
+        in_scope = account.get("type") == "apikey" and origin(account.get("base_origin")) in provider_origins
+        label = account.get("name") or '账号#' + str(aid)
+        rows.append({"account_id": aid, "account_label": label if '@' not in label else '账号#' + str(aid),
+                     "type": account.get("type"), "platform": account.get("platform"),
+                     "supplier_id": str(account.get("supplier_id")), "origin": origin(account.get("base_origin")),
+                     "scope": "七家上游" if in_scope else "其他渠道（仅本站用量）",
+                     "currently_schedulable": account.get("schedulable"), "usage_rows": len(used),
+                     "error_records": len(failed), "unrecovered_terminal_requests": len(terminal),
+                     "customer_charge_coins": charge, "estimated_cost_coins": estimated,
+                     "estimated_margin_coins": charge - estimated,
+                     "models": dict(Counter(r.get("model") or "unknown" for r in used)),
+                     "input_tokens": sum(r.get("input_tokens") or 0 for r in used),
+                     "output_tokens": sum(r.get("output_tokens") or 0 for r in used),
+                     "cache_read_tokens": sum(r.get("cache_read_tokens") or 0 for r in used),
+                     "supplier_actual_cost": None,
+                     "verdict": "无调用；不推定无上游消费" if not used else "估算成本高于收费；不等于已证实亏损或上游多扣" if estimated > charge else "已统计本站用量；实际成本须按请求号与供应商账单核实"})
+    return rows
+
+
+def upstream_time_alignment(provider, usage, account_map, start, end):
+    rows = provider.get("rows", [])
+    if provider["status"] != "collected" or not rows:
+        return {"alignment_status": "skipped_no_logs" if provider["status"] == "collected" else "unverified_login",
+                "alignment_start": None, "alignment_end": None, "aligned_local_usage_rows": 0,
+                "aligned_local_charge_coins": ZERO, "aligned_local_estimated_cost_coins": ZERO,
+                "alignment_note": "上游无可查日志则跳过，不列扣费异常，不推定没有消费"}
+    first = max(stamp(start), min(stamp(r["created_at"]) for r in rows))
+    last = min(stamp(end), max(stamp(r["created_at"]) for r in rows) + timedelta(microseconds=1))
+    local = [r for r in usage if origin(account_map.get(r.get("account_id"), {}).get("base_origin")) == provider["origin"]
+             and first <= stamp(r["created_at"]) < last]
+    estimated = sum(((daily.dec(r.get("account_stats_cost")) if r.get("account_stats_cost") is not None
+                     else daily.dec(r.get("total_cost"))) * daily.dec(r.get("account_rate_multiplier")
+                     if r.get("account_rate_multiplier") is not None else 1) for r in local), ZERO)
+    return {"alignment_status": "aligned_available_logs", "alignment_start": first.isoformat(),
+            "alignment_end": last.isoformat(), "aligned_local_usage_rows": len(local),
+            "aligned_local_charge_coins": sum((daily.dec(r.get("actual_cost")) for r in local), ZERO),
+            "aligned_local_estimated_cost_coins": estimated,
+            "alignment_note": "同网关按上游首末可查时间对齐；不按时间猜逐笔请求，不代表已确认登录账号与全部Key归属"}
 
 
 def reconcile(snapshots, bills, config):
@@ -186,15 +276,24 @@ def reconcile(snapshots, bills, config):
                 if alias != rid:
                     index[(url, alias)].append((kind, row))
     matches, findings, summaries = [], [], []
-    matched_local, covered_accounts = set(), set()
+    matched_local = set()
     for p in bills["providers"]:
         summary = {k: p.get(k) for k in ("name", "origin", "supplier_id", "account_ref", "adapter", "status", "reason", "session_action", "currency")}
         summary.update(bills=len(p.get("rows", [])), matched=0, ambiguous=0, unmatched=0,
                        actual_cost=sum((daily.dec(r.get("actual_cost")) for r in p.get("rows", [])), ZERO),
                        balance_ledger_verified=False)
+        summary.update(upstream_time_alignment(p, usage, account_map, snapshots[0]["start"], snapshots[-1]["end"]))
         if p["status"] == "collected":
-            covered_accounts.update(p.get("local_account_ids", []))
-            findings.extend(price_findings(p, config))
+            pricing_findings = price_findings(p, config)
+            findings.extend(pricing_findings)
+            checked = [r for r in p.get("rows", []) if all(r.get(k) is not None for k in ("actual_cost", "total_cost", "rate_multiplier"))]
+            differences = [f for f in pricing_findings if f["code"] == "MULTIPLIER_MISMATCH"]
+            summary.update(formula_checked_rows=len(checked), formula_mismatch_rows=len(differences),
+                           formula_expected_cost=sum((daily.dec(r["total_cost"]) * daily.dec(r["rate_multiplier"]) for r in checked), ZERO),
+                           formula_positive_gap=sum((daily.dec(f["difference"]) for f in differences if daily.dec(f["difference"]) > 0), ZERO),
+                           formula_negative_gap=sum((daily.dec(f["difference"]) for f in differences if daily.dec(f["difference"]) < 0), ZERO),
+                           findings_by_code=dict(Counter(f["code"] for f in pricing_findings)),
+                           model_calls=dict(Counter(r.get("model") or "unknown" for r in p.get("rows", []))))
         repeats = defaultdict(list)
         for bill in p.get("rows", []):
             identity = (request_alias(bill.get("request_id")), bill.get("api_key_id", bill.get("token_id")))
@@ -237,12 +336,31 @@ def reconcile(snapshots, bills, config):
     active_origins = {p["origin"] for p in bills["providers"]}
     api_usage = [r for r in usage if account_map.get(r.get("account_id"), {}).get("type") == "apikey" and
                  origin(account_map.get(r.get("account_id"), {}).get("base_origin")) in active_origins]
+    account_analysis = local_account_analysis(usage, errors, account_map, active_origins)
     totals = {"all_local_usage_rows": len(usage), "all_local_error_rows": len(errors), "api_key_usage_rows": len(api_usage),
               "local_requests_with_bill_match": len(matched_local), "matched_api_request_percent": (Decimal(len(matched_local)) * 100 / len(api_usage) if api_usage else ZERO),
               "provider_accounts_collected": sum(p["status"] == "collected" for p in summaries), "provider_accounts_unverified": sum(p["status"] != "collected" for p in summaries),
               "bill_rows": len(matches), "findings_by_code": dict(Counter(r["code"] for r in findings)),
               "scope": "所有用户和分组，含自用、测试；OAuth账号及未暴露独立账单的渠道保留覆盖缺口",
               "balance_ledger_verified": False}
+    scoped_accounts = [a for a in account_analysis if a["scope"] == "七家上游"]
+    aligned_api_usage = [r for r in api_usage if any(p["alignment_status"] == "aligned_available_logs"
+        and p["origin"] == origin(account_map.get(r.get("account_id"), {}).get("base_origin"))
+        and stamp(p["alignment_start"]) <= stamp(r["created_at"]) < stamp(p["alignment_end"]) for p in summaries)]
+    totals["aligned_api_key_usage_rows"] = len(aligned_api_usage)
+    totals["skipped_no_log_accounts"] = sum(p["alignment_status"] == "skipped_no_logs" for p in summaries)
+    totals["matched_api_request_percent"] = Decimal(len(matched_local)) * 100 / len(aligned_api_usage) if aligned_api_usage else ZERO
+    totals["time_alignment_policy"] = "昨天日界内，按各上游可查账单首末时间对齐本站；日志空则跳过、不报警；不跨日补凑"
+    totals["account_overview"] = {"all_observed_accounts": len(account_analysis), "retained_api_key_accounts": len(scoped_accounts),
+                                   "used_api_key_accounts": sum(a["usage_rows"] > 0 for a in scoped_accounts),
+                                   "idle_api_key_accounts": sum(a["usage_rows"] == 0 for a in scoped_accounts),
+                                   "customer_charge_coins": sum((a["customer_charge_coins"] for a in scoped_accounts), ZERO),
+                                   "estimated_cost_coins": sum((a["estimated_cost_coins"] for a in scoped_accounts), ZERO)}
+    inversions = [a for a in scoped_accounts if a["usage_rows"] and a["estimated_margin_coins"] < 0]
+    totals["account_overview"]["estimated_cost_inversion_accounts"] = len(inversions)
+    totals["local_account_risks"] = [{k: a[k] for k in ("account_id", "account_label", "usage_rows", "customer_charge_coins",
+                                    "estimated_cost_coins", "estimated_margin_coins", "verdict")}
+                                   for a in sorted(inversions, key=lambda a: a["estimated_margin_coins"])[:5]]
     totals["local_daily"] = [{"date": d["date"], "start": d["start"], "end": d["end"], "usage_rows": len(d["usage"]),
                               "error_rows": len(d["errors"]), "customer_charge_coins": sum((daily.dec(r.get("actual_cost")) for r in d["usage"]), ZERO)} for d in snapshots]
     amounts = defaultdict(lambda: {"rows": 0, "difference": ZERO})
@@ -252,6 +370,20 @@ def reconcile(snapshots, bills, config):
             item["rows"] += 1
             item["difference"] += daily.dec(f["difference"])
     totals["financial_findings"] = [{"origin": key[0], "code": key[1], **value, "unit": "supplier_credits"} for key, value in amounts.items()]
+    free_reviews = []
+    for rule in config.get("free_tier_rules", []):
+        rule_rows = [r for p in bills["providers"] if p["origin"] == rule["origin"] for r in p.get("rows", []) if r.get("group_id") == rule["group_id"]]
+        candidates = [f for f in findings if f["origin"] == rule["origin"] and f["code"] == "FREE_TIER_SURCHARGE_CANDIDATE" and f.get("group_id") == rule["group_id"]]
+        if rule_rows:
+            charged = sum((daily.dec(r.get("actual_cost")) for r in rule_rows), ZERO)
+            difference = sum((daily.dec(f["difference"]) for f in candidates), ZERO)
+            free_reviews.append({"origin": rule["origin"], "group_id": rule["group_id"], "rows": len(rule_rows),
+                                 "charged": charged, "surcharge_candidate_rows": len(candidates), "candidate_difference": difference,
+                                 "after_removing_identified_surcharge": charged - difference,
+                                 "observed_rate_multipliers": sorted({str(r.get("rate_multiplier")) for r in rule_rows}),
+                                 "advertised_rate": rule.get("advertised_rate"), "historical_policy_verified": False,
+                                 "conclusion": "免费加速指免加速附加费，不是Token全部免费；历史政策与实际余额扣款仍需上游确认"})
+    totals["free_tier_reviews"] = free_reviews
     totals["usage_with_upstream_request_id"] = sum(bool(r.get("upstream_request_id")) for r in api_usage)
     totals["historical_request_id_gap"] = "既有账单未保存上游请求号；不能事后推造关联。未来需核实响应头并获准配置账号的upstream_request_id_header。" if api_usage and not totals["usage_with_upstream_request_id"] else None
     brands = defaultdict(list)
@@ -269,6 +401,22 @@ def reconcile(snapshots, bills, config):
                          "bill_rows": sum(p["bills"] for p in entries), "matched": sum(p["matched"] for p in entries),
                          "status": "部分覆盖" if verified and gaps else "已取账单" if verified else "未核实",
                          "reasons": sorted({p.get("reason") or "UNKNOWN" for p in gaps}), "amounts": dict(amounts)})
+        brand_accounts = [a for a in scoped_accounts if a["origin"] in {p["origin"] for p in entries}]
+        brand_findings = [f for f in findings if f["origin"] in {p["origin"] for p in entries}]
+        aligned_entries = [p for p in entries if p["alignment_status"] == "aligned_available_logs"]
+        brand_aligned_usage = [r for r in aligned_api_usage if origin(account_map.get(r.get("account_id"), {}).get("base_origin")) in {p["origin"] for p in entries}]
+        coverage[-1].update(local_accounts=len(brand_accounts), used_local_accounts=sum(a["usage_rows"] > 0 for a in brand_accounts),
+                            local_usage_rows=sum(a["usage_rows"] for a in brand_accounts),
+                            local_customer_charge_coins=sum((a["customer_charge_coins"] for a in brand_accounts), ZERO),
+                            local_estimated_cost_coins=sum((a["estimated_cost_coins"] for a in brand_accounts), ZERO),
+                            local_error_records=sum(a["error_records"] for a in brand_accounts),
+                            formula_checked_rows=sum(p.get("formula_checked_rows", 0) for p in verified),
+                            findings_by_code=dict(Counter(f["code"] for f in brand_findings)),
+                            alignment_windows=[{k:p[k] for k in ("origin","account_ref","alignment_start","alignment_end")} for p in aligned_entries],
+                            aligned_local_usage_rows=len(brand_aligned_usage),
+                            aligned_local_customer_charge_coins=sum((daily.dec(r.get("actual_cost")) for r in brand_aligned_usage), ZERO),
+                            no_log_accounts_skipped=sum(p["alignment_status"] == "skipped_no_logs" for p in verified),
+                            verdict="账单计算存在待核线索" if brand_findings else "当前可查时段未命中核算规则；未覆盖时段跳过" if aligned_entries else "无可查日志，跳过，不列异常" if verified else "登录未核实，不能判断费用")
     blockers = []
     human_reasons = {"HUMAN_AUTH_REQUIRED", "HUMAN_AUTH_OR_FORBIDDEN", "CREDENTIAL_MISSING", "CREDENTIAL_AMBIGUOUS", "CREDENTIAL_REJECTED", "EXACT_ACCOUNT_CREDENTIAL_MISSING"}
     for p in coverage:
@@ -281,7 +429,8 @@ def reconcile(snapshots, bills, config):
                          "action": "确认是否允许为保留的上游账号配置实际响应头名，保存后续上游请求号",
                          "evidence": "历史请求号保存数为0；当前授权仅只读核账与已指明的供应商范围调整",
                          "resume": "获准后核实各网关响应头并配置，新请求按原样本验收；历史缺口仍明确保留"})
-    return {"version": 1, "totals": totals, "brand_coverage": coverage, "blockers": blockers, "providers": summaries, "matches": matches, "findings": findings}
+    return {"version": 2, "totals": totals, "brand_coverage": coverage, "blockers": blockers, "providers": summaries,
+            "accounts": account_analysis, "matches": matches, "findings": findings}
 
 
 def atomic_json(path, value):
@@ -316,13 +465,32 @@ def report_html(result, dates, business):
              "唯一关联": p["matched"], "金额与单位": " / ".join(str(v) + " " + k for k, v in p["amounts"].items()) or "未核实",
              "覆盖缺口": "、".join(p["reasons"])} for p in result["brand_coverage"]]
     highlighted = [{"异常": code, "数量": count} for code, count in totals["findings_by_code"].items()]
+    local_rows = [{"账号": a["account_label"], "范围": a["scope"], "调用": a["usage_rows"],
+                   "终态失败": a["unrecovered_terminal_requests"],
+                   "用户费用（coins）": format(a["customer_charge_coins"], '.8f'),
+                   "估算成本（coins）": format(a["estimated_cost_coins"], '.8f'),
+                   "状态": a["verdict"]} for a in result["accounts"]]
+    brand_analysis = [{"上游": p["name"], "昨天本站调用": p["local_usage_rows"],
+                       "时间对齐后调用": p["aligned_local_usage_rows"],
+                       "活跃账号": str(p["used_local_accounts"]) + '/' + str(p["local_accounts"]),
+                       "账单算式核验": p["formula_checked_rows"], "结论": p["verdict"]} for p in result["brand_coverage"]]
+    finance_rows = [{"网关": f["origin"], "异常": f["code"], "笔数": f["rows"],
+                     "候选差额（上游积分）": str(f["difference"])} for f in totals["financial_findings"]]
     body = '<header class="masthead"><h1>每日上游扣费对账</h1><p class="lede">' + esc(dates[0]) + ' 至 ' + esc(dates[1]) + '</p></header>'
     state = "blocked" if result["blockers"] else "completed"
     body += '<main class="report-content" data-report-layout="task" data-report-state="' + state + '" data-report-run="' + esc(dates[1]) + '">'
-    body += '<section id="task-summary"><h2>任务说明</h2><p>每天北京时间20:00运行。当天账单截至采集时刻，另补核前一天完整请求；20点后请求在下一次补核。全部请求含自用与测试。本站估算成本、供应商计费记录、独立余额流水分别记录，不跨币种相加。</p></section>'
+    body += '<section id="task-summary"><h2>任务说明</h2><p>每天北京时间20:00运行，只分析昨天00:00至次日00:00。对照统计按每家上游可查账单的首末时间对齐本站，昨天以外不混入。上游日志没有保留则跳过，不列异常。全部请求含自用与测试。本站估算、上游积分和独立余额流水分别记录。</p></section>'
     body += '<section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li><strong>请求与覆盖：</strong>本站用量 ' + str(totals["all_local_usage_rows"]) + ' 笔，上游API Key用量 ' + str(totals["api_key_usage_rows"]) + ' 笔；取到 ' + str(totals["bill_rows"]) + ' 笔账单，唯一关联本站用量 ' + str(totals["local_requests_with_bill_match"]) + ' 笔。请求匹配覆盖率 ' + format(totals["matched_api_request_percent"], '.2f') + '%。能登录、能取账单与完成逐笔验证分别统计。</li>'
     body += '<li><strong>供应商结果：</strong>' + str(len(collected)) + ' 个登录账号已取账单，' + str(len(failed)) + ' 项未核实。' + daily.table(rows) + '</li>'
+    body += '<li><strong>七家分析结论：</strong>' + daily.table(brand_analysis) + '<p>按上游实际可查时间段对齐本站，未保留日志的时段跳过。具体时间和同区间费用见覆盖明细。账单算式核验不代表已逐笔关联，本站费用与上游积分不直接相减当利润。</p></li>'
+    body += '<li><strong>昨天逐账号：</strong>包括实际有调用、只有错误记录和七家保留但没有调用的账号。其他渠道也列本站用量，不冒充已取得上游账单。' + daily.table(local_rows) + '<p><a href="accounts.csv">下载全部账号分析</a>。终态失败按请求号去重，已通过其他账号成功的重试不再算最终失败。</p></li>'
+    if totals["local_account_risks"]:
+        body += '<li><strong>本站估算提醒：</strong>' + str(totals["account_overview"]["estimated_cost_inversion_accounts"]) + ' 个账号的估算成本高于收费，具体费用已在逐账号表列出。<p>处理办法：核对这些账号的分组倍率与实际供应商账单，再决定是否改价。当前只提示估算风险，不把它当作已证实亏损或上游多扣，不自动修改价格。</p></li>'
     body += '<li><strong>异常线索：</strong>' + (daily.table(highlighted) if highlighted else '未命中已配置规则。') + '<p>多条计费、模型/Token差异和免费加速加价均须结合关联证据判断。普通档价只取同模型、相同长上下文的实样；缺样本不统一除倍数。独立余额流水未验证，不将账单费用字段冒充余额扣款证明。</p></li>'
+    if finance_rows:
+        body += '<li><strong>异常金额：</strong>' + daily.table(finance_rows) + '<p>正差是待确认的多收线索；负差是少收，不能称作多扣。不同规则可能命中同一笔，不能直接把候选差额相加。</p></li>'
+    for f in totals["free_tier_reviews"]:
+        body += '<li><strong>免费加速复算：</strong>该分组 ' + str(f["rows"]) + ' 笔，实际计费 ' + str(f["charged"]) + ' 上游积分。其中 ' + str(f["surcharge_candidate_rows"]) + ' 笔存在加速附加费候选，差额 ' + str(f["candidate_difference"]) + '。去掉已识别的候选附加费后为 ' + str(f["after_removing_identified_surcharge"]) + '。<p>' + esc(f["conclusion"]) + '</p><p>观测倍率：' + esc('、'.join(f["observed_rate_multipliers"])) + '；规则记录的宣传倍率：' + esc(f["advertised_rate"]) + '。后者是否适用于历史消费尚未核实，单独列出，不与附加费候选重复求和。</p></li>'
     body += '<li><strong>处理办法：</strong>精确匹配后逐项复算，未匹配和歧义保留明细；上游会话由脚本验证身份、续期或重新登录并加密复用。登录账号歧义需先确定精确账号；本人认证门由账号本人完成。异常证据供供应商核查，脚本不自动改价或退款。'
     if totals["historical_request_id_gap"]:
         body += '<p><strong>请求关联限制：</strong>' + esc(totals["historical_request_id_gap"]) + '</p>'
@@ -343,12 +511,12 @@ def execute(args):
     output = project / "验证产物/Sub2API-每日调度与扣费报告/上游对账"
     output.mkdir(parents=True, exist_ok=True)
     config = daily.load(HERE / "upstreams.json")
-    day = args.date or datetime.now(TZ).date().isoformat()
-    previous = (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
+    day = analysis_day(args.date)
     skills = daily.skills_root(args.skills_root)
     with (output / ".audit.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = daily.load(args.local_input) if args.local_input else collect_snapshot(day, output, skills, args.ssh, args.refresh)
+        validate_complete_day(current, day)
         if args.metadata_input:
             metadata = daily.load(args.metadata_input)
             if metadata.get("source") != "admin-api-and-independent-db-readback":
@@ -363,21 +531,13 @@ def execute(args):
                     a["supplier_id"], a["schedulable"] = None, False
                 if str(a["id"]) in metadata["supplier_reassignments"]:
                     a["supplier_id"] = str(metadata["supplier_reassignments"][str(a["id"])] )
-        old_path = project / "验证产物/Sub2API-每日调度与扣费报告" / previous / "snapshot.json.gz"
         business = None
         if not args.skip_business:
-            business_result = daily.execute(SimpleNamespace(date=previous, refresh=False, input=str(old_path) if old_path.is_file() else None,
+            business_result = daily.execute(SimpleNamespace(date=day, refresh=False, input=None,
                 output_root=str(project / "验证产物/Sub2API-每日调度与扣费报告"), skills_root=str(skills), ssh=args.ssh))
             business = business_result["report"]
-        old = daily.load(old_path) if old_path.is_file() else collect_snapshot(previous, output, skills, args.ssh, args.refresh)
-        validate_snapshot(current)
-        validate_snapshot(old)
-        if current["date"] != day or old["date"] != previous or stamp(old["end"]) != stamp(current["start"]):
-            raise ValueError("Current and previous windows do not form contiguous dates")
-        # Metadata is current; historical usage bytes and dates remain unchanged.
-        old = {**old, "accounts": current["accounts"], "suppliers": current.get("suppliers", [])}
         providers, issues = provider_inventory(current, config)
-        start, end = old["start"], current["end"]
+        start, end = current["start"], current["end"]
         cache = output / (day + "-上游账单.json")
         cache_key = hashlib.sha256(daily.dump({"providers": providers, "start": start, "end": end, "config": config}).encode()).hexdigest()
         source_bills = daily.load(args.bills_input) if args.bills_input else daily.load(cache) if cache.is_file() else None
@@ -414,21 +574,20 @@ def execute(args):
             atomic_json(cache, bills)
             pending.unlink()
             checkpoint.unlink(missing_ok=True)
-        if bills.get("start") != start or bills.get("end") != end:
-            raise ValueError("Supplier bill window does not match local snapshots")
+        validate_bill_window(bills, start, end)
         active_origins = {p["origin"] for p in providers}
         bills = {**bills, "providers": [p for p in bills["providers"] if p["origin"] in active_origins]}
-        result = reconcile([old, current], bills, config)
+        result = reconcile([current], bills, config)
         result["inventory_issues"] = issues
-        result["window"] = {"start": start, "end": end, "timezone": "Asia/Shanghai", "current_day_complete": current.get("window_kind") != "partial"}
+        result["window"] = {"date": day, "start": start, "end": end, "timezone": "Asia/Shanghai", "current_day_complete": True, "mode": "completed-single-day"}
         dest = output / day
         dest.mkdir(exist_ok=True)
-        for name in ("matches", "findings", "providers"):
+        for name in ("matches", "findings", "providers", "accounts"):
             daily.csv_write(dest / (name + ".csv"), result[name])
         atomic_json(dest / "summary.json", {k: v for k, v in result.items() if k not in ("matches", "findings")})
         atomic_json(dest / "findings.json", result["findings"])
         body = dest / "body.html"
-        body.write_text(report_html(result, [previous, day, str(dest)], business), encoding="utf-8")
+        body.write_text(report_html(result, [day + ' 00:00', stamp(end).astimezone(TZ).strftime('%Y-%m-%d 00:00'), str(dest)], business), encoding="utf-8")
         candidate = dest / ".index-next.html"
         candidate.unlink(missing_ok=True)
         tool = skills / "html-report/scripts/report.py"
@@ -455,11 +614,11 @@ def execute(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", default=str(daily.ROOT))
-    parser.add_argument("--date")
+    parser.add_argument("--date", help="Complete Asia/Shanghai calendar day; defaults to yesterday")
     parser.add_argument("--skills-root")
     parser.add_argument("--ssh", default="debian@147.135.37.51:22")
     parser.add_argument("--refresh", action="store_true")
-    parser.add_argument("--local-input", help="Use a sanitized current-day snapshot")
+    parser.add_argument("--local-input", help="Use a sanitized complete single-day snapshot")
     parser.add_argument("--bills-input", help="Use a sanitized exact-window supplier bill snapshot")
     parser.add_argument("--skip-business", action="store_true", help="Only reconcile upstream; business report is separate")
     parser.add_argument("--retry-unverified", action="store_true", help="Reuse completed exact-window bills and retry only failed supplier accounts")

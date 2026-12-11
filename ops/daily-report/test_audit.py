@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime
 from decimal import Decimal
 import importlib.util
 from pathlib import Path
@@ -83,6 +84,85 @@ class AuditTests(unittest.TestCase):
              "accounts": [{"id": 3, "type": "apikey", "supplier_id": "2", "base_origin": "https://old.example"}]}
         p, _ = audit.provider_inventory(d, {"active_supplier_ids": [1], "excluded_origins": ["https://old.example"]})
         self.assertEqual([x["supplier_id"] for x in p], ["1"])
+
+    def test_yesterday_uses_shanghai_not_host_calendar_and_rejects_unfinished_dates(self):
+        now = datetime.fromisoformat('2026-12-10T18:00:00+00:00')
+        self.assertEqual(audit.analysis_day(now=now), '2026-12-10')
+        self.assertEqual(audit.analysis_day('2026-12-09', now=now), '2026-12-09')
+        for day in ('2026-12-11', '2026-12-12'):
+            with self.assertRaisesRegex(ValueError, 'completed'):
+                audit.analysis_day(day, now=now)
+
+    def test_complete_single_day_rejects_partial_snapshot_and_wrong_date(self):
+        d, _ = self.fixture()
+        d.update(schema_version=1, timezone='Asia/Shanghai', coverage={'sql_read_only': 'on'},
+                 db_snapshot=[{'usage_count': 1, 'error_count': 0}])
+        audit.validate_complete_day(d, '2026-12-10')
+        with self.assertRaises(ValueError):
+            audit.validate_complete_day(d, '2026-12-09')
+        d['end'] = '2026-12-10T23:43:00+08:00'
+        with self.assertRaisesRegex(ValueError, 'complete single-day'):
+            audit.validate_complete_day(d, '2026-12-10')
+
+    def test_bill_cutoff_is_exclusive_even_with_claimed_correct_envelope(self):
+        d, b = self.fixture()
+        b.update(start=d['start'], end=d['end'])
+        audit.validate_bill_window(b, d['start'], d['end'])
+        b['providers'][0]['rows'][0]['created_at'] = d['end']
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            audit.validate_bill_window(b, d['start'], d['end'])
+
+    def test_account_analysis_keeps_zero_rate_and_uses_explicit_fallback(self):
+        d, b = self.fixture()
+        d['usage'][0].update(account_stats_cost='0.05', total_cost='0.04', account_rate_multiplier='0')
+        r = audit.reconcile([d], b, {})
+        self.assertEqual(r['accounts'][0]['estimated_cost_coins'], Decimal('0'))
+        d['usage'][0].update(account_stats_cost=None, account_rate_multiplier=None)
+        self.assertEqual(audit.reconcile([d], b, {})['accounts'][0]['estimated_cost_coins'], Decimal('0.04'))
+        self.assertIsNone(r['accounts'][0]['supplier_actual_cost'])
+
+    def test_retained_idle_accounts_are_shown_but_other_idle_channels_are_not_invented(self):
+        d, b = self.fixture()
+        d['accounts'] += [{'id': 4, 'type': 'apikey', 'base_origin': 'https://billing.example'},
+                          {'id': 5, 'type': 'oauth'}]
+        r = audit.reconcile([d], b, {})
+        self.assertEqual({x['account_id'] for x in r['accounts']}, {3, 4})
+        self.assertEqual(r['totals']['account_overview']['idle_api_key_accounts'], 1)
+
+    def test_account_failover_success_prevents_false_final_failure(self):
+        d, b = self.fixture()
+        d['errors'] = [{'id': 1, 'account_id': 4, 'request_id': 'client:request-1', 'status_code': 503,
+                        'created_at': d['usage'][0]['created_at']}]
+        d['accounts'].append({'id': 4, 'type': 'apikey', 'base_origin': 'https://billing.example'})
+        r = audit.reconcile([d], b, {})
+        self.assertEqual(next(a for a in r['accounts'] if a['account_id'] == 4)['unrecovered_terminal_requests'], 0)
+
+    def test_component_gap_is_separate_from_multiplier_overcharge(self):
+        d, b = self.fixture()
+        b['providers'][0]['rows'][0].update(input_cost='0.001', output_cost='0.002', cache_creation_cost='0',
+            cache_read_cost='0', total_cost='0.004', rate_multiplier='0.1', actual_cost='0.0004')
+        r = audit.reconcile([d], b, {})
+        gaps = [x for x in r['findings'] if x['code'] == 'COMPONENT_SUM_MISMATCH']
+        self.assertEqual(gaps[0]['component_charge_gap'], Decimal('0.0001'))
+        self.assertFalse(any(x['code'] == 'MULTIPLIER_MISMATCH' for x in r['findings']))
+
+    def test_upstream_empty_history_is_skipped_not_anomaly(self):
+        d, b = self.fixture()
+        b['providers'][0]['rows'] = []
+        r = audit.reconcile([d], b, {})
+        self.assertEqual(r['providers'][0]['alignment_status'], 'skipped_no_logs')
+        self.assertEqual(r['findings'], [])
+        self.assertEqual(r['totals']['aligned_api_key_usage_rows'], 0)
+        self.assertIn('跳过', r['brand_coverage'][0]['verdict'])
+
+    def test_upstream_time_window_excludes_local_rows_outside_available_logs(self):
+        d, b = self.fixture()
+        d['usage'] += [{**d['usage'][0], 'id': 11, 'created_at': '2026-12-10T07:59:59+08:00'},
+                       {**d['usage'][0], 'id': 12, 'created_at': '2026-12-10T08:00:01+08:00'}]
+        r = audit.reconcile([d], b, {})
+        self.assertEqual(r['totals']['api_key_usage_rows'], 3)
+        self.assertEqual(r['totals']['aligned_api_key_usage_rows'], 1)
+        self.assertEqual(r['providers'][0]['aligned_local_charge_coins'], Decimal('0.02'))
 
 
 if __name__ == "__main__":

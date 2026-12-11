@@ -74,3 +74,13 @@ test('human authentication gate never sends the saved password; existing session
     assert.equal((await getSession(args)).action,'reused');
   }finally{f.close();}
 });
+test('one complete Shanghai day sends the same inclusive start/end date, never today',()=>{
+  const start='2026-12-10T00:00:00+08:00',end='2026-12-11T00:00:00+08:00';
+  const r=readSub2(host,{access_token:'x'},start,end,(_origin,path)=>{
+    if(path.startsWith('/api/v1/groups'))return{data:{data:[]}};
+    const q=new URL(host+path).searchParams;
+    assert.equal(q.get('start_date'),'2026-12-10');assert.equal(q.get('end_date'),'2026-12-10');
+    return{data:{data:{total:2,items:[{id:1,created_at:'2026-12-10T23:59:59+08:00'},{id:2,created_at:end}]}}};
+  });
+  assert.equal(r.rows.length,1);assert.equal(r.rows[0].id,1);
+});
