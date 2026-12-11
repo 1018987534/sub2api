@@ -161,7 +161,17 @@ export interface MonitorMatrixBucket {
   health: MonitorHealth
 }
 
+export interface MonitorAccountStability {
+  rate: number | null
+  has_samples: boolean
+  reliable: boolean
+  window_hours: number
+  mixed_windows: boolean
+}
+
 export interface MonitorMatrixRow {
+  /** Current home-dashboard account stability; independent of the selected chart range. */
+  stability?: MonitorAccountStability | null
   platform: string
   group_id?: number
   group_name?: string

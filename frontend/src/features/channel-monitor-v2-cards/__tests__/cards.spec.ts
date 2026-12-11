@@ -35,7 +35,7 @@ describe('independent V2 cards', () => {
     const metrics = { ...row.metrics, request_count: 0, success_requests: 0, cache_rate_denominator: 0 }
     const bucket = { bucket_start: new Date(now).toISOString(), health, metrics }
     const wrapper = mount(GroupMonitorCard, { props: { row: { ...row, health, metrics, buckets: [bucket] }, now, countdown: 30 }, global: { stubs: { PlatformIcon: true } } })
-    expect(wrapper.findAll('.metric dd').map(node => node.text())).toEqual(['85.3%', '98.0%', '2.1s'])
+    expect(wrapper.findAll('.metric dd').map(node => node.text())).toEqual(['85.3%', '98.0%', '2.1s', '待统计'])
     expect(wrapper.find('.state-pill').text()).toBe('样本不足')
     expect(wrapper.findAll('.history-bar').at(-1)!.classes()).toContain('bg-gray-300')
     expect(wrapper.findAll('.history-bar').at(-1)!.attributes('style')).toContain('100%')
@@ -50,7 +50,8 @@ describe('independent V2 cards', () => {
     const metrics = { ...row.metrics, has_requests: false, has_cache_tokens: false, error_rate: 0, cache_rate: 0 }
     const health = { ...row.health, overall: 'unknown' as const }
     const wrapper = mount(GroupMonitorCard, { props: { row: { ...row, metrics, health, buckets: [{ bucket_start: new Date(now).toISOString(), metrics, health }] }, now, countdown: 30 }, global: { stubs: { PlatformIcon: true } } })
-    expect(wrapper.findAll('.metric dd').every(node => node.text() !== '—')).toBe(true)
+    expect(wrapper.findAll('.metric dd').slice(0, 3).every(node => node.text() !== '—')).toBe(true)
+    expect(wrapper.get('[data-metric="stability"] dd').text()).toBe('待统计')
     expect(wrapper.find('.state-pill').text()).toBe('正常')
     expect(wrapper.get('.passive-section > div:first-child > span').text()).toBe('近 18 个时间区间')
     expect(wrapper.get('.passive-track').attributes('aria-label')).toBe('用量历史')

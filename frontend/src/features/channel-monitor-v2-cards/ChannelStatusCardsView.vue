@@ -6,7 +6,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 px-5 py-3 text-xs dark:border-dark-600">
      <div class="flex flex-wrap items-center gap-2">
       <button v-for="period in periods" :key="period" class="rounded-lg px-3 py-1.5 font-semibold" :class="range === period ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300' : 'text-gray-500'" :aria-pressed="range === period" @click="range = period">{{ period }}</button>
-      <span class="border-l border-gray-300 pl-3 text-gray-500 dark:border-dark-600">V2 被动用量 · 缓存率与可用率</span>
+      <span class="border-l border-gray-300 pl-3 text-gray-500 dark:border-dark-600">V2 被动用量 · 缓存率与可用率 · 稳定性采用首页账号统计</span>
      </div>
      <span v-if="summary" class="text-gray-500 dark:text-gray-400">
       可用率 {{ availabilityPercent(summary.metrics, summary.simulated ? 2 : 1) }} · 缓存率 {{ cachePercent(summary.metrics) }}

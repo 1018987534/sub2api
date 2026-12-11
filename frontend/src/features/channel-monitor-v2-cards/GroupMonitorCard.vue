@@ -7,10 +7,11 @@
    </div>
    <span class="state-pill" :class="display.health.overall">{{ healthLabels[display.health.overall] }}</span>
   </header>
-  <dl class="mt-5 grid grid-cols-3 gap-2">
+  <dl class="mt-5 grid grid-cols-2 gap-2">
    <div class="metric"><dt>缓存率</dt><dd>{{ cachePercent(display.metrics) }}</dd></div>
    <div class="metric"><dt>可用率</dt><dd :class="{ 'text-emerald-500': display.health.overall === 'healthy' }">{{ availabilityPercent(display.metrics, display.simulated ? 2 : 1) }}</dd></div>
    <div class="metric"><dt>首 TOKEN</dt><dd>{{ latency(display.metrics) }}</dd></div>
+   <div class="metric" data-metric="stability" :title="stabilityTitle"><dt>稳定性</dt><dd :class="{ 'text-emerald-500': stabilityRate !== null && row.stability?.reliable && stabilityRate >= 0.95 }">{{ stabilityRate === null ? '待统计' : (stabilityRate * 100).toFixed(1) + '%' }}</dd><span v-if="stabilityRate !== null && !row.stability?.reliable" class="text-[10px] text-amber-600 dark:text-amber-400">样本不足</span></div>
   </dl>
   <div class="passive-section mt-auto border-t border-white/70 pt-3 dark:border-dark-700/60">
    <div class="mb-2 flex justify-between text-[10px] font-semibold uppercase tracking-widest text-gray-400"><span>近 {{ display.buckets.length }} 个时间区间</span><span>{{ countdown }}S 后刷新</span></div>
@@ -69,6 +70,16 @@ import IntelligenceTimelineRow from './IntelligenceTimelineRow.vue'
 import { INTELLIGENCE_CAPTION } from './constants'
 import { healthLabels, statusLabels, groupMultiplier, availabilityPercent, cachePercent, latency, platformName, platformIconClass, platformBadgeClass, passiveColor, barHeight } from './presentation'
 const props = withDefaults(defineProps<{ row: MonitorMatrixRow; records?: IntelligenceRecord[]; probeMetadata?: IntelligenceMetadata; models?: IntelligenceModelTimeline[]; now: number; countdown: number; timelineLength?: number; bucketSeconds?: number; windowEnd?: string }>(), { timelineLength: 18, bucketSeconds: 300 })
+const stabilityRate = computed(() => {
+ const value = props.row.stability
+ return value?.has_samples && value.rate != null && Number.isFinite(value.rate) && value.rate >= 0 && value.rate <= 1 ? value.rate : null
+})
+const stabilityTitle = computed(() => {
+ if (props.row.platform !== 'openai') return '暂无账号稳定率统计；不以可用率代替稳定性。'
+ const value = props.row.stability
+ const window = value?.mixed_windows ? '各账号近 6/24 小时窗口' : value?.window_hours ? '近 ' + value.window_hours + ' 小时' : '近 6 小时，不足 20 个有效样本时使用 24 小时'
+ return '复用首页账号稳定率：成功次数 ÷（成功次数 + 应计失败次数），按分组账号样本数加权；' + window + '；与用量时间范围独立。' + (stabilityRate.value === null ? '暂无有效样本，待统计。' : !value?.reliable ? '有效样本不足 20 次。' : '')
+})
 const selectedRecord = ref<IntelligenceRecord | null>(null)
 const recordDetail = ref<IntelligenceRecordDetail | null>(null)
 const detailLoading = ref(false), detailError = ref(false)
