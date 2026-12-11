@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/intelligence"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -68,9 +69,9 @@ func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyR
 		h.recovery = intelligence.NewRecoveryRunner(recoveryStore, gateway, h.recoveryConfig)
 	}
 	if cfg.IsControl() && os.Getenv("INTELLIGENCE_CHECKS_DISABLE_RUNNER") != "1" {
-		h.runner.Start()
+		releasecontrol.Start("IntelligenceRunner", h.runner.Start)
 		if h.recovery != nil {
-			h.recovery.Start()
+			releasecontrol.Start("IntelligenceRecovery", h.recovery.Start)
 		}
 	}
 	return h

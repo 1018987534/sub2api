@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 )
 
 // GroupAutoRateChange records only committed price changes, never credentials.
@@ -123,7 +124,7 @@ func ProvideGroupAutoRateService(repo GroupRepository, invalidator APIKeyAuthCac
 	writer, _ := repo.(GroupAutoRateRepository)
 	svc := NewGroupAutoRateService(writer, invalidator)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("GroupAutoRate", svc.Start)
 	}
 	return svc
 }

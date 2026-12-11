@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"github.com/google/uuid"
 	"golang.org/x/net/http/httpguts"
 	"golang.org/x/sync/errgroup"
@@ -467,7 +468,7 @@ func ProvideOllamaCloudUsageService(
 	svc.lockCache = lockCache
 	svc.db = db
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("OllamaCloudUsage", svc.Start)
 	}
 	return svc
 }

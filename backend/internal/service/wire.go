@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
@@ -112,7 +113,7 @@ func ProvideBatchImageModelPricingResolver(resolver *ModelPricingResolver) *Batc
 func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo AccountRepository, cfg *config.Config) *BatchImageCleanupService {
 	svc := NewBatchImageCleanupService(repo, accountRepo, cfg)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideBatchImageCleanupService", svc.Start)
 	}
 	return svc
 }
@@ -154,7 +155,7 @@ func ProvideTokenRefreshService(
 	svc.SetRefreshPolicy(DefaultBackgroundRefreshPolicy())
 	svc.SetAccountRuntimeBlocker(runtimeBlocker)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideTokenRefreshService", svc.Start)
 	}
 	return svc
 }
@@ -229,7 +230,7 @@ func ProvideOpenAIQuotaAutoResetService(
 		settingService,
 		leaderLock,
 	)
-	service.Start()
+	releasecontrol.Start("ProvideOpenAIQuotaAutoResetService", service.Start)
 	return service
 }
 
@@ -347,7 +348,7 @@ func ProvideCNProviderBalanceCheckService(
 		minutes = cfg.Gateway.CNProviders.BalanceCheckIntervalMinutes
 	}
 	svc := NewCNProviderBalanceCheckService(accountRepo, balanceService, quotaService, cfg, time.Duration(minutes)*time.Minute)
-	svc.Start()
+	releasecontrol.Start("ProvideCNProviderBalanceCheckService", svc.Start)
 	return svc
 }
 
@@ -403,7 +404,7 @@ func ProvideDashboardAggregationService(repo DashboardAggregationRepository, tim
 	svc.settingRepo = settingRepo
 	svc.SetLeaderLock(lockCache, db)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideDashboardAggregationService", svc.Start)
 	}
 	return svc
 }
@@ -412,7 +413,7 @@ func ProvideDashboardAggregationService(repo DashboardAggregationRepository, tim
 func ProvideUsageCleanupService(repo UsageCleanupRepository, timingWheel *TimingWheelService, dashboardAgg *DashboardAggregationService, cfg *config.Config) *UsageCleanupService {
 	svc := NewUsageCleanupService(repo, timingWheel, dashboardAgg, cfg)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideUsageCleanupService", svc.Start)
 	}
 	return svc
 }
@@ -421,7 +422,7 @@ func ProvideUsageCleanupService(repo UsageCleanupRepository, timingWheel *Timing
 func ProvideAccountExpiryService(accountRepo AccountRepository, cfg *config.Config) *AccountExpiryService {
 	svc := NewAccountExpiryService(accountRepo, time.Minute)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideAccountExpiryService", svc.Start)
 	}
 	return svc
 }
@@ -434,7 +435,7 @@ func ProvideOpenAICodexVersionSyncService(
 	githubClient GitHubReleaseClient,
 ) *OpenAICodexVersionSyncService {
 	svc := NewOpenAICodexVersionSyncService(settingRepo, settingService, githubClient, openAICodexVersionSyncInterval)
-	svc.Start()
+	releasecontrol.Start("ProvideOpenAICodexVersionSyncService", svc.Start)
 	return svc
 }
 
@@ -446,7 +447,7 @@ func ProvideClaudeCodeVersionSyncService(
 	githubClient GitHubReleaseClient,
 ) *ClaudeCodeVersionSyncService {
 	svc := NewClaudeCodeVersionSyncService(settingRepo, settingService, githubClient, claudeCodeVersionSyncInterval)
-	svc.Start()
+	releasecontrol.Start("ProvideClaudeCodeVersionSyncService", svc.Start)
 	return svc
 }
 
@@ -454,7 +455,7 @@ func ProvideClaudeCodeVersionSyncService(
 func ProvideProxyExpiryService(proxyRepo ProxyRepository, cfg *config.Config) *ProxyExpiryService {
 	svc := NewProxyExpiryService(proxyRepo, time.Minute)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideProxyExpiryService", svc.Start)
 	}
 	return svc
 }
@@ -466,7 +467,7 @@ func ProvideSubscriptionExpiryService(userSubRepo UserSubscriptionRepository, se
 	svc.SetNotificationEmailService(notificationEmailService)
 	svc.SetLeaderLock(lockCache, db)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideSubscriptionExpiryService", svc.Start)
 	}
 	return svc
 }
@@ -491,8 +492,11 @@ func ProvideDeferredService(accountRepo AccountRepository, timingWheel *TimingWh
 // ProvideConcurrencyService creates ConcurrencyService and starts slot cleanup worker.
 func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountRepository, cfg *config.Config) *ConcurrencyService {
 	svc := NewConcurrencyService(cache)
-	if err := svc.CleanupStaleProcessSlots(context.Background()); err != nil {
-		logger.LegacyPrintf("service.concurrency", "Warning: startup cleanup stale process slots failed: %v", err)
+	// A new overlap process must never erase the old process's live leases.
+	if !releasecontrol.Overlap() {
+		if err := svc.CleanupStaleProcessSlots(context.Background()); err != nil {
+			logger.LegacyPrintf("service.concurrency", "Warning: startup cleanup stale process slots failed: %v", err)
+		}
 	}
 	if cfg != nil {
 		svc.SetAccountLoadBatchCacheTTL(time.Duration(cfg.Gateway.Scheduling.LoadBatchCacheTTLMS) * time.Millisecond)
@@ -522,7 +526,7 @@ func ProvideSchedulerSnapshotService(
 ) *SchedulerSnapshotService {
 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg)
 	svc.SetLeaderLock(leaderLock, db)
-	svc.Start()
+	releasecontrol.Start("ProvideSchedulerSnapshotService", svc.Start)
 	return svc
 }
 
@@ -572,7 +576,7 @@ func ProvideOpsMetricsCollector(
 ) *OpsMetricsCollector {
 	collector := NewOpsMetricsCollector(opsRepo, settingRepo, accountRepo, concurrencyService, db, redisClient, cfg)
 	if controlPlaneEnabled(cfg) {
-		collector.Start()
+		releasecontrol.Start("ProvideOpsMetricsCollector", collector.Start)
 	}
 	return collector
 }
@@ -587,7 +591,7 @@ func ProvideOpsAggregationService(
 ) *OpsAggregationService {
 	svc := NewOpsAggregationService(opsRepo, settingRepo, db, redisClient, cfg)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideOpsAggregationService", svc.Start)
 	}
 	return svc
 }
@@ -603,7 +607,7 @@ func ProvideOpsAlertEvaluatorService(
 ) *OpsAlertEvaluatorService {
 	svc := NewOpsAlertEvaluatorService(opsService, opsRepo, emailService, redisClient, cfg, proxyRepo)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideOpsAlertEvaluatorService", svc.Start)
 	}
 	return svc
 }
@@ -624,7 +628,7 @@ func ProvideOpsCleanupService(
 ) *OpsCleanupService {
 	svc := NewOpsCleanupService(opsRepo, db, redisClient, cfg, channelMonitorSvc, settingRepo)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideOpsCleanupService", svc.Start)
 	}
 	if opsService != nil {
 		opsService.SetCleanupReloader(svc)
@@ -683,7 +687,7 @@ func ProvideSystemOperationLockService(repo IdempotencyRepository, cfg *config.C
 func ProvideIdempotencyCleanupService(repo IdempotencyRepository, cfg *config.Config) *IdempotencyCleanupService {
 	svc := NewIdempotencyCleanupService(repo, cfg)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideIdempotencyCleanupService", svc.Start)
 	}
 	return svc
 }
@@ -691,7 +695,7 @@ func ProvideIdempotencyCleanupService(repo IdempotencyRepository, cfg *config.Co
 // ProvideGeminiCachedContentService creates GeminiCachedContentService and starts its mutation recovery loop.
 func ProvideGeminiCachedContentService(repo GeminiCachedContentRepository, compat *GeminiMessagesCompatService, cfg *config.Config) *GeminiCachedContentService {
 	svc := NewGeminiCachedContentService(repo, compat, cfg)
-	svc.Start()
+	releasecontrol.Start("ProvideGeminiCachedContentService", svc.Start)
 	return svc
 }
 
@@ -713,7 +717,7 @@ func ProvideScheduledTestRunnerService(
 ) *ScheduledTestRunnerService {
 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideScheduledTestRunnerService", svc.Start)
 	}
 	return svc
 }
@@ -728,7 +732,7 @@ func ProvideOpsScheduledReportService(
 ) *OpsScheduledReportService {
 	svc := NewOpsScheduledReportService(opsService, userService, emailService, redisClient, cfg)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideOpsScheduledReportService", svc.Start)
 	}
 	return svc
 }
@@ -780,7 +784,7 @@ func ProvideBackupService(
 	svc := NewBackupService(settingRepo, cfg, encryptor, storeFactory, dumper)
 	svc.SetLeaderLock(lockCache, db)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvideBackupService", svc.Start)
 	}
 	return svc
 }
@@ -1059,7 +1063,7 @@ func ProvideUsageBillingRepository(lanes *UsageBillingLaneCombiner) UsageBilling
 // ProvideUserPlatformQuotaUsageFlusher 创建并启动 UserPlatformQuotaUsageFlusher。
 func ProvideUserPlatformQuotaUsageFlusher(cfg *config.Config, cache BillingCache, quotaRepo UserPlatformQuotaRepository, tw *TimingWheelService) *UserPlatformQuotaUsageFlusher {
 	svc := NewUserPlatformQuotaUsageFlusher(cfg, cache, quotaRepo, tw)
-	svc.Start()
+	releasecontrol.Start("ProvideUserPlatformQuotaUsageFlusher", svc.Start)
 	return svc
 }
 
@@ -1088,7 +1092,7 @@ func ProvidePaymentOrderExpiryService(paymentSvc *PaymentService, lockCache Lead
 	svc := NewPaymentOrderExpiryService(paymentSvc, 60*time.Second)
 	svc.SetLeaderLock(lockCache, db)
 	if controlPlaneEnabled(cfg) {
-		svc.Start()
+		releasecontrol.Start("ProvidePaymentOrderExpiryService", svc.Start)
 	}
 	return svc
 }
@@ -1127,7 +1131,7 @@ func ProvideChannelMonitorRunner(
 		svc.SetQuotaFetcher(quotaFetcher)
 	}
 	if controlPlaneEnabled(cfg) {
-		r.Start()
+		releasecontrol.Start("ProvideChannelMonitorRunner", r.Start)
 	}
 	return r
 }
@@ -1157,7 +1161,7 @@ func ProvideChannelMonitorV2Aggregator(repo ChannelMonitorV2Repository, db *sql.
 	if !controlPlaneEnabled(cfg) || os.Getenv("CHANNEL_MONITOR_V2_DISABLE_AGGREGATOR") == "1" {
 		return aggregator
 	}
-	aggregator.Start()
+	releasecontrol.Start("ProvideChannelMonitorV2Aggregator", aggregator.Start)
 	return aggregator
 }
 

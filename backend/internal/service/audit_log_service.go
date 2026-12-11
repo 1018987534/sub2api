@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -53,9 +54,12 @@ func (s *AuditLogService) Start() {
 	if s == nil || s.repo == nil {
 		return
 	}
-	s.wg.Add(2)
+	s.wg.Add(1)
 	go s.runWriter()
-	go s.runRetentionLoop()
+	releasecontrol.Start("AuditLogRetention", func() {
+		s.wg.Add(1)
+		go s.runRetentionLoop()
+	})
 }
 
 // Stop 停止服务并尽量落盘队列中剩余记录。

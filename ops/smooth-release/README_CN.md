@@ -1,0 +1,38 @@
+# OVH 平滑发布
+
+本工具不调用应用重启。候选进程先提供完整控制 API，但不执行全局后台任务；旧实例继续负责后台任务及已有连接。入口只 reload 到已预热候选。旧连接全部自然结束并经过至少60秒观察后，执行已审查的数据清理，停止已排空旧进程，再通过私有 Unix socket 激活新进程的后台任务。
+
+## 边界
+
+- 保留同一 PostgreSQL、Redis 和原入口鉴权；不备份、重启或重建数据容器。
+- 候选跳过单实例启动时“删除其他进程并发槽位”的清理，已有并发额度继续共享；过期槽位仍按原 TTL 回收。
+- API Key 鉴权、账户调度、计费、请求本地队列、审计写入、缓存失效订阅和安全审查照常工作。定时检查、恢复、全局消费者、批量任务等延迟到交接。
+- 预热只允许暂缓迁移266这一项已审查的数据清理；未知待迁移项和任何 checksum 不符都拒绝启动。旧连接排空前不清理目录数据。
+- 已启用插件时预检拒绝，须先设计插件运行态交接；不在缺少插件进程的候选上接正式流量。
+- 无限长 WS 不强杀。finish 返回 draining 时继续观察，旧实例及其任务保持运行。rollback 仅把新连接切回仍运行的旧实例，不杀候选在途连接。
+- 激活标记逐字绑定提交，原子写入并同步文件及目录；重启后仍以已激活状态启动。此标记不是对旧进程排空的替代证明。
+
+## 执行顺序
+
+使用干净正式main、独立读回的完整cdy/main提交，以及同提交的嵌入前端linux/amd64制品。scripts/verify_release_artifact.sh 在stage之前执行。
+
+    python3 release.py preflight --output PREFLIGHT.json
+    python3 release.py stage --repo MAIN --commit FULL_SHA --binary BINARY --output STAGE.json
+    python3 release.py status --commit FULL_SHA
+    python3 release.py switch --repo MAIN --commit FULL_SHA --output SWITCH.json
+    python3 release.py finish --commit FULL_SHA --output FINISH.json
+
+阶段状态位于服务器/etc/sub2api-releases/FULL_SHA/state.json；完成后active.json指向当前容器、受保护端口和提交。原挂载文件、原容器和逐字Nginx回退保留，不覆盖旧程序。执行结果不明先status和独立运行态核验，不重放stage或重启应用。
+
+## 验证
+
+- Python状态机测试：python3 -m unittest discover -s ops/smooth-release -p test_release.py
+- Go候选隔离、失败重试、并发激活及重启持久性：go test -race ./internal/pkg/releasecontrol
+- 同输入启动租约对照：TestReleaseOverlapMustKeepOldProcessSlots，旧版清理1次，新版0次。
+- transport_probe.go使用独立Nginx、两个内存夹具，在连续HTTP、长SSE和多轮WS中切换及热回退。它不触及正式Nginx配置、数据库或收费推理。不能把夹具验收写成真实收费模型验收。
+- 生产另外核对候选真实路由、模型目录、静态资源、自然请求实例标识、旧连接数、任务交接、目录字段不再写入以及数据容器身份不变。新实例ID带发布提交后缀，入口节点ID保持原值。
+
+## 回退
+
+旧实例仍运行且候选尚未激活后台任务时，可调用rollback。候选接收过的在途请求仍留在候选，不透明重放。旧实例已退出后不再称热回退：须核对兼容性与账务状态，另做冷启动恢复；程序回退不会还原schema。
+

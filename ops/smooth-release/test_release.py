@@ -1,0 +1,48 @@
+import importlib.util,json,tempfile,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+spec=importlib.util.spec_from_file_location("smooth_remote",Path(__file__).with_name("remote.py"));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+
+class ReleaseTests(unittest.TestCase):
+ def test_origin_rewrite_is_exact_not_a_port_prefix(self):
+  raw=b"proxy_pass http://127.0.0.1:8080/api; proxy_pass http://127.0.0.1:80801;"
+  self.assertEqual(m.replace_origin(raw,b"http://127.0.0.1:8080",b"http://127.0.0.1:18182"),b"proxy_pass http://127.0.0.1:18182/api; proxy_pass http://127.0.0.1:80801;")
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+  self.conf=self.root/"site.conf";self.original=b"server { location / {proxy_pass http://127.0.0.1:8080; proxy_set_header Upgrade $http_upgrade;} }\n";self.conf.write_bytes(self.original)
+  self.s={"root":str(self.root),"old_port":8080,"port":18182,"nginx_sources":[str(self.conf)],"phase":"warmed","old_name":"old","name":"candidate","switch_started":time.time()-120}
+ def test_switch_and_exact_hot_rollback_preserve_proxy_headers(self):
+  with patch.object(m,"run",return_value="") as run:
+   m.rewrite_nginx(self.s,True);self.assertEqual(self.conf.read_bytes(),self.original.replace(b":8080",b":18182"));m.rewrite_nginx(self.s,False);self.assertEqual(self.conf.read_bytes(),self.original)
+   self.assertFalse(any("restart" in c.args[0] or "stop" in c.args[0] for c in run.call_args_list))
+ def test_rollback_refuses_concurrent_configuration(self):
+  with patch.object(m,"run",return_value=""):
+   m.rewrite_nginx(self.s,True);self.conf.write_bytes(self.conf.read_bytes()+b"# concurrent\n")
+   with self.assertRaisesRegex(RuntimeError,"concurrently"):m.rewrite_nginx(self.s,False)
+ def test_switch_failed_config_restores_old_without_restart(self):
+  calls=[]
+  def run(args,data=None):
+   calls.append(args)
+   if len(calls)==1:raise RuntimeError("invalid nginx fixture")
+   return ""
+  with patch.object(m,"warm"),patch.object(m,"current",return_value=("old",8080)),patch.object(m,"run",side_effect=run):
+   with self.assertRaisesRegex(RuntimeError,"invalid nginx"):m.switch(self.s)
+  self.assertEqual(self.conf.read_bytes(),self.original);self.assertFalse(any("docker" in c for c in calls))
+ def test_rollback_does_not_kill_candidate_inflight(self):
+  self.s["phase"]="draining"
+  with patch.object(m,"run",return_value="") as run,patch.object(m,"control",return_value={"passive":True}),patch.object(m,"inspect",return_value={"State":{"Running":True}}),patch.object(m,"data_unchanged"):
+   m.rewrite_nginx(self.s,True);m.rollback(self.s)
+   self.assertEqual(self.conf.read_bytes(),self.original);self.assertFalse(any("stop" in c.args[0] for c in run.call_args_list))
+ def test_active_old_stream_prevents_stop_or_promotion(self):
+  self.s["phase"]="draining"
+  with patch.object(m,"data_unchanged"),patch.object(m,"ready"),patch.object(m,"old_connections",return_value=1),patch.object(m.time,"sleep"),patch.object(m,"control") as control,patch.object(m,"run") as run:
+   result=m.finish(self.s);self.assertEqual(result["phase"],"draining");control.assert_not_called();run.assert_not_called()
+ def test_job_handover_is_prepare_then_stop_then_promote(self):
+  self.s["phase"]="draining";order=[]
+  def control(s,cmd):
+   order.append(cmd);return {"passive":cmd=="prepare","prepared":True,"promoted":cmd=="promote","deferred_jobs":[]}
+  def run(args,data=None):order.append("stop");return ""
+  with patch.object(m,"STATE",self.root/"active.json"),patch.object(m,"data_unchanged"),patch.object(m,"ready"),patch.object(m,"old_connections",return_value=0),patch.object(m.time,"sleep"),patch.object(m,"control",side_effect=control),patch.object(m,"run",side_effect=run),patch.object(m,"inspect",return_value={"State":{"Running":False}}):
+   self.s["commit"]="a"*40;result=m.finish(self.s);self.assertEqual(order,["prepare","stop","promote"]);self.assertEqual(result["state"]["phase"],"complete")
+if __name__=="__main__":unittest.main()
+

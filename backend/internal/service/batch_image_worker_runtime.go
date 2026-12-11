@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 )
 
 type BatchImageWorkerRuntime struct {
@@ -58,7 +59,7 @@ func ProvideBatchImageWorkerRuntime(
 		Limit:      NewBatchImageWorkerOptionsFromConfig(cfg).RecoverLimit,
 	}
 	if controlPlaneEnabled(cfg) {
-		runtime.Start()
+		releasecontrol.Start("BatchImageWorkerRuntime", runtime.Start)
 	}
 	return runtime
 }
