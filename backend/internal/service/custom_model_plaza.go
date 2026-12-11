@@ -6,8 +6,8 @@ import (
 
 const customPlazaSettingPrefix = "custom_model_plaza_price:"
 
-// All prices here are display-only, in USD per million tokens. Nil is unconfigured,
-// not zero. The settings below are never read by billing or channel resolution.
+// Prices are USD per million tokens. Nil is unconfigured, not zero.
+// Legacy records are display-only; billing_enabled pins a complete, exact token SKU.
 type CustomPlazaRates struct {
 	Input         *float64 `json:"input"`
 	Output        *float64 `json:"output"`
@@ -33,14 +33,18 @@ type CustomPlazaModel struct {
 }
 
 type CustomPlazaAdminModel struct {
-	ID            string            `json:"id"`
-	Family        string            `json:"family"`
-	Hidden        bool              `json:"hidden"`
-	GPTCacheFree  bool              `json:"gpt_cache_free"`
-	ContextLimits []int             `json:"context_limits"` // null follows the official schedule; [] is a single manual tier
-	OfficialTiers []CustomPlazaTier `json:"official_tiers"`
-	DefaultTiers  []CustomPlazaTier `json:"default_tiers"`
-	Overrides     []CustomPlazaTier `json:"overrides"`
+	ID                  string            `json:"id"`
+	Family              string            `json:"family"`
+	Hidden              bool              `json:"hidden"`
+	GPTCacheFree        bool              `json:"gpt_cache_free"`
+	ContextLimits       []int             `json:"context_limits"` // null follows the official schedule; [] is a single manual tier
+	OfficialTiers       []CustomPlazaTier `json:"official_tiers"`
+	DefaultTiers        []CustomPlazaTier `json:"default_tiers"`
+	Overrides           []CustomPlazaTier `json:"overrides"`
+	BillingEnabled      bool              `json:"billing_enabled,omitempty"`
+	FastMultiplier      *float64          `json:"fast_multiplier,omitempty"`
+	FlexMultiplier      *float64          `json:"flex_multiplier,omitempty"`
+	UltrafastMultiplier *float64          `json:"ultrafast_multiplier,omitempty"`
 }
 
 type customPlazaCatalogEntry struct {
@@ -89,6 +93,10 @@ type CustomModelPlazaService struct {
 
 func NewCustomModelPlazaService(settings SettingRepository, billing *BillingService) *CustomModelPlazaService {
 	store, _ := settings.(CustomPlazaSettingsRepository)
+	// Wire constructs this service before the HTTP server starts serving.
+	if billing != nil && store != nil {
+		billing.plazaBillingStore = store
+	}
 	return &CustomModelPlazaService{settings: store, billing: billing, resolver: NewModelPricingResolver(nil, billing)}
 }
 
@@ -119,6 +127,11 @@ func (s *CustomModelPlazaService) List(ctx context.Context) ([]CustomPlazaModel,
 }
 
 func (s *CustomModelPlazaService) defaultTiers(ctx context.Context, gpt, seeded bool, model customPlazaCatalogEntry) []CustomPlazaTier {
+	// Reference prices must not recursively resolve their own pinned retail price.
+	// Construct a reference service, rather than copying mutexes/sync.Map.
+	ref := NewBillingService(s.billing.cfg, s.billing.pricingService)
+	ref.fallbackPrices = s.billing.fallbackPrices
+	s = &CustomModelPlazaService{settings: s.settings, billing: ref, resolver: NewModelPricingResolver(nil, ref)}
 	base := CustomPlazaRates{}
 	official := s.billing.pricingService.GetIdentifiedModelPricing(model.priceModel)
 	hasOfficialTokenPrice := official != nil && !official.TokenPricingAbsent

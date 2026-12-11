@@ -30,6 +30,11 @@ export interface CustomPlazaAdminModel {
   official_tiers: CustomPlazaTier[]
   default_tiers: CustomPlazaTier[]
   overrides: CustomPlazaTier[]
+  /** Opt-in exact SKU: one flat price, free cache, no long-context surcharge. */
+  billing_enabled?: boolean
+  fast_multiplier?: number
+  flex_multiplier?: number
+  ultrafast_multiplier?: number
 }
 
 export async function getCustomModelPlaza(): Promise<CustomPlazaModel[]> {
@@ -42,7 +47,7 @@ export async function getCustomModelPlazaAdmin(): Promise<CustomPlazaAdminModel[
   return data
 }
 
-export type CustomPlazaConfig = Pick<CustomPlazaAdminModel, 'id' | 'family' | 'hidden' | 'context_limits'> & { tiers: CustomPlazaTier[] }
+export type CustomPlazaConfig = Pick<CustomPlazaAdminModel, 'id' | 'family' | 'hidden' | 'context_limits' | 'billing_enabled' | 'fast_multiplier' | 'flex_multiplier' | 'ultrafast_multiplier'> & { tiers: CustomPlazaTier[] }
 
 export async function getCustomModelPlazaDefaults(id: string, family: string): Promise<CustomPlazaAdminModel> {
   const { data } = await apiClient.get<CustomPlazaAdminModel>('/admin/custom-model-plaza/defaults', { params: { model: id, family } })

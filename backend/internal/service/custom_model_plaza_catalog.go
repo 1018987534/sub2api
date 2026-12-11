@@ -36,6 +36,11 @@ type CustomPlazaConfig struct {
 	Hidden        bool              `json:"hidden"`
 	ContextLimits []int             `json:"context_limits"`
 	Tiers         []CustomPlazaTier `json:"tiers"`
+	// nil preserves legacy/previous ownership; false is an explicit opt-out.
+	BillingEnabled      *bool    `json:"billing_enabled,omitempty"`
+	FastMultiplier      *float64 `json:"fast_multiplier,omitempty"`
+	FlexMultiplier      *float64 `json:"flex_multiplier,omitempty"`
+	UltrafastMultiplier *float64 `json:"ultrafast_multiplier,omitempty"`
 }
 
 type CustomPlazaPricePatch struct {
@@ -110,12 +115,17 @@ func (s *CustomModelPlazaService) quote(ctx context.Context, config CustomPlazaC
 		}
 	}
 	overrides := config.Tiers
+	if plazaBillingOn(config) {
+		tiers = config.Tiers
+	}
 	if overrides == nil {
 		overrides = []CustomPlazaTier{}
 	}
 	return &CustomPlazaAdminModel{
 		ID: config.ID, Family: config.Family, Hidden: config.Hidden, GPTCacheFree: gpt,
 		ContextLimits: config.ContextLimits, OfficialTiers: official, DefaultTiers: tiers, Overrides: overrides,
+		BillingEnabled: plazaBillingOn(config), FastMultiplier: config.FastMultiplier,
+		FlexMultiplier: config.FlexMultiplier, UltrafastMultiplier: config.UltrafastMultiplier,
 	}
 }
 
@@ -224,6 +234,20 @@ func (s *CustomModelPlazaService) Configure(ctx context.Context, config CustomPl
 	}
 	if !create {
 		config.ID = current.ID
+		if config.BillingEnabled == nil {
+			config.BillingEnabled = current.BillingEnabled
+		}
+		if plazaBillingOn(config) {
+			if config.FastMultiplier == nil {
+				config.FastMultiplier = current.FastMultiplier
+			}
+			if config.FlexMultiplier == nil {
+				config.FlexMultiplier = current.FlexMultiplier
+			}
+			if config.UltrafastMultiplier == nil {
+				config.UltrafastMultiplier = current.UltrafastMultiplier
+			}
+		}
 	}
 	return s.savePlazaConfig(ctx, config, raw)
 }
@@ -247,6 +271,9 @@ func (s *CustomModelPlazaService) PatchPrices(ctx context.Context, patch CustomP
 	}
 	if record.Deleted || (!seeded && raw == nil) {
 		return nil, errCustomPlazaModelNotFound
+	}
+	if plazaBillingOn(record.CustomPlazaConfig) && (patch.MinTokens != 0 || patch.MaxTokens != 0) {
+		return nil, infraerrors.BadRequest("PLAZA_BILLING_FLAT_ONLY", "site billing has a single flat price; edit tier 0/0")
 	}
 	if len(patch.Rates) == 0 {
 		return nil, infraerrors.BadRequest("CUSTOM_PLAZA_INVALID_PRICE", "provide at least one display price field")
@@ -284,6 +311,9 @@ func (s *CustomModelPlazaService) DeleteModel(ctx context.Context, id string) er
 	if record.Deleted || (!seeded && raw == nil) {
 		return errCustomPlazaModelNotFound
 	}
+	if plazaBillingOn(record.CustomPlazaConfig) {
+		return infraerrors.Conflict("PLAZA_BILLING_ACTIVE", "explicitly disable billing ownership before deleting this model")
+	}
 	if seeded {
 		// Prevent a deleted starter model from reappearing at the next read.
 		return s.writePlazaRecord(ctx, record.ID, raw, &plazaRecord{CustomPlazaConfig: CustomPlazaConfig{ID: record.ID}, Deleted: true})
@@ -292,6 +322,9 @@ func (s *CustomModelPlazaService) DeleteModel(ctx context.Context, id string) er
 }
 
 func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config CustomPlazaConfig, before *string) (*CustomPlazaAdminModel, error) {
+	if plazaBillingOn(config) {
+		config = flatFreeCachePlazaConfig(config)
+	}
 	if err := validatePlazaLimits(config.ContextLimits); err != nil {
 		return nil, err
 	}
@@ -307,7 +340,8 @@ func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config Cu
 			return nil, infraerrors.BadRequest("CUSTOM_PLAZA_INVALID_TIER", "unknown or duplicate context tier")
 		}
 		seen[bounds] = true
-		if result.GPTCacheFree && (tier.CacheWrite != nil || tier.CacheWrite1h != nil || tier.CacheWrite12h != nil) {
+		pinnedFreeWrites := plazaBillingOn(config) && tier.CacheWrite != nil && *tier.CacheWrite == 0 && tier.CacheWrite1h != nil && *tier.CacheWrite1h == 0 && tier.CacheWrite12h != nil && *tier.CacheWrite12h == 0
+		if result.GPTCacheFree && !pinnedFreeWrites && (tier.CacheWrite != nil || tier.CacheWrite1h != nil || tier.CacheWrite12h != nil) {
 			return nil, infraerrors.BadRequest("CUSTOM_PLAZA_GPT_CACHE_WRITE", "GPT cache write display prices are fixed at zero")
 		}
 		hasPrice := false
@@ -325,6 +359,11 @@ func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config Cu
 		}
 	}
 	config.Tiers = result.Overrides
+	if plazaBillingOn(config) {
+		if err := validatePlazaBillingConfig(config); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.writePlazaRecord(ctx, config.ID, before, &plazaRecord{CustomPlazaConfig: config}); err != nil {
 		return nil, err
 	}
