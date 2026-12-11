@@ -154,6 +154,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(r['findings'], [])
         self.assertEqual(r['totals']['aligned_api_key_usage_rows'], 0)
         self.assertIn('跳过', r['brand_coverage'][0]['verdict'])
+        self.assertEqual(r['brand_coverage'][0]['amounts'], {})
 
     def test_upstream_time_window_excludes_local_rows_outside_available_logs(self):
         d, b = self.fixture()

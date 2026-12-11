@@ -395,11 +395,12 @@ def reconcile(snapshots, bills, config):
         gaps = [p for p in entries if p["status"] != "collected"]
         amounts = defaultdict(lambda: ZERO)
         for p in verified:
-            amounts[p["currency"]] += p["actual_cost"]
+            if p["bills"]:
+                amounts[p["currency"]] += p["actual_cost"]
         coverage.append({"supplier_id": sid, "name": name, "gateways": len({p["origin"] for p in entries}),
                          "login_accounts_collected": len(verified), "unverified_items": len(gaps),
                          "bill_rows": sum(p["bills"] for p in entries), "matched": sum(p["matched"] for p in entries),
-                         "status": "部分覆盖" if verified and gaps else "已取账单" if verified else "未核实",
+                         "status": "部分覆盖" if verified and gaps else "已取账单" if any(p["bills"] for p in verified) else "无日志，跳过" if verified else "未核实",
                          "reasons": sorted({p.get("reason") or "UNKNOWN" for p in gaps}), "amounts": dict(amounts)})
         brand_accounts = [a for a in scoped_accounts if a["origin"] in {p["origin"] for p in entries}]
         brand_findings = [f for f in findings if f["origin"] in {p["origin"] for p in entries}]
@@ -462,7 +463,7 @@ def report_html(result, dates, business):
     collected = [p for p in result["providers"] if p["status"] == "collected"]
     failed = [p for p in result["providers"] if p["status"] != "collected"]
     rows = [{"上游": p["name"], "网关数": p["gateways"], "状态": p["status"], "账单笔数": p["bill_rows"],
-             "唯一关联": p["matched"], "金额与单位": " / ".join(str(v) + " " + k for k, v in p["amounts"].items()) or "未核实",
+             "唯一关联": p["matched"], "金额与单位": " / ".join(str(v) + " " + k for k, v in p["amounts"].items()) or ("跳过（无日志）" if p["no_log_accounts_skipped"] else "未核实"),
              "覆盖缺口": "、".join(p["reasons"])} for p in result["brand_coverage"]]
     highlighted = [{"异常": code, "数量": count} for code, count in totals["findings_by_code"].items()]
     local_rows = [{"账号": a["account_label"], "范围": a["scope"], "调用": a["usage_rows"],
