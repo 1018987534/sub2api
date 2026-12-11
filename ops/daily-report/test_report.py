@@ -2,6 +2,7 @@ import copy
 from datetime import timedelta
 from decimal import Decimal
 import importlib.util
+from html.parser import HTMLParser
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -36,6 +37,35 @@ def snapshot(rows=None, errors=None):
 
 
 class ReportTests(unittest.TestCase):
+    def test_daily_report_uses_current_task_contract(self):
+        data = snapshot()
+        body = report.report_body(report.analyze(data), data, lambda _: "<nav></nav>")
+        headings = []
+        class Headings(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                self.in_heading = tag == "h2"
+            def handle_data(self, value):
+                if getattr(self, "in_heading", False):
+                    headings.append(value)
+            def handle_endtag(self, tag):
+                if tag == "h2":
+                    self.in_heading = False
+        Headings().feed(body)
+        self.assertEqual(headings, ["任务说明", "完成了什么", "还差什么", "是否需要人工协助或者确认点"])
+        self.assertIn('data-report-layout="task"', body)
+        self.assertIn('data-report-solution-action', body)
+        self.assertIn('data-report-solution-owner', body)
+        self.assertIn('data-report-solution-validation', body)
+        self.assertIn('data-report-solution-status', body)
+        self.assertNotIn('data-report-result', body)
+
+    def test_landing_page_uses_current_contract_and_latest_date(self):
+        body = report.landing_body(["2026-12-08", "2026-12-10"])
+        self.assertIn('data-report-layout="task"', body)
+        self.assertEqual(body.count('<h2>'), 4)
+        self.assertIn('最新一期：<a href="2026-12-10/index.html">', body)
+        self.assertNotIn('data-report-result', body)
+
     def margin_trace_fixture(self):
         data = snapshot([usage(account_stats_cost="0.006", account_rate_multiplier="1")])
         event = {"msg": "billing.service_tier_resolution", "client_request_id": "req-1", "request_id": "local-1",

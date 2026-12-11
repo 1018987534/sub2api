@@ -566,7 +566,8 @@ def report_body(result, data, navigation):
     summary, focus = result["summary"], result["insights"]
     pricing, models = focus["pricing"], focus["scheduling"]
     nav = navigation([{ "label": title, "href": "#" + anchor} for title, anchor in
-                      (("任务说明", "task-summary"), ("完成了什么", "task-completed"), ("还差什么", "task-remaining"), ("是否需要人工协助或者确认点", "task-assistance"))])
+                      (("任务说明", "task-summary"), ("完成了什么", "task-completed"),
+                       ("还差什么", "task-remaining"), ("是否需要人工协助或者确认点", "task-assistance"))])
     main = models[0]
     routing_text = (main["model"] + "：" + str(main.get("service_failures", 0)) + " 个调度或上游终态失败请求，" +
                     "其中调度阶段失败 " + str(main.get("routing_failures", 0)) + " 个，影响 " + str(main["affected_users"]) + " 位用户。")
@@ -589,15 +590,16 @@ def report_body(result, data, navigation):
                     "实际扣费": amount(row["charge_coins"]), "自定义价覆盖": "是" if row["custom_price"] else "否"}
                    for row in pricing["gemini_models"]]
     parts = [nav, '<header class="masthead"><h1>每日调度与定价摘要</h1><p class="lede">' + esc(summary["date"]) + ' · 北京时间全天</p></header>',
-             '<main class="report-content" data-report-layout="task" data-report-state="completed" data-report-run="' + esc(data["date"]) + '"><section id="task-summary"><h2>任务说明</h2>',
-             '<p><strong>调度：</strong>' + esc(routing_text) + '</p><p><strong>定价：</strong>' + esc(pricing_text) +
-             '</p><p>统计范围：已排除自用用户 ' + esc('、'.join(map(str, focus["scope"]["excluded_user_ids"]))) +
+             '<main class="report-content" data-report-layout="task" data-report-state="completed" data-report-purpose="investigation" data-report-run="' + esc(summary["date"]) + '">',
+             '<section id="task-summary"><h2>任务说明</h2><p>总结本日正常用户的主流模型调度、定价风险和实际扣费。本次只读核查，不自动改价或发布。</p>',
+             '<p>统计范围：已排除自用用户 ' + esc('、'.join(map(str, focus["scope"]["excluded_user_ids"]))) +
              ' 的所有分组调用，以及“' + esc('、'.join(focus["scope"]["excluded_group_names"])) +
              '”分组。调度、费用、定价风险和 Gemini 扣费均使用同一范围。</p></section>',
-             '<section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li><p><strong>主流模型调度</strong></p>' + table(model_rows),
+             '<section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li><p><strong>主流模型调度</strong></p>',
+             '<p><strong>调度：</strong>' + esc(routing_text) + '</p><p><strong>定价：</strong>' + esc(pricing_text) +
+             '</p>' + table(model_rows),
              '<p>失败已排除恢复成功的中间错误、已识别的不支持模型和客户端取消。失败率以观测请求为分母，不代表代码 bug 已确认。</p>',
-             '<p><strong>处理：</strong>' + (esc(main["top_failed_group_names"][0]["group"]) + ' 集中 ' + str(main["top_failed_group_names"][0]["failures"]) + ' 次失败，优先核对该组候选过滤和换号分支。' if main["top_failed_group_names"] else '本期未观察到需要优先处理的调度失败。') + '</p>',
-             '<p><strong>估算成本高于收费</strong></p>',
+             '</li><li><p><strong>定价与亏损风险</strong></p><p><strong>估算成本高于收费</strong></p>',
              '<p>这里提示的是估算成本比向用户收的费用高。下表仅统计发生差额的记录，收费、成本和差额均对应同一批记录；金额单位为 coins。</p>']
     if margin_rows:
         parts.extend([
@@ -622,12 +624,30 @@ def report_body(result, data, navigation):
     if pricing["reference_catalog_increase_count"]:
         parts.append('<p><strong>参考目录涨价：</strong>' + str(pricing["reference_catalog_increase_count"]) + ' 个调用型号，需复核供应商成本与本地售价。</p>')
     parts.append('<p>' + ('已与 ' + esc(pricing["comparison_date"]) + ' 的价格记录比较。' if pricing["comparison_date"] else '本期建立对比基线，后续自动提示新增调用及上游倍率上涨。') + '</p>')
-    parts.append('<p><strong>查证明细</strong></p><p>正文只列重点。' +
+    parts.append('<p>查证明细：正文只列重点。' +
                  '<a href="pricing-risks.json">完整价格风险</a> · <a href="model_prices.csv" download>模型单价</a> · ' +
                  '<a href="users.csv" download>用户调度</a> · <a href="model_inventory.csv" download>模型目录</a>' +
-                 '</p></li></ol></section><section id="task-remaining"><h2>还差什么</h2><p>无</p></section>' +
+                 '</p></li>')
+    parts.append('<li data-report-solution data-report-solution-state="proposed"><p><strong>处理建议（尚未实施）</strong></p>' +
+                 '<p data-report-solution-action>怎么处理：有调度阶段失败时，按同一请求核对候选过滤和换号；只有上游服务错误时，先核对供应商故障。成本差额按真实请求对账，区分本站估算与供应商扣款，不直接调低成本倍率。</p>' +
+                 '<p data-report-solution-owner>负责角色：本站调度与计费维护方；供应商扣款由相应上游服务方核实。</p>' +
+                 '<p data-report-solution-validation>怎样验收：同一请求的最终状态、换号记录与用量一致；收费、成本基础价、倍率和供应商账单能逐笔对应。缺日志或账单的部分继续标为未验证。</p>' +
+                 '<p data-report-solution-status>实施状态：本次完成只读核查并给出建议，未执行生产配置、数据或发布变更。</p></li></ol></section>' +
+                 '<section id="task-remaining"><h2>还差什么</h2><p>无</p></section>' +
                  '<section id="task-assistance"><h2>是否需要人工协助或者确认点</h2><p>无</p></section></main>')
     return "".join(parts)
+
+
+def landing_body(dates):
+    latest = esc(dates[-1])
+    links = ''.join('<li><a href="' + esc(value) + '/index.html">' + esc(value) + '</a></li>' for value in reversed(dates))
+    return ('<header class="masthead"><h1>调度与扣费日报</h1></header>' +
+            '<main class="report-content" data-report-layout="task" data-report-state="completed" data-report-run="' + latest + '">' +
+            '<section id="task-summary"><h2>任务说明</h2><p>查看最新一期调度与扣费摘要，按日期查阅历史报告。</p></section>' +
+            '<section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li>最新一期：<a href="' + latest + '/index.html">' + latest + '</a></li>' +
+            '<li>可查阅日期：<ul>' + links + '</ul></li></ol></section>' +
+            '<section id="task-remaining"><h2>还差什么</h2><p>无</p></section>' +
+            '<section id="task-assistance"><h2>是否需要人工协助或者确认点</h2><p>无</p></section></main>')
 
 
 FILES = {"users": "全部用户调度", "model_prices": "逐模型成交单价扣费", "user_models": "用户模型费用明细", "routes": "调度账号与入口分布", "ledger": "逐笔倍率复核", "findings": "异常及修复线索", "configuration_prices": "当前配置价格", "model_inventory": "当前模型目录及无调用模型", "errors": "终态错误分类"}
@@ -820,7 +840,7 @@ def execute(args):
             # when a historical date is regenerated.
             dates = sorted(path.name for path in output.iterdir() if path.is_dir() and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.name) and (path / "index.html").is_file())
             index_body = output / ".index-body.html"
-            index_body.write_text('<header class="masthead"><h1>调度与扣费日报</h1></header><main class="report-content" data-report-layout="task" data-report-state="completed" data-report-run="index"><section id="task-summary"><h2>任务说明</h2><p>查看已生成的经营调度与定价报告。</p></section><section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li><p>最近一期：<a href="' + dates[-1] + '/index.html">' + dates[-1] + '</a></p><ul>' + ''.join('<li><a href="' + value + '/index.html">' + value + '</a></li>' for value in reversed(dates)) + '</ul></li></ol></section><section id="task-remaining"><h2>还差什么</h2><p>无</p></section><section id="task-assistance"><h2>是否需要人工协助或者确认点</h2><p>无</p></section></main>')
+            index_body.write_text(landing_body(dates))
             candidate = output / ".index-next.html"
             if candidate.exists():
                 candidate.unlink()
