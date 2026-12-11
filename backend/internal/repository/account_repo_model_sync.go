@@ -12,38 +12,54 @@ import (
 
 var _ service.AccountModelSyncRepository = (*accountRepository)(nil)
 
-// The ordinary editor holds the row lock here; its model list can be stale.
-func (r *accountRepository) preserveAutomaticModelMapping(ctx context.Context, client *dbent.Client, account *service.Account) error {
-	if !service.AutomaticModelSyncEnabled(account) {
-		return nil
-	}
-	rows, err := client.QueryContext(ctx, `SELECT credentials->'model_mapping' FROM accounts WHERE id=$1`, account.ID)
+// The editor may clear live-mode models. Never restore a stored upstream list.
+func (r *accountRepository) preserveAutomaticModelMapping(_ context.Context, _ *dbent.Client, account *service.Account) error {
+	service.NormalizeAutomaticModelState(account)
+	return nil
+}
+
+// Toggle and cleanup share one row update and scheduler-outbox transaction.
+// Credentials are transformed in PostgreSQL, never replaced by a stale editor.
+func (r *accountRepository) SetAutomaticModelSyncEnabled(ctx context.Context, id int64, enabled bool) error {
+	tx, err := r.client.Tx(ctx)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return service.ErrAccountNotFound
-	}
-	var raw []byte
-	if err := rows.Scan(&raw); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	client := tx.Client()
+	result, err := client.ExecContext(ctx, `WITH current AS (
+ SELECT id, credentials, extra, COALESCE((
+  SELECT jsonb_object_agg(key,value) FROM jsonb_each(
+   CASE WHEN jsonb_typeof(credentials->'model_mapping')='object'
+   THEN credentials->'model_mapping' ELSE '{}'::jsonb END)
+  WHERE jsonb_typeof(value)='string' AND key<>value#>>'{}'
+ ),'{}'::jsonb) AS aliases
+ FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE
+) UPDATE accounts a SET
+ credentials=CASE WHEN $2 THEN (COALESCE(c.credentials,'{}'::jsonb)-'model_mapping')
+  || CASE WHEN c.aliases='{}'::jsonb THEN '{}'::jsonb
+     ELSE jsonb_build_object('model_mapping',c.aliases) END ELSE c.credentials END,
+ extra=jsonb_set(CASE WHEN $2 THEN COALESCE(c.extra,'{}'::jsonb)-'upstream_model_sync'-'allowed_models'
+  ELSE COALESCE(c.extra,'{}'::jsonb) END,'{upstream_model_sync_enabled}',to_jsonb($2::boolean),true),
+ updated_at=NOW() FROM current c WHERE a.id=c.id`, id, enabled)
+	if err != nil {
 		return err
 	}
-	if account.Credentials == nil {
-		account.Credentials = map[string]any{}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
 	}
-	delete(account.Credentials, "model_mapping")
-	if len(raw) > 0 {
-		var mapping any
-		if err := json.Unmarshal(raw, &mapping); err != nil {
-			return err
-		}
-		account.Credentials["model_mapping"] = mapping
+	if count == 0 {
+		return service.ErrAccountNotFound
 	}
-	return rows.Err()
+	if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return nil
 }
 
 const dueModelSyncSQL = `SELECT id FROM accounts

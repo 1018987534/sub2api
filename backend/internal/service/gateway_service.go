@@ -1548,13 +1548,18 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	models, _ := s.GetAvailableModelsWithLiveStatus(ctx, groupID, platform)
+	return models
+}
+
+func (s *GatewayService) GetAvailableModelsWithLiveStatus(ctx context.Context, groupID *int64, platform string) ([]string, bool) {
 	var accounts []Account
 	var err error
 	live := false
 	if s.accountModelSync != nil {
 		accounts, err = s.listModelCatalogAccounts(ctx, groupID)
 		if err != nil {
-			return nil
+			return nil, live
 		}
 		eligible := make([]Account, 0, len(accounts))
 		for _, account := range accounts {
@@ -1562,14 +1567,9 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 				eligible = append(eligible, account)
 			}
 		}
-		live = s.accountModelSync.refreshForListing(ctx, eligible)
+		accounts, live = s.accountModelSync.refreshForListing(ctx, eligible)
 		if live {
 			s.InvalidateAvailableModelsCache(nil, "")
-			// Recheck group membership, scheduling eligibility and committed models.
-			accounts, err = s.listModelCatalogAccounts(ctx, groupID)
-			if err != nil {
-				return nil
-			}
 		}
 	}
 	cacheKey := modelsListCacheKey(groupID, platform)
@@ -1577,7 +1577,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
 				modelsListCacheHitTotal.Add(1)
-				return cloneStringSlice(models)
+				return cloneStringSlice(models), live
 			}
 		}
 	}
@@ -1588,7 +1588,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	}
 
 	if err != nil || len(accounts) == 0 {
-		return nil
+		return nil, live
 	}
 
 	// Filter by platform if specified. Mixed scheduling (a gemini group routing
@@ -1618,7 +1618,10 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 			continue
 		}
 
-		mapping := acc.GetModelMapping()
+		mapping := modelListingMapping(&acc)
+		if AutomaticModelSyncEnabled(&acc) {
+			hasAnyMapping = true
+		}
 		if len(mapping) > 0 {
 			for model := range mapping {
 				// Accounts pulled in through mixed scheduling only contribute the
@@ -1647,7 +1650,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	if !hasAnyMapping && platform == PlatformOpenAI {
 		models := filterRetiredOpenAIModelIDs(accounts, openai.DefaultModelIDs())
 		if len(models) != len(openai.DefaultModels) {
-			return models
+			return models, live
 		}
 	}
 	if !hasAnyMapping {
@@ -1655,7 +1658,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 			s.modelsListCache.Set(cacheKey, []string(nil), s.modelsListCacheTTL)
 			modelsListCacheStoreTotal.Add(1)
 		}
-		return nil
+		return nil, live
 	}
 
 	// Convert to slice
@@ -1680,7 +1683,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		// nil means "use defaults" to listing callers; an empty filtered catalog
 		// must remain authoritative instead of resurrecting retired defaults.
 		if len(models) == 0 {
-			return models
+			return models, live
 		}
 	}
 
@@ -1688,7 +1691,10 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		s.modelsListCache.Set(cacheKey, cloneStringSlice(models), s.modelsListCacheTTL)
 		modelsListCacheStoreTotal.Add(1)
 	}
-	return cloneStringSlice(models)
+	if live && len(models) == 0 {
+		return []string{}, live
+	}
+	return cloneStringSlice(models), live
 }
 
 // compositeOwnershipQueryPlatforms 返回 ownership 候选扫描的平台全集。

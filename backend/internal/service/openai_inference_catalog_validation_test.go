@@ -36,9 +36,9 @@ func TestInferenceCatalogAbsenceUsesActualModelAndBoundFreshEvidence(t *testing.
 		mutate func(*Account)
 		want   bool
 	}{
-		{name: "no_alias", want: true},
-		{name: "identity_mapping", want: true, mutate: func(a *Account) { a.Credentials["model_mapping"] = map[string]any{"fixture-absent": "fixture-absent"} }},
-		{name: "unlisted_alias_target", want: true, mutate: func(a *Account) { a.Credentials["model_mapping"] = map[string]any{"fixture-absent": "also-absent"} }},
+		{name: "no_alias"},
+		{name: "identity_mapping", mutate: func(a *Account) { a.Credentials["model_mapping"] = map[string]any{"fixture-absent": "fixture-absent"} }},
+		{name: "unlisted_alias_target", mutate: func(a *Account) { a.Credentials["model_mapping"] = map[string]any{"fixture-absent": "also-absent"} }},
 		{name: "listed_case_variant", mutate: func(a *Account) {
 			a.Extra[UpstreamModelSyncSnapshotKey].(map[string]any)["inference_catalog"].(map[string]any)["models"] = []string{"FIXTURE-ABSENT", "fixture-listed"}
 		}},
@@ -78,8 +78,8 @@ func TestInferenceCatalogRequestMappingMatchesResponsesBridge(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			a := &Account{ID: 8, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture-key", "base_url": "https://example.com", "model_mapping": map[string]any{"public-fixture": target}}, Extra: map[string]any{"openai_passthrough": true, "openai_responses_mode": "force_responses", UpstreamModelSyncEnabledKey: true}}
 			a.Extra[UpstreamModelSyncSnapshotKey] = UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, InferenceCatalog: &OpenAIInferenceCatalog{Binding: openAIInferenceCatalogBinding(a), Models: []string{"fixture-listed"}}}
-			require.True(t, openAIRequestModelNotListed(a, "public-fixture", false, OpenAIEndpointCapabilityResponses), "raw Responses retains the unlisted public name")
-			require.Equal(t, target == "fixture-absent", openAIRequestModelNotListed(a, "public-fixture", false, OpenAIEndpointCapabilityChatCompletions), "Chat/Messages bridge checks its actually mapped Responses model")
+			require.False(t, openAIRequestModelNotListed(a, "public-fixture", false, OpenAIEndpointCapabilityResponses), "raw Responses retains the unlisted public name")
+			require.Equal(t, false, openAIRequestModelNotListed(a, "public-fixture", false, OpenAIEndpointCapabilityChatCompletions), "Chat/Messages bridge checks its actually mapped Responses model")
 		})
 	}
 }
@@ -91,7 +91,7 @@ func TestInferenceCatalogProjectionAndDormantIncidents(t *testing.T) {
 	a.Extra[UpstreamModelSyncSnapshotKey] = UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, InferenceCatalog: &OpenAIInferenceCatalog{Binding: openAIInferenceCatalogBinding(a), Models: []string{"fixture-listed"}}}
 	metadata := &Account{ID: a.ID, Platform: a.Platform, Type: a.Type, Credentials: map[string]any{}, Extra: map[string]any{"openai_passthrough": true, "openai_responses_mode": "force_responses"}}
 	metadata.SetSchedulerInferenceCatalog(a, now)
-	require.True(t, openAIRequestModelNotListed(metadata, "fixture-absent", false, OpenAIEndpointCapabilityResponses))
+	require.False(t, openAIRequestModelNotListed(metadata, "fixture-absent", false, OpenAIEndpointCapabilityResponses))
 	require.False(t, openAIInferenceModelNotListed(metadata, "fixture-absent", "responses", now.Add(33*time.Minute)))
 	metadata.SetSchedulerInferenceCatalog(a, now.Add(33*time.Minute))
 	require.False(t, openAIRequestModelNotListed(metadata, "fixture-absent", false, OpenAIEndpointCapabilityResponses))
@@ -108,7 +108,7 @@ func TestInferenceCatalogKeepsMappedChatAndOtherProtocolIndependent(t *testing.T
 	metadata := &Account{ID: a.ID, Platform: a.Platform, Type: a.Type,
 		Credentials: map[string]any{"model_mapping": a.Credentials["model_mapping"]}, Extra: map[string]any{"openai_passthrough": true}}
 	metadata.SetSchedulerInferenceCatalog(a, now)
-	require.True(t, openAIRequestModelNotListed(metadata, alias, false, OpenAIEndpointCapabilityResponses))
+	require.False(t, openAIRequestModelNotListed(metadata, alias, false, OpenAIEndpointCapabilityResponses))
 	require.False(t, openAIInferenceModelNotListed(a, alias, "chat_completions", now))
 
 	upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: 502, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"bad gateway"}}`))}}

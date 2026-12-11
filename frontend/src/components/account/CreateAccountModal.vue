@@ -81,6 +81,14 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
+      <div v-if="supportsCreateModelFollowing" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <label class="flex items-center gap-2 text-sm font-medium">
+          <input v-model="createModelFollowingEnabled" type="checkbox" data-testid="create-upstream-model-following" />
+          {{ t('upstreamSuppliers.autoModels') }}
+        </label>
+        <p class="input-hint">{{ t('upstreamSuppliers.autoModelsHint') }}</p>
+      </div>
+
       <!-- Platform Selection - Segmented Control Style -->
       <div>
         <label class="input-label">{{ t('admin.accounts.platform') }}</label>
@@ -1738,8 +1746,8 @@
           <p class="input-hint">{{ t('admin.accounts.gemini.tier.aiStudioHint') }}</p>
         </div>
 
-        <!-- Model Restriction Section (Antigravity 已在上层条件排除) -->
-        <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <!-- Local model restrictions are only editable in manual mode. -->
+        <div v-if="!supportsCreateModelFollowing || !createModelFollowingEnabled" class="border-t border-gray-200 pt-4 dark:border-dark-600">
           <label class="input-label">{{ t('admin.accounts.modelRestriction') }}</label>
 
           <div
@@ -4354,6 +4362,7 @@ import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestId
 import UpstreamPaymentFeeField from '@/components/account/UpstreamPaymentFeeField.vue'
 import { isValidPaymentFeePercent } from '@/utils/accountPaymentFee'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
+import { automaticModelSyncPlatforms } from '@/api/admin/accountModelSync'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
@@ -4604,6 +4613,8 @@ const apiKeyBaseUrl = ref('https://api.anthropic.com')
 const apiKeyValue = ref('')
 const upstreamPaymentFeePercent = ref(0)
 const upstreamGroupSyncEnabled = ref(false)
+const createModelFollowingEnabled = ref(true)
+const supportsCreateModelFollowing = computed(() => form.type === 'apikey' && automaticModelSyncPlatforms.includes(form.platform))
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
   if (enabled) upstreamBillingAutoProbeEnabled.value = true
@@ -5845,6 +5856,10 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
 }
 
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
+  if (payload.type === 'apikey' && automaticModelSyncPlatforms.includes(payload.platform)) {
+    payload = { ...payload, credentials: { ...payload.credentials }, extra: { ...payload.extra, upstream_model_sync_enabled: createModelFollowingEnabled.value } }
+    if (createModelFollowingEnabled.value) delete payload.credentials.model_mapping
+  }
   submitting.value = true
   try {
     const account = await adminAPI.accounts.create(withAntigravityConfirmFlag(payload))
@@ -5855,7 +5870,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       Object.values(modelMapping).some((target) =>
         typeof target === 'string' && target.trim() !== '' && !target.includes('*')
       )
-    if (upstreamModelsPreviewed.value || hasConcreteMappedTarget) {
+    if (payload.extra?.upstream_model_sync_enabled !== true && (upstreamModelsPreviewed.value || hasConcreteMappedTarget)) {
       try {
         const result = await adminAPI.accounts.syncUpstreamModels(account.id)
         const warnings = result.warnings ?? []
@@ -5928,6 +5943,7 @@ const resetForm = () => {
   upstreamRequestIdHeader.value = ''
   upstreamBillingAutoProbeEnabled.value = true
   upstreamGroupSyncEnabled.value = false
+  createModelFollowingEnabled.value = true
   createSchedulingThresholdOverrideEnabled.value = false
   createSchedulingThresholdOverrideValue.value = 100
   editQuotaLimit.value = null

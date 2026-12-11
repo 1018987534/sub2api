@@ -458,6 +458,16 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		Status:      StatusActive,
 		Schedulable: true,
 	}
+	if SupportsAutomaticModelSync(account) {
+		if _, exists := account.Extra[UpstreamModelSyncEnabledKey]; !exists && len(stringMappingFromRaw(account.Credentials["model_mapping"])) == 0 {
+			account.Extra = maps.Clone(account.Extra)
+			if account.Extra == nil {
+				account.Extra = make(map[string]any)
+			}
+			account.Extra[UpstreamModelSyncEnabledKey] = true
+		}
+		NormalizeAutomaticModelState(account)
+	}
 	groupSync := input.GroupSyncEnabled != nil && *input.GroupSyncEnabled
 	if groupSync && input.ProbeEnabled != nil && !*input.ProbeEnabled {
 		return nil, ErrUpstreamBillingGroupSyncRequiresProbe

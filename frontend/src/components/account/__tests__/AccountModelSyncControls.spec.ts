@@ -46,6 +46,14 @@ describe('upstream model following controls', () => {
     expect(wrapper.emitted('synced')).toBeUndefined()
     expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
   })
+  it('does not present a saved model count or stale query result in live mode', () => {
+    const original = account({ upstream_model_sync_enabled: true, upstream_model_sync: { status: 'failed', last_success_at: '2026-12-11T11:20:44Z' } })
+    const wrapper = mount(Controls, { props: { account: original } })
+    expect(wrapper.text()).not.toContain('upstreamSuppliers.modelCount')
+    expect(wrapper.text()).not.toContain('upstreamSuppliers.modelSyncFailed')
+    expect(wrapper.text()).not.toContain('upstreamSuppliers.modelsSyncedAt')
+    expect(wrapper.text()).toContain('upstreamSuppliers.autoModelsHint')
+  })
   it('hides controls for OAuth accounts', () => {
     const wrapper = mount(Controls, { props: { account: {...account(), type: 'oauth'} as Account } })
     expect(wrapper.find('[role="switch"]').exists()).toBe(false)

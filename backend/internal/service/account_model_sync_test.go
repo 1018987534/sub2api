@@ -57,15 +57,15 @@ func TestAutomaticModelSyncSupplierDefaultAndExplicitOverride(t *testing.T) {
 	require.False(t, AutomaticModelSyncEnabled(a))
 }
 
-func TestAccountModelSyncFollowsLiveModelsAndKeepsAliases(t *testing.T) {
-	account := &Account{ID: 7, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": "https://supplier.invalid", "model_mapping": map[string]any{"removed": "removed", "kept": "kept", "alias": "custom-target"}}, Extra: map[string]any{"manual_supplier_id": "2", "quota_used": 123}}
+func TestAccountModelSyncManualWhitelistKeepsAliases(t *testing.T) {
+	account := &Account{ID: 7, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": "https://supplier.invalid", "model_mapping": map[string]any{"removed": "removed", "kept": "kept", "alias": "custom-target"}}, Extra: map[string]any{"manual_supplier_id": "2", "quota_used": 123, UpstreamModelSyncEnabledKey: false}}
 	repo := &modelSyncTestRepo{account: account, applied: true}
 	svc := NewAccountModelSyncService(repo, nil)
 	defer svc.Stop()
 	svc.fetch = func(context.Context, *Account) ([]string, []string, error) {
 		return []string{"kept", " added ", "added"}, nil, nil
 	}
-	snapshot, err := svc.Sync(context.Background(), 7, true)
+	snapshot, err := svc.Sync(context.Background(), 7, false)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"kept": "kept", "added": "added", "alias": "custom-target"}, repo.mapping)
 	require.Equal(t, 1, snapshot.Added)

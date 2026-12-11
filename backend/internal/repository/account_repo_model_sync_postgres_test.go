@@ -50,7 +50,7 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 	}
 	next := &service.UpstreamModelSyncSnapshot{Status: "ok", LastAttemptAt: time.Now().UTC(), NextSyncAt: time.Now().Add(30 * time.Minute).UTC(), ModelCount: 1}
 
-	t.Run("success survives stale editor and preserves business configuration", func(t *testing.T) {
+	t.Run("live mode clears a stale editor catalog and preserves business configuration", func(t *testing.T) {
 		stale := create(map[string]any{"manual_supplier_id": "7", "quota_used": 123.0})
 		applied, err := repo.ApplyModelSync(ctx, stale, map[string]string{"new": "new"}, next)
 		require.NoError(t, err)
@@ -67,9 +67,9 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 		require.NoError(t, repo.Update(ctx, stale))
 		current, err = repo.GetByID(ctx, stale.ID)
 		require.NoError(t, err)
-		require.Equal(t, map[string]any{"new": "new"}, current.Credentials["model_mapping"])
+		require.NotContains(t, current.Credentials, "model_mapping")
 		require.Equal(t, "7", current.Extra["manual_supplier_id"])
-		require.Contains(t, current.Extra, service.UpstreamModelSyncSnapshotKey)
+		require.NotContains(t, current.Extra, service.UpstreamModelSyncSnapshotKey)
 		require.Equal(t, "edited after sync", current.Name)
 		// A snapshot from before the first sync must not overwrite its result.
 		applied, err = repo.ApplyModelSync(ctx, &service.Account{ID: stale.ID, Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": "https://supplier.invalid/v1", "model_mapping": map[string]any{"old": "old"}}, Extra: map[string]any{"manual_supplier_id": "7"}}, map[string]string{"stale": "stale"}, next)

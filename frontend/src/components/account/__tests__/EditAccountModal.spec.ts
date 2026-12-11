@@ -2455,6 +2455,17 @@ describe('EditAccountModal ollama_cloud regressions', () => {
     wrapper.unmount()
   })
 
+  it('does not offer a local model whitelist when live upstream following is enabled', async () => {
+    const account = { ...buildAccount(), platform: 'anthropic', type: 'apikey', credentials: { api_key: 'fixture', model_mapping: { old: 'old' } }, extra: { upstream_model_sync_enabled: true } } as any
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="model-whitelist-value"]').exists()).toBe(false)
+    await wrapper.setProps({ account: { ...account, extra: { upstream_model_sync_enabled: false } } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="model-whitelist-value"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('preserves custom base_url in chat_completions protocol and clears threshold override when switching to credits', async () => {
     const account = {
       ...buildAccount(),
