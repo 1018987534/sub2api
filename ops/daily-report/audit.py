@@ -185,8 +185,28 @@ def price_findings(provider, config):
         expected_free = base * daily.dec(r["rate_multiplier"])
         excess = daily.dec(r["actual_cost"]) - expected_free
         if excess > daily.money_tolerance(r):
+            reference_ids = []
+            unit_prices, token_counts = {}, {}
+            for tokens, cost in COMPONENTS:
+                if daily.dec(r.get(tokens)) <= 0:
+                    continue
+                unit = next(iter(price[cost]))
+                unit_prices[tokens] = unit * 1_000_000
+                token_counts[tokens] = r[tokens]
+                witness = next(s["id"] for s in rows
+                    if s.get("model") == r.get("model")
+                    and bool(s.get("long_context_billing_applied")) == bool(r.get("long_context_billing_applied"))
+                    and s.get("service_tier") in (None, "", "default", "standard")
+                    and s.get("billing_mode") in (None, "", "token") and not s.get("image_count")
+                    and daily.dec(s.get(tokens)) > 0 and s.get(cost) is not None
+                    and daily.dec(s[cost]) / daily.dec(s[tokens]) == unit)
+                if witness not in reference_ids:
+                    reference_ids.append(witness)
             findings.append({**common, "code": "FREE_TIER_SURCHARGE_CANDIDATE", "expected_free_tier": expected_free,
-                             "difference": excess, "evidence": rule["evidence"], "historical_policy_verified": False})
+                             "difference": excess, "evidence": rule["evidence"], "historical_policy_verified": False,
+                             "free_tier_calculation": {"token_counts": token_counts, "ordinary_unit_prices_per_million": unit_prices,
+                                 "ordinary_reference_bill_ids": reference_ids, "ordinary_base_cost": base,
+                                 "long_context_billing_applied": bool(r.get("long_context_billing_applied"))}})
     return findings
 
 
@@ -430,8 +450,10 @@ def reconcile(snapshots, bills, config):
                          "action": "确认是否允许为保留的上游账号配置实际响应头名，保存后续上游请求号",
                          "evidence": "历史请求号保存数为0；当前授权仅只读核账与已指明的供应商范围调整",
                          "resume": "获准后核实各网关响应头并配置，新请求按原样本验收；历史缺口仍明确保留"})
-    return {"version": 2, "totals": totals, "brand_coverage": coverage, "blockers": blockers, "providers": summaries,
-            "accounts": account_analysis, "matches": matches, "findings": findings}
+    result = {"version": 2, "totals": totals, "brand_coverage": coverage, "blockers": blockers, "providers": summaries,
+              "accounts": account_analysis, "matches": matches, "findings": findings}
+    result["conclusions"] = billing_conclusions(result)
+    return result
 
 
 def atomic_json(path, value):
@@ -457,53 +479,118 @@ def collect_snapshot(day, output, skills, ssh, refresh=False):
     return data
 
 
+def billing_conclusions(result):
+    """Supplier verdicts and model-level bill arithmetic, not operational metrics."""
+    names = {"1": "哈基米", "5": "TNT", "3": "小白", "7": "聪明 AI", "10": "元点", "11": "黄桃（HT）", "6": "CCCX"}
+    order = {sid: index for index, sid in enumerate(names)}
+    verdicts = {"normal": [], "abnormal": [], "skipped": [], "unverified": [],
+                "scope": "正常仅指上游可查账单未发现扣费计算异常；无日志跳过，不等于零消费。"}
+    providers = result["providers"]
+    units = {(p["origin"], p.get("account_ref")): p.get("currency") or "supplier_credits" for p in providers}
+    for brand in sorted(result["brand_coverage"], key=lambda b: order.get(str(b.get("supplier_id")), 99)):
+        sid = str(brand.get("supplier_id"))
+        name = names.get(sid, brand["name"])
+        origins = {p["origin"] for p in providers if str(p.get("supplier_id")) == sid and p["name"] == brand["name"]}
+        findings = [f for f in result.get("findings", []) if f["origin"] in origins]
+        if not findings:
+            category = "normal" if brand["bill_rows"] else "skipped" if brand["login_accounts_collected"] else "unverified"
+            verdicts[category].append(name)
+            continue
+        grouped, seen = {}, set()
+        bills_to_rules = defaultdict(set)
+        reviews = []
+        for index, f in enumerate(findings):
+            code = f["code"]
+            identity = (f["origin"], f.get("account_ref"), str(f["bill_id"]) if f.get("bill_id") is not None else "row:" + str(index))
+            unique = (*identity, code)
+            if unique in seen:
+                continue
+            seen.add(unique)
+            expected = f.get("expected_free_tier") if code == "FREE_TIER_SURCHARGE_CANDIDATE" else f.get("expected")
+            if code not in ("FREE_TIER_SURCHARGE_CANDIDATE", "MULTIPLIER_MISMATCH") or any(v is None or v == "" for v in (expected, f.get("actual_cost"), f.get("difference"))):
+                reviews.append({"model": f.get("model") or "未记录模型", "code": code, "bill_id": f.get("bill_id")})
+                continue
+            charged, expected, difference = map(daily.dec, (f["actual_cost"], expected, f["difference"]))
+            if charged - expected != difference:
+                raise ValueError("Finding arithmetic inconsistent with supplier bill")
+            direction = "overcharge" if difference > 0 else "undercharge" if difference < 0 else "review"
+            unit = units.get((f["origin"], f.get("account_ref")), "supplier_credits")
+            key = (f.get("model") or "未记录模型", f.get("group_id"), code, direction, unit)
+            if key not in grouped:
+                grouped[key] = {"model": key[0], "group_id": key[1], "code": code, "direction": direction, "currency": unit,
+                                "rows": 0, "charged": ZERO, "expected": ZERO, "difference": ZERO, "sample": None,
+                                "policy_verified": code != "FREE_TIER_SURCHARGE_CANDIDATE" or f.get("historical_policy_verified") is True}
+            item = grouped[key]
+            item["rows"] += 1
+            item["charged"] += charged
+            item["expected"] += expected
+            item["difference"] += difference
+            if code == "FREE_TIER_SURCHARGE_CANDIDATE":
+                item["policy_verified"] = item["policy_verified"] and f.get("historical_policy_verified") is True
+            if item["sample"] is None or abs(difference) > abs(daily.dec(item["sample"]["difference"])):
+                item["sample"] = {**f, "expected": expected, "difference": difference}
+            bills_to_rules[identity].add(code)
+        verdicts["abnormal"].append({"name": name, "supplier_id": brand.get("supplier_id"),
+            "models": sorted(grouped.values(), key=lambda x: (x["direction"] != "overcharge", -abs(x["difference"]), x["model"])),
+            "reviews": reviews, "overlapping_rules": any(len(codes) > 1 for codes in bills_to_rules.values())})
+    return verdicts
+
+
 def report_html(result, dates, business):
     esc = daily.esc
-    totals = result["totals"]
-    collected = [p for p in result["providers"] if p["status"] == "collected"]
-    failed = [p for p in result["providers"] if p["status"] != "collected"]
-    rows = [{"上游": p["name"], "网关数": p["gateways"], "状态": p["status"], "账单笔数": p["bill_rows"],
-             "唯一关联": p["matched"], "金额与单位": " / ".join(str(v) + " " + k for k, v in p["amounts"].items()) or ("跳过（无日志）" if p["no_log_accounts_skipped"] else "未核实"),
-             "覆盖缺口": "、".join(p["reasons"])} for p in result["brand_coverage"]]
-    highlighted = [{"异常": code, "数量": count} for code, count in totals["findings_by_code"].items()]
-    local_rows = [{"账号": a["account_label"], "范围": a["scope"], "调用": a["usage_rows"],
-                   "终态失败": a["unrecovered_terminal_requests"],
-                   "用户费用（coins）": format(a["customer_charge_coins"], '.8f'),
-                   "估算成本（coins）": format(a["estimated_cost_coins"], '.8f'),
-                   "状态": a["verdict"]} for a in result["accounts"]]
-    brand_analysis = [{"上游": p["name"], "昨天本站调用": p["local_usage_rows"],
-                       "时间对齐后调用": p["aligned_local_usage_rows"],
-                       "活跃账号": str(p["used_local_accounts"]) + '/' + str(p["local_accounts"]),
-                       "账单算式核验": p["formula_checked_rows"], "结论": p["verdict"]} for p in result["brand_coverage"]]
-    finance_rows = [{"网关": f["origin"], "异常": f["code"], "笔数": f["rows"],
-                     "候选差额（上游积分）": str(f["difference"])} for f in totals["financial_findings"]]
-    body = '<header class="masthead"><h1>每日上游扣费对账</h1><p class="lede">' + esc(dates[0]) + ' 至 ' + esc(dates[1]) + '</p></header>'
-    state = "blocked" if result["blockers"] else "completed"
-    body += '<main class="report-content" data-report-layout="task" data-report-state="' + state + '" data-report-run="' + esc(dates[1]) + '">'
-    body += '<section id="task-summary"><h2>任务说明</h2><p>每天北京时间20:00运行，只分析昨天00:00至次日00:00。对照统计按每家上游可查账单的首末时间对齐本站，昨天以外不混入。上游日志没有保留则跳过，不列异常。全部请求含自用与测试。本站估算、上游积分和独立余额流水分别记录。</p></section>'
-    body += '<section id="task-completed" data-report-scope="current-run"><h2>完成了什么</h2><ol><li><strong>请求与覆盖：</strong>本站用量 ' + str(totals["all_local_usage_rows"]) + ' 笔，上游API Key用量 ' + str(totals["api_key_usage_rows"]) + ' 笔；取到 ' + str(totals["bill_rows"]) + ' 笔账单，唯一关联本站用量 ' + str(totals["local_requests_with_bill_match"]) + ' 笔。请求匹配覆盖率 ' + format(totals["matched_api_request_percent"], '.2f') + '%。能登录、能取账单与完成逐笔验证分别统计。</li>'
-    body += '<li><strong>供应商结果：</strong>' + str(len(collected)) + ' 个登录账号已取账单，' + str(len(failed)) + ' 项未核实。' + daily.table(rows) + '</li>'
-    body += '<li><strong>七家分析结论：</strong>' + daily.table(brand_analysis) + '<p>按上游实际可查时间段对齐本站，未保留日志的时段跳过。具体时间和同区间费用见覆盖明细。账单算式核验不代表已逐笔关联，本站费用与上游积分不直接相减当利润。</p></li>'
-    body += '<li><strong>昨天逐账号：</strong>包括实际有调用、只有错误记录和七家保留但没有调用的账号。其他渠道也列本站用量，不冒充已取得上游账单。' + daily.table(local_rows) + '<p><a href="accounts.csv">下载全部账号分析</a>。终态失败按请求号去重，已通过其他账号成功的重试不再算最终失败。</p></li>'
-    if totals["local_account_risks"]:
-        body += '<li><strong>本站估算提醒：</strong>' + str(totals["account_overview"]["estimated_cost_inversion_accounts"]) + ' 个账号的估算成本高于收费，具体费用已在逐账号表列出。<p>处理办法：核对这些账号的分组倍率与实际供应商账单，再决定是否改价。当前只提示估算风险，不把它当作已证实亏损或上游多扣，不自动修改价格。</p></li>'
-    body += '<li><strong>异常线索：</strong>' + (daily.table(highlighted) if highlighted else '未命中已配置规则。') + '<p>多条计费、模型/Token差异和免费加速加价均须结合关联证据判断。普通档价只取同模型、相同长上下文的实样；缺样本不统一除倍数。独立余额流水未验证，不将账单费用字段冒充余额扣款证明。</p></li>'
-    if finance_rows:
-        body += '<li><strong>异常金额：</strong>' + daily.table(finance_rows) + '<p>正差是待确认的多收线索；负差是少收，不能称作多扣。不同规则可能命中同一笔，不能直接把候选差额相加。</p></li>'
-    for f in totals["free_tier_reviews"]:
-        body += '<li><strong>免费加速复算：</strong>该分组 ' + str(f["rows"]) + ' 笔，实际计费 ' + str(f["charged"]) + ' 上游积分。其中 ' + str(f["surcharge_candidate_rows"]) + ' 笔存在加速附加费候选，差额 ' + str(f["candidate_difference"]) + '。去掉已识别的候选附加费后为 ' + str(f["after_removing_identified_surcharge"]) + '。<p>' + esc(f["conclusion"]) + '</p><p>观测倍率：' + esc('、'.join(f["observed_rate_multipliers"])) + '；规则记录的宣传倍率：' + esc(f["advertised_rate"]) + '。后者是否适用于历史消费尚未核实，单独列出，不与附加费候选重复求和。</p></li>'
-    body += '<li><strong>处理办法：</strong>精确匹配后逐项复算，未匹配和歧义保留明细；上游会话由脚本验证身份、续期或重新登录并加密复用。登录账号歧义需先确定精确账号；本人认证门由账号本人完成。异常证据供供应商核查，脚本不自动改价或退款。'
-    if totals["historical_request_id_gap"]:
-        body += '<p><strong>请求关联限制：</strong>' + esc(totals["historical_request_id_gap"]) + '</p>'
-    body += '</li>'
-    body += '<li><strong>完整明细：</strong><a href="matches.csv">逐笔关联</a> · <a href="findings.csv">全部异常</a> · <a href="providers.csv">覆盖与失败原因</a> · <a href="summary.json">精确汇总</a>'
-    if business:
-        body += ' · <a href="' + esc(os.path.relpath(business, dates[2])) + '">经营调度日报</a>'
-    remaining, assistance = '<p>无</p>', '<p>无</p>'
-    if result["blockers"]:
-        remaining = '<ol>' + ''.join('<li data-report-needs="' + esc(b["id"]) + '">' + esc(b["name"]) + '：' + esc(b["resume"]) + '。</li>' for b in result["blockers"]) + '</ol>'
-        assistance = '<ol>' + ''.join('<li id="' + esc(b["id"]) + '" data-report-blocker-kind="' + b["kind"] + '"><span data-report-blocker-who>账号本人</span>：<span data-report-blocker-action>' + esc(b["action"]) + '</span>。<span data-report-blocker-evidence>' + esc(b["evidence"]) + '</span>。<span data-report-blocker-resume>' + esc(b["resume"]) + '</span>。</li>' for b in result["blockers"]) + '</ol>'
-    body += '</li></ol></section><section id="task-remaining"><h2>还差什么</h2>' + remaining + '</section><section id="task-assistance"><h2>是否需要人工协助或者确认点</h2>' + assistance + '</section></main>'
+    conclusions = result.get("conclusions") or billing_conclusions(result)
+    money = lambda value: format(daily.dec(value), 'f')
+    body = '<header class="masthead"><h1>' + esc(dates[0][:10]) + ' 扣费结论</h1></header><main class="report-content">'
+    body += '<section id="conclusion"><h2>结论</h2><p><strong>正常供应商：</strong>' + esc('、'.join(conclusions["normal"]) or '无') + '。可查账单未发现扣费计算异常。</p>'
+    body += '<p><strong>异常供应商：</strong>' + esc('、'.join(x["name"] for x in conclusions["abnormal"]) or '无') + '。</p>'
+    if conclusions["skipped"]:
+        body += '<p>' + esc('、'.join(conclusions["skipped"])) + '无可查日志，跳过，不算异常。</p>'
+    if conclusions["unverified"]:
+        body += '<p>' + esc('、'.join(conclusions["unverified"])) + '尚未取得可查账单，不能判断扣费。</p>'
+    body += '</section><section id="exceptions"><h2>异常模型与证据</h2>'
+    if not conclusions["abnormal"]:
+        body += '<p>无。</p>'
+    for supplier in conclusions["abnormal"]:
+        body += '<h3>' + esc(supplier["name"]) + '</h3>'
+        rows = []
+        for item in supplier["models"]:
+            is_free = item["code"] == "FREE_TIER_SURCHARGE_CANDIDATE"
+            direction = '多扣' if item["direction"] == 'overcharge' else '少扣' if item["direction"] == 'undercharge' else '差异待核'
+            label = ('疑似' if is_free and not item["policy_verified"] else '') + direction
+            unit = '上游积分' if item["currency"] == 'supplier_credits' else item["currency"]
+            rows.append({"模型": item["model"], "结论": label + ('（免费加速）' if is_free else '（账单倍率）'),
+                         "实收": money(item["charged"]), "复算应收": money(item["expected"]),
+                         "差额": money(abs(item["difference"])) + ' ' + unit})
+        if rows:
+            body += daily.table(rows)
+        if any(x["code"] == "FREE_TIER_SURCHARGE_CANDIDATE" for x in supplier["models"]):
+            body += '<p><strong>多扣依据：</strong>按免费加速承诺，使用同模型、同长上下文的普通档实样单价和原Token复算；正常Token费用仍保留。历史免费政策是否适用尚待上游确认，因此标为疑似。</p>'
+        if any(x["code"] == "MULTIPLIER_MISMATCH" for x in supplier["models"]):
+            body += '<p><strong>倍率差异依据：</strong>账单基础费乘所载倍率，与账单实收比较。少扣仅指低于这条账单算式，不是多扣，也不要求补款。</p>'
+        for review in supplier["reviews"]:
+            reasons = {"COMPONENT_SUM_MISMATCH": "账单分项与基础合计不一致", "FREE_TIER_PRICE_UNVERIFIED": "缺少可复算的普通档单价",
+                       "BILLING_FIELDS_MISSING": "账单计费字段不完整", "TOKEN_DIFFERENCE": "账单与本站Token不一致",
+                       "MODEL_DIFFERENCE": "计费模型不一致", "MULTIPLE_BILLED_ATTEMPTS_REVIEW": "同请求出现多笔收费"}
+            body += '<p>' + esc(review["model"]) + '：' + esc(reasons.get(review["code"], '账单差异待核实')) + '；尚不能确定多扣或少扣金额。</p>'
+        if supplier["overlapping_rules"]:
+            body += '<p>同一账单命中多条规则，分项金额不直接合计。</p>'
+        if supplier["models"]:
+            body += '<details data-report-evidence><summary>查看代表性原始账单算式</summary><ol>'
+            for item in supplier["models"]:
+                sample = item["sample"]
+                body += '<li><p><strong>' + esc(item["model"]) + '</strong>，账单#' + esc(sample.get("bill_id")) + '，北京时间' + esc(str(sample.get("created_at") or '')[:19].replace('T', ' ')) + '。</p>'
+                calc = sample.get("free_tier_calculation")
+                if calc:
+                    labels = {"input_tokens": "输入", "output_tokens": "输出", "cache_read_tokens": "缓存读", "cache_creation_tokens": "缓存写"}
+                    parts = [labels[k] + str(v) + '×' + money(calc["ordinary_unit_prices_per_million"][k]) for k, v in calc["token_counts"].items()]
+                    body += '<p>普通档基础费：（' + esc('＋'.join(parts)) + '）÷1,000,000＝' + money(calc["ordinary_base_cost"]) + '；再×倍率' + money(sample["rate_multiplier"]) + '＝' + money(sample["expected"]) + '。</p>'
+                    body += '<p>普通档单价来源账单：' + esc('、'.join('#' + str(v) for v in calc["ordinary_reference_bill_ids"])) + '；同模型、相同长上下文状态。</p>'
+                else:
+                    body += '<p>基础费' + money(sample["total_cost"]) + '×账单倍率' + money(sample["rate_multiplier"]) + '＝应收' + money(sample["expected"]) + '。</p>'
+                body += '<p>账单实收' + money(sample["actual_cost"]) + '；实收－复算应收＝' + money(sample["difference"]) + '。</p></li>'
+            body += '</ol></details>'
+    body += '</section><details data-report-evidence><summary>核算范围与完整明细</summary><p>正常结论仅限上游可查账单；按其时间范围对齐本站，无日志时段跳过。未登录账号不在正常结论覆盖内。独立余额流水尚未验证，不把候选金额当作已确认退款。</p>'
+    body += '<p><a href="findings.csv">异常账单</a> · <a href="accounts.csv">账号明细</a> · <a href="providers.csv">登录账号与时间范围</a> · <a href="summary.json">精确汇总</a></p></details></main>'
     return body
 
 
@@ -592,7 +679,7 @@ def execute(args):
         candidate = dest / ".index-next.html"
         candidate.unlink(missing_ok=True)
         tool = skills / "html-report/scripts/report.py"
-        daily.run_command([sys.executable, str(tool), "render", "--title", "每日上游扣费对账", "--body", str(body), "--output", str(candidate), "--kind", "report"])
+        daily.run_command([sys.executable, str(tool), "render", "--title", "每日上游扣费结论", "--body", str(body), "--output", str(candidate), "--kind", "current"])
         daily.run_command([sys.executable, str(tool), "check", str(candidate)])
         candidate.replace(dest / "index.html")
         manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir() if p.is_file() and p.name != "manifest.json"}
@@ -602,7 +689,7 @@ def execute(args):
                 raise ValueError("Published artifact integrity failure")
         digest = {"status": "completed_with_coverage_gaps" if result["totals"]["provider_accounts_unverified"] or result["totals"]["matched_api_request_percent"] < 100 else "completed",
                   "report": str(dest / "index.html"), "window": result["window"], "totals": result["totals"], "inventory_issues": issues,
-                  "brand_coverage": result["brand_coverage"],
+                  "brand_coverage": result["brand_coverage"], "conclusions": result["conclusions"],
                   "unverified": [{k: p.get(k) for k in ("name", "origin", "reason")} for p in result["providers"] if p["status"] != "collected"]}
         atomic_json(dest / "analysis.json", digest)
         manifest["analysis.json"] = hashlib.sha256((dest / "analysis.json").read_bytes()).hexdigest()

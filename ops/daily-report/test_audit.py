@@ -59,6 +59,10 @@ class AuditTests(unittest.TestCase):
         f = audit.price_findings(p, config)
         self.assertEqual(f[0]["expected_free_tier"], Decimal("0.0001003"))
         self.assertEqual(f[0]["difference"], Decimal("0.0002006"))
+        calculation = f[0]["free_tier_calculation"]
+        self.assertEqual(calculation["ordinary_reference_bill_ids"], [1])
+        self.assertEqual(calculation["ordinary_unit_prices_per_million"]["input_tokens"], Decimal("4"))
+        self.assertEqual(calculation["ordinary_base_cost"], Decimal("0.00059"))
         p["rows"][1]["long_context_billing_applied"] = False
         self.assertEqual(audit.price_findings(p, config)[0]["code"], "FREE_TIER_PRICE_UNVERIFIED")
 
@@ -164,6 +168,80 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(r['totals']['api_key_usage_rows'], 3)
         self.assertEqual(r['totals']['aligned_api_key_usage_rows'], 1)
         self.assertEqual(r['providers'][0]['aligned_local_charge_coins'], Decimal('0.02'))
+
+    def conclusion_fixture(self):
+        return {"providers": [{"origin": "https://billing.example", "account_ref": "a", "supplier_id": 11,
+                               "name": "黄桃", "currency": "supplier_credits"}],
+                "brand_coverage": [{"supplier_id": 11, "name": "黄桃", "bill_rows": 4, "login_accounts_collected": 1}],
+                "findings": []}
+
+    def conclusion_finding(self, **fields):
+        return {"origin": "https://billing.example", "account_ref": "a", "bill_id": 1, "model": "gpt-case",
+                "group_id": 113, "code": "FREE_TIER_SURCHARGE_CANDIDATE", "actual_cost": "0.3",
+                "expected_free_tier": "0.1", "difference": "0.2", "historical_policy_verified": False, **fields}
+
+    def test_conclusions_sum_exact_model_amounts_without_duplicate_findings(self):
+        r = self.conclusion_fixture()
+        f = self.conclusion_finding()
+        r["findings"] = [f, copy.deepcopy(f), self.conclusion_finding(bill_id=2, actual_cost="0.6", expected_free_tier="0.2", difference="0.4"),
+                         self.conclusion_finding(bill_id=3, model="other")]
+        models = audit.billing_conclusions(r)["abnormal"][0]["models"]
+        a = next(x for x in models if x["model"] == "gpt-case")
+        self.assertEqual((a["rows"], a["charged"], a["expected"], a["difference"]), (2, Decimal("0.9"), Decimal("0.3"), Decimal("0.6")))
+        self.assertFalse(a["policy_verified"])
+
+    def test_conclusions_do_not_net_overcharge_undercharge_or_rule_overlap(self):
+        r = self.conclusion_fixture()
+        r["findings"] = [self.conclusion_finding(), self.conclusion_finding(code="MULTIPLIER_MISMATCH", expected="0.6", difference="-0.3")]
+        supplier = audit.billing_conclusions(r)["abnormal"][0]
+        self.assertEqual({x["direction"] for x in supplier["models"]}, {"overcharge", "undercharge"})
+        self.assertTrue(supplier["overlapping_rules"])
+        self.assertEqual(len(supplier["models"]), 2)
+
+    def test_conclusions_do_not_combine_different_groups_or_currencies(self):
+        r = self.conclusion_fixture()
+        r["providers"].append({**r["providers"][0], "account_ref": "b", "currency": "USD"})
+        r["findings"] = [self.conclusion_finding(), self.conclusion_finding(bill_id=2, group_id=88), self.conclusion_finding(bill_id=3, account_ref="b")]
+        self.assertEqual(len(audit.billing_conclusions(r)["abnormal"][0]["models"]), 3)
+
+    def test_conclusions_normal_skipped_and_unverified_stay_separate(self):
+        d, b = self.fixture()
+        b["providers"][0]["rows"][0].update(total_cost="0.1", rate_multiplier="0.1")
+        self.assertEqual(audit.reconcile([d], b, {})["conclusions"]["normal"], ["fixture"])
+        b["providers"][0]["rows"] = []
+        self.assertEqual(audit.reconcile([d], b, {})["conclusions"]["skipped"], ["fixture"])
+        b["providers"][0]["status"] = "unverified"
+        self.assertEqual(audit.reconcile([d], b, {})["conclusions"]["unverified"], ["fixture"])
+
+    def test_conclusions_nonfinancial_findings_cannot_invent_money(self):
+        r = self.conclusion_fixture()
+        r["findings"] = [self.conclusion_finding(code="COMPONENT_SUM_MISMATCH", difference=None)]
+        c = audit.billing_conclusions(r)
+        self.assertFalse(c["normal"])
+        self.assertEqual(c["abnormal"][0]["models"], [])
+        self.assertEqual(len(c["abnormal"][0]["reviews"]), 1)
+
+    def test_conclusions_inconsistent_arithmetic_is_rejected(self):
+        r = self.conclusion_fixture()
+        r["findings"] = [self.conclusion_finding(difference="0.21")]
+        with self.assertRaisesRegex(ValueError, "arithmetic"):
+            audit.billing_conclusions(r)
+
+    def test_conclusions_policy_must_be_verified_for_every_bill(self):
+        r = self.conclusion_fixture()
+        r["findings"] = [self.conclusion_finding(historical_policy_verified=True), self.conclusion_finding(bill_id=2)]
+        self.assertFalse(audit.billing_conclusions(r)["abnormal"][0]["models"][0]["policy_verified"])
+
+    def test_report_contains_only_verdicts_and_abnormal_evidence_not_account_metrics(self):
+        d, b = self.fixture()
+        b["providers"][0]["rows"][0].update(total_cost="0.1", rate_multiplier="0.1")
+        r = audit.reconcile([d], b, {})
+        html = audit.report_html(r, ["2026-12-10 00:00", "2026-12-11 00:00", "/tmp"], None)
+        self.assertIn("正常供应商", html)
+        self.assertIn("异常供应商", html)
+        self.assertNotIn("<table", html)
+        for label in ("任务说明", "完成了什么", "昨天逐账号", "终态失败", "匹配覆盖率", "本站估算提醒"):
+            self.assertNotIn(label, html)
 
 
 if __name__ == "__main__":
