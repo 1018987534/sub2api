@@ -1134,9 +1134,18 @@ func ProvideChannelMonitorRunner(
 
 // ProvideChannelMonitorV2Service wires settings for user-facing privacy flags
 // (e.g. hide RPM/TPM throughput).
-func ProvideChannelMonitorV2Service(repo ChannelMonitorV2Repository, settingService *SettingService) *ChannelMonitorV2Service {
+func ProvideChannelMonitorV2Service(repo ChannelMonitorV2Repository, settingService *SettingService, accountRepo AccountRepository, rateLimitService *RateLimitService) *ChannelMonitorV2Service {
 	svc := NewChannelMonitorV2Service(repo)
 	svc.SetRuntimeReader(settingService)
+	// Match AccountHandler.accountFirstTokenLatencyMetrics, including its
+	// eligibility, group membership, shared cache, and rolling-window rules.
+	svc.SetAccountMetricsReader(func(ctx context.Context) ([]AccountFirstTokenLatencyMetric, error) {
+		accounts, err := accountRepo.ListAllWithFilters(ctx, PlatformOpenAI, AccountTypeAPIKey, StatusActive, "", 0, "")
+		if err != nil {
+			return nil, err
+		}
+		return rateLimitService.AccountFirstTokenLatencyMetrics(ctx, accounts)
+	})
 	return svc
 }
 

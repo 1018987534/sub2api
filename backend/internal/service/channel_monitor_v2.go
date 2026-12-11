@@ -255,6 +255,7 @@ type ChannelMonitorV2MatrixRow struct {
 	SortOrder int `json:"sort_order"`
 	// CurrentMultiplier is the configured group rate, independent of traffic and user overrides.
 	CurrentMultiplier *float64                     `json:"current_multiplier,omitempty"`
+	Stability         *ChannelMonitorV2Stability   `json:"stability,omitempty"`
 	Model             string                       `json:"model,omitempty"`
 	Metrics           ChannelMonitorV2Metric       `json:"metrics"`
 	Health            ChannelMonitorV2Health       `json:"health"`
@@ -384,9 +385,10 @@ func ChannelMonitorV2BootstrapProgress(now, coveredFrom time.Time, hasData bool)
 }
 
 type ChannelMonitorV2Service struct {
-	repo     ChannelMonitorV2Repository
-	settings channelMonitorRuntimeReader
-	now      func() time.Time
+	repo           ChannelMonitorV2Repository
+	settings       channelMonitorRuntimeReader
+	now            func() time.Time
+	accountMetrics func(context.Context) ([]AccountFirstTokenLatencyMetric, error)
 }
 
 func NewChannelMonitorV2Service(repo ChannelMonitorV2Repository) *ChannelMonitorV2Service {
@@ -537,6 +539,7 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 	if err != nil {
 		return nil, err
 	}
+	s.enrichGroupStability(ctx, matrix)
 	if !admin && matrix != nil {
 		hideTP := s.hideThroughputForViewer(ctx, admin)
 		for i := range matrix.Items {
