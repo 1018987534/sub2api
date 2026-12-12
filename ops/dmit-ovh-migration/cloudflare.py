@@ -97,7 +97,7 @@ class Edge:
             raise Stop("Worker is not deployed to one verified version at 100%")
         return versions[0]["version_id"]
 
-    def check_candidate(self, version):
+    def check_candidate(self, version, expected_snapshot=None):
         if not UUID.fullmatch(version):
             raise Stop("candidate Worker version must be an uploaded UUID")
         candidate = self.api("GET", self.worker + "/versions/" + version)
@@ -114,12 +114,13 @@ class Edge:
         try:
             snapshot = json.loads(bindings["ROUTING_CONFIG_SNAPSHOT"]["text"])
             nodes = snapshot["nodes"]
-            allowed = dict(zip(("vmiss-us-01", "vmiss-us-02", "dmit-us-01", "ovh-us-01"),
-                               ("https://" + host for host in ORIGIN_HOSTS[:4])))
+            allowed = {"vmiss-us-01": "https://" + ORIGIN_HOSTS[0],
+                       "vmiss-us-02": "https://" + ORIGIN_HOSTS[1],
+                       "ovh-us-01": "https://" + ORIGIN_HOSTS[3]}
             valid = bindings["ROUTING_CONFIG_SNAPSHOT"].get("type") == "plain_text" and \
                 type(snapshot.get("schema_version")) is int and snapshot["schema_version"] == 1 and snapshot.get("config_url") == RUNTIME and \
                 type(snapshot.get("updated_at")) is int and snapshot["updated_at"] >= 0 and \
-                isinstance(nodes, list) and 0 < len(nodes) <= 4 and \
+                isinstance(nodes, list) and 0 < len(nodes) <= len(allowed) and \
                 len({node["id"] for node in nodes}) == len(nodes) and all(
                     allowed.get(node["id"]) == node["origin"] and type(node["effective_weight"]) is int and
                     0 <= node["effective_weight"] <= 100 for node in nodes)
@@ -127,6 +128,14 @@ class Edge:
             valid = False
         if not valid:
             raise Stop("candidate Worker is missing a validated deployment routing snapshot")
+        if expected_snapshot is not None:
+            fields = ("id", "origin", "target_weight", "effective_weight", "ovh_geo_effective_percent",
+                      "auto_disabled", "monitor_stale", "origin_ready", "overflow_fallback")
+            def signature(value):
+                return sorted(({field: node.get(field) for field in fields} for node in value["nodes"]),
+                              key=lambda node: node["id"])
+            if signature(snapshot) != signature(expected_snapshot):
+                raise Stop("candidate routing snapshot differs from the current routing runtime")
 
     def dns(self):
         result = {}

@@ -63,6 +63,8 @@ node "$runner" finalize --execute --confirm finalize
 
 上传新版本前，用现用应用的受限本机 runtime 入口取实际配置，生成 `{schema_version:1,config_url,updated_at,nodes}`；只留规范化的路由字段，不放 Token。将该 JSON 作为 `ROUTING_CONFIG_SNAPSHOT` 的 `--var` 值注入 `wrangler versions upload --config deploy/multi-node/worker/wrangler.whole-site.toml`，保留既有密钥，读回 KV 绑定和完整快照。`Edge.check_candidate()` 会拒绝没有持久存储或有效启动快照的候选。仅上传 inactive version，核对正式提交及候选后再用既有版本部署 API 启用；不要用 `wrangler deploy` 重写路由。
 
+2026-12-12 故障已证实：12月8日的部署快照仍给已退役 DMIT 分配50权重，冷启动首请求早于后台KV恢复，真实返回530。整站 Worker 的允许清单现在只有 VMISS01、VMISS02 和 OVH；部署快照、KV或控制源即便重新带回 DMIT，也只能走受鉴权的 OVH 应急入口。每次上传同时保留既有 `SOURCE_COMMIT` 等非密变量、密钥和KV绑定，逐项读回；对候选执行 `Edge.check_candidate(version, expected_snapshot=fresh_snapshot)`，用本轮实际runtime比较节点、权重及准入状态。不能以配置形状通过、网页健康200或Cloudflare版本未改变代替业务验收。切流前后实测完整模型SSE、长连接排空和客户实际入口的错误率；源站502、Worker530和客户端熔断503分别追溯，禁止一并归因为模型供应商。
+
 上述调度属于本仓库的自定义入口层。整站迁移后，网页和模型 API 共用它。旧版缓存失效时同步拉取配置，读取失败会在业务请求转发之前返回 `Routing configuration is temporarily unavailable`；现在只有启动快照和内存快照均不可用的错误配置才会立即返回该错误。排查时同时比较 Worker 的 `edge_routing_wait_ms` / `edge_routing_source` 与控制应用该路径的 `latency_ms`，不要将监控调用的超时上限当作已发生的耗时。应用日志有时间及级别前缀，JSON 字段从首个 `{` 开始；只保留状态、耗时和请求 ID，不导出请求正文或凭据。Nginx 499 表示调用方提前关闭，须与实际请求时间和重试结果对齐，不能单凭它判定最终请求失败。
 
 单主控部署的本机运行态探测使用已受限的 `127.0.0.1:18081/api/v1/gateway-routing/runtime` 和该应用的运行态 Token（见 `remote.py runtime`）。直接访问应用 8080 端口会被可信入口校验拒绝，不能用该拒绝判断正式配置读取失败。验证要覆盖配置挂起、失败、坏数据、冷启动及重启后恢复；业务请求应从 `snapshot_bootstrap`、`snapshot_persisted` 或 `snapshot` 立即转发，正文和重放保护沿用原合同。
