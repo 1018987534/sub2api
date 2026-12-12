@@ -60,6 +60,20 @@ describe('UserAllowedGroupsModal load readiness', () => {
     expect(mocks.update).not.toHaveBeenCalled()
   })
 
+  it.each(['0.0039', '0.0001', '1.2345'])('saves a four-decimal custom rate %s without rounding', async value => {
+    const wrapper = await openDialog()
+    await flushPromises()
+    const input = wrapper.findAll<HTMLInputElement>('input[type="number"]').find(field => field.element.step === '0.0001')!
+    expect(input).toBeDefined()
+    await input.setValue(value)
+    expect(input.element.checkValidity()).toBe(true)
+    await wrapper.get('button.btn-primary').trigger('click')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(1, {
+      allowed_groups: [7], restrict_public_groups: false, group_rates: { 7: Number(value) }
+    })
+  })
+
   it('preserves existing grants and rates on a successful save', async () => {
     const wrapper = await openDialog()
     await flushPromises()

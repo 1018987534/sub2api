@@ -612,8 +612,8 @@
             v-model.number="createForm.rate_multiplier"
             :disabled="createForm.auto_rate_enabled"
             type="number"
-            step="0.001"
-            min="0.001"
+            step="0.0001"
+            min="0.0001"
             required
             class="input"
             data-tour="group-form-multiplier"
@@ -1218,7 +1218,7 @@
               <input
                 v-model.number="createForm.peak_rate_multiplier"
                 type="number"
-                step="0.001"
+                step="0.0001"
                 min="0"
                 class="input"
                 placeholder="1"
@@ -2235,8 +2235,8 @@
             v-model.number="editForm.rate_multiplier"
             :disabled="editForm.auto_rate_enabled"
             type="number"
-            step="0.001"
-            min="0.001"
+            step="0.0001"
+            min="0.0001"
             required
             class="input"
             data-tour="group-form-multiplier"
@@ -2842,7 +2842,7 @@
               <input
                 v-model.number="editForm.peak_rate_multiplier"
                 type="number"
-                step="0.001"
+                step="0.0001"
                 min="0"
                 class="input"
                 placeholder="1"
