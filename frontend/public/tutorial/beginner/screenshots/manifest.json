@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "screenshots": [
+    {
+      "capturedAt": "2026-12-12T15:41:21.793Z",
+      "source": "https://xiaohondou.com/beginner",
+      "scope": "live download controls; no download started",
+      "file": "downloads.jpg",
+      "width": 984,
+      "height": 410,
+      "sha256": "1d1fab719fa9a0126346e3cde5c981bcfb409acdf742953aa9e6b48fdc9702ab",
+      "capturedAtBeijing": "2026-12-12 23:41:21"
+    },
+    {
+      "capturedAt": "2026-12-12T15:41:51.873Z",
+      "source": "https://xiaohondou.com/keys",
+      "scope": "unsaved create-key dialog; no key created",
+      "file": "create-key.jpg",
+      "width": 524,
+      "height": 784,
+      "sha256": "4f850fbe29524b027b22c17acd79e508cd40bd7eef04731f4435c1aa716879f4",
+      "capturedAtBeijing": "2026-12-12 23:41:51"
+    },
+    {
+      "capturedAt": "2026-12-12T15:42:32.239Z",
+      "source": "https://xiaohondou.com/keys",
+      "scope": "filtered row; names, key and private stats covered before capture",
+      "file": "keys-import.jpg",
+      "width": 1130,
+      "height": 323,
+      "sha256": "dda8e8f7ef4b2d10a2c3e6781c261dd55ce6578eb175fe2c51adfbc04d7a16fe",
+      "capturedAtBeijing": "2026-12-12 23:42:32"
+    },
+    {
+      "capturedAt": "2026-12-12T15:35:52.097Z",
+      "source": "CC Switch native macOS app",
+      "scope": "unsaved custom Codex form with sample public endpoint; no API key entered",
+      "file": "ccswitch-config.jpg",
+      "width": 1600,
+      "height": 1135,
+      "sha256": "d4e5924c30fc0a578039c7c1676667000411e1aedd1f839f8d7b05b83d539dee",
+      "capturedAtBeijing": "2026-12-12 23:35:52"
+    }
+  ]
+}

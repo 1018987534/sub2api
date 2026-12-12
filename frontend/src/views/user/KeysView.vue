@@ -48,7 +48,8 @@
       </template>
 
       <template #actions>
-        <div class="flex justify-end gap-3">
+        <div class="flex flex-wrap justify-end gap-3">
+          <a href="/tutorial/image-api/guide.html" class="btn btn-secondary" data-testid="image-guide-entry">{{ t('nav.imageGuide') }}</a>
           <router-link to="/beginner" class="btn btn-secondary">{{ t('nav.beginnerGuide') }}</router-link>
           <button
             @click="loadApiKeys"

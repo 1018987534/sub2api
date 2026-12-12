@@ -1,6 +1,6 @@
 <template>
   <header class="glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
-    <div class="flex h-16 items-center justify-between gap-2 px-2 sm:px-4 md:px-6">
+    <div class="flex min-h-[4rem] items-center justify-between gap-2 px-2 py-2 sm:h-16 sm:px-4 sm:py-0 md:px-6">
       <!-- Left: Mobile Menu Toggle + Page Title -->
       <div class="flex shrink-0 items-center gap-2 sm:gap-4">
         <button
@@ -22,10 +22,19 @@
       </div>
 
       <!-- Right: Announcements + Beginner Guide + Docs + Language + Subscriptions + Balance + User Dropdown -->
-      <div class="flex min-w-0 items-center gap-1 sm:gap-3">
+      <div class="flex min-w-0 flex-wrap items-center justify-end gap-1 sm:flex-nowrap sm:gap-3">
         <!-- Announcement Bell -->
         <AnnouncementBell v-if="user" />
 
+        <a
+          href="/tutorial/image-api/guide.html"
+          data-testid="image-guide-entry"
+          :aria-label="t('nav.imageGuide')"
+          class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:px-2.5 sm:text-sm"
+        >
+          <Icon name="sparkles" size="sm" class="hidden sm:block" />
+          <span>{{ t('nav.imageGuide') }}</span>
+        </a>
         <router-link
           to="/beginner"
           data-testid="beginner-guide-entry"
