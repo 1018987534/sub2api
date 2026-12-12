@@ -2603,10 +2603,10 @@
 
       <div v-if="account?.platform === 'openai'" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="flex items-center gap-3">
-          <input v-model="openAIUpstreamLongContextBillingEnabled" type="checkbox" data-testid="openai-upstream-long-context-billing-checkbox" class="checkbox" />
-          <span>{{ t('admin.accounts.openai.upstreamLongContextBilling') }}</span>
+          <input v-model="openAIAccountStatsLongContextExempt" type="checkbox" data-testid="openai-account-stats-long-context-exempt-checkbox" class="checkbox" />
+          <span>{{ t('admin.accounts.openai.accountStatsLongContextExempt') }}</span>
         </label>
-        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.upstreamLongContextBillingDesc') }}</p>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.accountStatsLongContextExemptDesc') }}</p>
       </div>
 
       <!-- OpenAI API 长上下文计费开关 -->
@@ -3615,7 +3615,7 @@ import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiErro
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
-import { allSelectedGroupsEnableLongContextPricing } from '@/components/account/longContextBilling'
+import { allSelectedGroupsEnableLongContextPricing, readAccountStatsLongContextExempt } from '@/components/account/longContextBilling'
 import { VERTEX_LOCATION_OPTIONS } from '@/constants/account'
 import {
   OPENAI_WS_MODE_CTX_POOL,
@@ -4330,7 +4330,7 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
-const openAIUpstreamLongContextBillingEnabled = ref(true)
+const openAIAccountStatsLongContextExempt = ref(false)
 // OpenAI 订阅档位（Plus / Pro 20x / Pro 5x / Business Standard / Business Premium / Free）手动覆盖值,
 // 存于 credentials.plan_type;'' 表示清空/自动识别
 const editPlanType = ref<string>('')
@@ -4874,7 +4874,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiPassthroughModelFilterEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
-  openAIUpstreamLongContextBillingEnabled.value = true
+  openAIAccountStatsLongContextExempt.value = false
   editPlanType.value = ''
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
@@ -4895,9 +4895,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     openaiPassthroughModelFilterEnabled.value = extra?.openai_passthrough_model_filter === true
     openaiFlattenNamespacesEnabled.value =
       newAccount.type === 'oauth' && extra?.openai_responses_flatten_namespaces === true
-    openAIUpstreamLongContextBillingEnabled.value = typeof extra?.openai_upstream_long_context_billing_enabled === 'boolean'
-      ? extra.openai_upstream_long_context_billing_enabled
-      : !(newAccount.type === 'apikey' && extra?.openai_gpt61_sol_long_context_exempt === true)
+    openAIAccountStatsLongContextExempt.value = readAccountStatsLongContextExempt(extra, newAccount.type)
     const longContextBillingValue = extra?.openai_long_context_billing_enabled
     openAILongContextBillingEnabled.value = longContextBillingValue === true
     // plan_type 手动覆盖仅 OAuth 有实际调度语义(IsOpenAIChatGPTSubscription 要求 oauth),故只对 oauth 回填
@@ -6513,7 +6511,7 @@ const handleSubmit = async () => {
       } else {
         delete newExtra.openai_responses_flatten_namespaces
       }
-      newExtra.openai_upstream_long_context_billing_enabled = openAIUpstreamLongContextBillingEnabled.value
+      newExtra.openai_account_stats_long_context_exempt = openAIAccountStatsLongContextExempt.value
       if (isSparkShadow.value) {
         delete newExtra.openai_long_context_billing_enabled
       } else {

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,7 +21,7 @@ func TestAdminGroupUnchangedBillingConfigurationCanSaveAutoRate(t *testing.T) {
 				Credentials: map[string]any{"model_mapping": map[string]any{"qwen4-max": "qwen4-max"}}}}}
 			svc := &adminServiceImpl{groupRepo: repo, accountRepo: accounts, modelPricingResolver: NewModelPricingResolver(nil, newTestBillingServiceForResolver())}
 			// Prove this account has no usable price, as in the reported group.
-			require.Equal(t, "MODEL_PRICING_UNAVAILABLE", infraerrors.Reason(svc.validateActiveGroupModelPricing(ctx, group, nil)))
+			require.NoError(t, svc.validateActiveGroupModelPricing(ctx, group, nil))
 			rate, on, off, margin, buffer, longContext, mapped := 0.08, true, false, 0.25, 0.0, true, ""
 			pricing := []ChannelModelPricing{}
 			allowlist := GroupModelAllowlist{Enabled: false, Models: []string{}}
@@ -87,21 +86,14 @@ func TestAdminGroupPricingValidationFollowsConfigurationChanges(t *testing.T) {
 			if tt.before != nil {
 				tt.before(group)
 			}
-			repo := &groupRepoStubForAdmin{getByID: group, getByIDByID: map[int64]*Group{114: group, 7: {ID: 7, Platform: PlatformOpenAI}},
+			repo := &groupRepoStubForAdmin{deleteAccountGroupsByGroupIDFn: func(int64) (int64, error) { return 1, nil }, bindAccountsToGroupFn: func(int64, []int64) error { return nil }, getByID: group, getByIDByID: map[int64]*Group{114: group, 7: {ID: 7, Platform: PlatformOpenAI}},
 				getAccountIDsByGroupIDsFn: func([]int64) ([]int64, error) { return []int64{1}, nil }}
 			accounts := &pricingAdmissionAdminAccounts{accounts: []Account{{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 				Credentials: map[string]any{"model_mapping": map[string]any{model: model}}}}}
 			svc := &adminServiceImpl{groupRepo: repo, accountRepo: accounts, modelPricingResolver: NewModelPricingResolver(nil, newTestBillingServiceForResolver())}
-			original := *group
 			_, err := svc.UpdateGroup(context.Background(), group.ID, &tt.input)
-			if tt.reject {
-				require.Equal(t, "MODEL_PRICING_UNAVAILABLE", infraerrors.Reason(err))
-				require.Nil(t, repo.updated, "genuine pricing changes must fail before persistence")
-				require.Equal(t, original, *group, "a rejected edit must not mutate the stored configuration")
-			} else {
-				require.NoError(t, err)
-				require.NotNil(t, repo.updated)
-			}
+			require.NoError(t, err, "price warnings do not prevent official management writes")
+			require.NotNil(t, repo.updated)
 		})
 	}
 }

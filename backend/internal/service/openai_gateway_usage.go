@@ -341,14 +341,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	serviceTier := optionalStringValue(usageTier)
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
-	solCostModel := openAIUpstreamSolLongContextModel(result)
-	// These two Sol models keep the customer schedule, regardless of upstream cost.
-	if solCostModel {
-		modelLongContextExempt = false
-	}
-	accountCostLongContextExempt := modelLongContextExempt || (solCostModel && !billingAccount.IsOpenAIUpstreamLongContextBillingEnabled())
+	// Customer pricing follows the official credential/group contract. Legacy API
+	// exemption settings are deliberately not passed into customer settlement.
+	statsLongContextExempt := billingAccount.IsOpenAIAccountStatsLongContextExempt()
+	accountCostLongContextExempt := modelLongContextExempt || statsLongContextExempt
 	accountCostLongContextGate := longContextBillingGate
-	if solCostModel && accountCostLongContextExempt {
+	if statsLongContextExempt {
 		enabled := false
 		accountCostLongContextGate = &enabled
 	}
@@ -410,7 +408,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// An upstream response tier must not independently reprice this request;
 	// account rate multipliers and explicit account-stat pricing still apply below.
 	accountBaseCost := cost.TotalCost
-	if solCostModel && accountCostLongContextExempt {
+	accountStatsBaseCost := accountBaseCost
+	if statsLongContextExempt && cost.BillingMode == string(BillingModeToken) {
 		// Reprice the final chosen customer SKU with only the model surcharge removed.
 		// Customer debit, displayed cost, chosen tier and multipliers remain untouched.
 		accountCostKey := apiKey
@@ -424,9 +423,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		accountCost, accountErr := s.calculateOpenAIRecordUsageCost(ctx, result, accountCostKey, accountCostModels, 1,
 			imageMultiplier, videoMultiplier, 1, tokens, customerTier, accountCostLongContextGate, accountCostLongContextExempt, pricingAt)
 		if accountErr != nil {
-			return fmt.Errorf("calculate upstream long-context cost: %w", accountErr)
+			logger.L().Warn("openai_usage.account_stats_quote_failed", zap.Error(accountErr))
+		} else {
+			accountStatsBaseCost = accountCost.TotalCost
 		}
-		accountBaseCost = accountCost.TotalCost
 	}
 	if billingAccount != nil && billingAccount.IsOpenAI() && (accountTier.Observed != "" || serviceTier != "") {
 		logServiceTierBillingResolution(ctx, billingAccount, result, accountTier, customerTier)
@@ -594,13 +594,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if apiKey.GroupID != nil {
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
-			tokens, accountBaseCost, customerTier, pricingAt,
+			tokens, accountStatsBaseCost, customerTier, pricingAt,
 			accountStatsLongContextPricingEnabled(accountCostLongContextGate) && !accountCostLongContextExempt, 1,
 		)
 	}
-	if solCostModel && accountCostLongContextExempt && usageLog.AccountStatsCost == nil {
-		// Persist the upstream quote even when no account-stat channel is configured.
-		usageLog.AccountStatsCost = &accountBaseCost
+	if statsLongContextExempt && usageLog.AccountStatsCost == nil {
+		// Persist the statistics-only quote even when no account-stat channel is configured.
+		usageLog.AccountStatsCost = &accountStatsBaseCost
 	}
 	if applyAccountImageCost(usageLog, account, result.ImageEndpoint, cost) {
 		accountBaseCost = *usageLog.AccountStatsCost
@@ -672,26 +672,12 @@ func openAILongContextBillingGate(account *Account) *bool {
 	return &enabled
 }
 
-// Match the actual sent Sol model for the account-only upstream cost option.
-func openAIUpstreamSolLongContextModel(result *OpenAIForwardResult) bool {
-	if result == nil {
-		return false
-	}
-	model := firstNonEmpty(result.UpstreamModel, result.Model)
-	return openai.IsGPT61SolModelSpelling(model) || openai.GPT62ModelID(model) == "gpt-6.2-sol"
-}
-
-// Other subscription models retain their existing exemption. RecordUsage applies
-// the independent customer/account policy above for GPT-6.1 Sol and GPT-6.2 Sol.
+// The official OAuth/subscription exemption remains independent of account statistics.
 func openAISubscriptionLongContextExempt(account *Account, result *OpenAIForwardResult) bool {
 	if account == nil || result == nil {
 		return false
 	}
-	if account.IsOpenAI() && account.Type == AccountTypeAPIKey {
-		if enabled, ok := account.Extra["openai_gpt61_sol_long_context_exempt"].(bool); !ok || !enabled {
-			return false
-		}
-	} else if !account.IsOpenAIOAuthLike() {
+	if !account.IsOpenAIOAuthLike() {
 		return false
 	}
 	model := strings.TrimSpace(result.UpstreamModel)

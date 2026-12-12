@@ -96,7 +96,6 @@ type BillingCache interface {
 
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
-	plazaAuthoritative bool
 	// UltrafastMultiplier is model-owned and independent of operator Fast pricing.
 	UltrafastMultiplier                float64
 	InputPricePerToken                 float64 // 每token输入价格 (USD)
@@ -329,10 +328,9 @@ func isDeepSeekProModel(model string) bool {
 
 // BillingService 计费服务
 type BillingService struct {
-	cfg               *config.Config
-	pricingService    *PricingService
-	fallbackPrices    map[string]*ModelPricing // 硬编码回退价格
-	plazaBillingStore CustomPlazaSettingsRepository
+	cfg            *config.Config
+	pricingService *PricingService
+	fallbackPrices map[string]*ModelPricing // 硬编码回退价格
 
 	// fallbackWarnSeen 记录已打过 fallback 警告日志的(已小写化)模型名,
 	// 让 "[Billing] Using fallback pricing" 每个模型每进程最多打一条,
@@ -1618,11 +1616,6 @@ func (s *BillingService) HasIdentifiedTokenPricing(model string) bool {
 	if s == nil {
 		return false
 	}
-	if _, found, err := s.resolvePlazaBilling(context.Background(), model); err != nil {
-		return false
-	} else if found {
-		return true
-	}
 	model = strings.ToLower(strings.TrimSpace(model))
 	if model == "" {
 		return false
@@ -1643,11 +1636,6 @@ func (s *BillingService) HasIdentifiedTokenPricing(model string) bool {
 func (s *BillingService) HasIdentifiedPositiveTokenPricing(model string) bool {
 	if s == nil {
 		return false
-	}
-	if resolved, found, err := s.resolvePlazaBilling(context.Background(), model); err != nil {
-		return false
-	} else if found {
-		return resolved.BasePricing.InputPricePerToken > 0 || resolved.BasePricing.OutputPricePerToken > 0
 	}
 	model = strings.ToLower(strings.TrimSpace(model))
 	if model == "" {
@@ -1692,11 +1680,6 @@ func (s *BillingService) CacheStoragePricePerTokenHour(model string) float64 {
 // 兜底：剥掉 tag 的名字（如 gpt-oss:latest → gpt-oss）会被家族/OpenAI 末端
 // catch-all 猜成无关模型的价格，并让计费门禁误判为已定价。
 func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*ModelPricing, error) {
-	if resolved, found, err := s.resolvePlazaBilling(context.Background(), model); err != nil {
-		return nil, err
-	} else if found {
-		return resolved.BasePricing, nil
-	}
 	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
 		// 带 ":tag" 模型：先做字面确定性识别（保证 "foo:0" 与 bedrock "...-v1:0" 优先于剥后名），
 		// 再做剥 ":tag" 正价确定性识别（防止第一轮家族/OpenAI catch-all 在生产目录含 gpt-5.4 时把
@@ -1750,6 +1733,10 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 			enableBreakdown := price1h > 0 && price1h > price5m
 			return s.applyModelSpecificPricingPolicyEx(model, &ModelPricing{
 				priceOverrides:                     litellmPricing.priceOverrides,
+				FastMultiplier:                     litellmPricing.FastMultiplier,
+				FlexMultiplier:                     litellmPricing.FlexMultiplier,
+				UltrafastMultiplierOverride:        litellmPricing.UltrafastMultiplier,
+				CacheCreation12hPricePerToken:      litellmPricing.CacheCreation12hPrice,
 				InputPricePerToken:                 litellmPricing.InputCostPerToken,
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
@@ -1799,9 +1786,6 @@ func (s *BillingService) GetModelPricingWithChannel(model string, channelPricing
 	pricing, err := s.GetModelPricing(model)
 	if err != nil {
 		return nil, err
-	}
-	if pricing.plazaAuthoritative {
-		return pricing, nil
 	}
 	if channelPricing == nil {
 		return pricing, nil
@@ -1897,12 +1881,6 @@ type CostInput struct {
 // CalculateCostUnified 统一计费入口，支持三种计费模式。
 // 使用 ModelPricingResolver 解析定价，然后根据 BillingMode 分发计算。
 func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, error) {
-	if resolved, found, err := s.resolvePlazaBilling(input.Ctx, input.Model); err != nil {
-		return nil, err
-	} else if found {
-		input.Resolver = NewModelPricingResolver(nil, s)
-		input.Resolved = resolved
-	}
 	if input.Resolver == nil {
 		// 无 Resolver，回退到旧路径
 		applyLongContextBilling := true
@@ -2016,11 +1994,6 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
 
 	breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
-	if resolved.Source == PricingSourcePlaza && contextTierPricingEnabled && len(resolved.Intervals) > 1 &&
-		resolved.Intervals[0].MaxTokens != nil && pricingContext > *resolved.Intervals[0].MaxTokens {
-		base := s.computeTokenBreakdown(resolved.BasePricing, input.Tokens, input.RateMultiplier, input.ServiceTier, false)
-		breakdown.LongContextBillingApplied = breakdown.ActualCost > base.ActualCost
-	}
 	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
 	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
 	return breakdown, nil
@@ -2302,12 +2275,6 @@ func (s *BillingService) calculateCostInternalWithPolicy(
 	channelPricing *ChannelModelPricing,
 	longContextBillingEnabled bool,
 ) (*CostBreakdown, error) {
-	if resolved, found, err := s.resolvePlazaBilling(context.Background(), model); err != nil {
-		return nil, err
-	} else if found {
-		return s.calculateTokenCost(resolved, CostInput{Model: model, Tokens: tokens, RateMultiplier: rateMultiplier,
-			ServiceTier: serviceTier, Resolver: NewModelPricingResolver(nil, s)})
-	}
 	var pricing *ModelPricing
 	var err error
 	if channelPricing != nil {
@@ -2338,9 +2305,6 @@ func (s *BillingService) applyModelSpecificPricingPolicy(model string, pricing *
 // calculateTokenCost 对分组/渠道自定义定价（Source 非 LiteLLM）传 false：
 // 强制覆盖会把运营者配置的售价盖回官方价，违反自定义定价语义。
 func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing *ModelPricing, forceDeepSeekRates bool, pricingAt time.Time) *ModelPricing {
-	if pricing != nil && pricing.plazaAuthoritative {
-		return pricing
-	}
 	if pricing == nil {
 		return nil
 	}

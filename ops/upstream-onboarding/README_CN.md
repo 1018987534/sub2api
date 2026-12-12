@@ -36,42 +36,19 @@ python3 ops/upstream-onboarding/catalog.py bill-pair /ABSOLUTE/bill-pair.json
 
 ## 统一价库：按运行版本确认绑定
 
-旧 `custom-model-plaza` 记录仍兼容展示价。明确启用 `billing_enabled:true` 的新 token SKU
-从同一模型广场记录直接计费；优先于该SKU的组/渠道基础价覆盖，不维护影子价格表。
-这是逐SKU迁移入口，不是已把老分组全量迁移。模型广场读取失败时不退回其他价格冒险扣费。
-
-本次DeepSeek SKU：一个平价档，基础输入4/输出16、缓存读取0.4每百万Token；写入0。
-缓存逐项按精确上游报价；GPT订阅账号默认以Sub2API官方远端实际用量解析和计费路径为准，不能把厂商API报价当订阅账单。
-无写入Token就无写入费，若上游明确返回写入则保留远端原有计费；保留长上下文豁免，不另设GPT或全站缓存清零规则。
-缓存无命中意味着未测出单价，不能填0；用户确认价与实测价分开。缺失缓存字段继承精确上游报价，仍未知则保持未知，不能静默启用零价。
-
-API 配置（单位为每百万Token，下面只是虚构SKU示例）：
-
-~~~json
-{
-  "id": "pilot-text-sku", "family": "pilot", "hidden": false,
-  "billing_enabled": true, "context_limits": [],
-  "fast_multiplier": 1, "flex_multiplier": 1, "ultrafast_multiplier": 1,
-  "tiers": [{"min_tokens": 0, "max_tokens": 0, "input": 4, "output": 16, "cache_read": 0.4, "cache_write": 0, "cache_write_1h": 0, "cache_write_12h": 0}]
-}
-~~~
-
-通过 `POST /api/v1/admin/custom-model-plaza` 新增（已有用PUT）；先读取实际运行版本确认支持
-`billing_enabled`。回读缓存读写报价、上下文档、服务档配置和基础价。删除已绑定价卡会被拒绝，须明确关闭绑定。
-服务档倍率必须明确配置，避免把模型名中的“ultrafast”再重复乘一次。
-工具/音频/图片/视频独立计费不属于本次 token 绑定实现，不能宣称已全类型统一。
-
-官方升级只改变参考源；固定价卡不随之漂移。升级前后运行价格差异检查，输入/输出冲突先问用户是否覆盖。
-旧编辑客户端省略 ownership/multiplier 字段时保留原值，不能无意关闭绑定。旧分组、旧价卡、历史账单不自动改写。
+模型广场已恢复为参考展示，不能启用全局收费所有权。实际报价继续官方解析：分组、渠道覆盖优先于目录。
+基础价与阶梯走官方目录、fallback_file、override_file；保留的服务档倍率及12h写入价在加载层扩展。
+旧接管卡迁移见 ../pricing-extensions/README_CN.md；禁止直接删卡并让现有报价漂移。
+本次不批量改分组、账号倍率及已有开关。覆盖价格有冲突先列差异由用户确认。
 
 ## 阶段2接口顺序
 
 使用全局 sub2api-admin 的原管理 CLI 或原API：
 
-1. GET `/admin/groups/all`、`/admin/accounts`、`/admin/custom-model-plaza` 查重。
-2. 检查阶段1报告、用户确认分组和全局价绑定部署状态；未发布不得用旧服务冒充已支持。
+1. GET `/admin/groups/all`、`/admin/accounts` 与渠道配置查重；广场只作展示核对。
+2. 检查阶段1报告、用户确认分组和官方定价扩展部署状态；未发布不得用旧服务冒充已支持。
 3. POST `/admin/groups` 创建用户确认的新组，`long_context_pricing_enabled:false`，
-   已有组通过 `model_allowlist` 绑定已实测精确SKU，价格直接引用广场；不要复制第二份组价。
+   已有组通过 `model_allowlist` 绑定已实测精确SKU，价格走目标分组或渠道的官方覆盖接口；平价用分组，任意区间用渠道。
    基础价不乘任何倍率，账号与分组倍率由用户维护，写请求省略倍率字段并验证不变。
 4. 已有账号先GET并PUT必要字段，不重复创建、不切换已确认网关；新账号才POST `/admin/accounts` 创建账号，`type:apikey`，凭据含 `base_url/api_key/model_mapping`，
    `group_ids:[]` 先不接入正式组；供应商用已确认 `extra.manual_supplier_id`。

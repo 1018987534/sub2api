@@ -113,16 +113,14 @@ func (s *CustomModelPlazaService) quote(ctx context.Context, config CustomPlazaC
 		}
 	}
 	overrides := config.Tiers
-	if plazaBillingOn(config) {
-		tiers = config.Tiers
-	}
+
 	if overrides == nil {
 		overrides = []CustomPlazaTier{}
 	}
 	return &CustomPlazaAdminModel{
 		ID: config.ID, Family: config.Family, Hidden: config.Hidden,
 		ContextLimits: config.ContextLimits, OfficialTiers: official, DefaultTiers: tiers, Overrides: overrides,
-		BillingEnabled: plazaBillingOn(config), FastMultiplier: config.FastMultiplier,
+		BillingEnabled: false, FastMultiplier: config.FastMultiplier,
 		FlexMultiplier: config.FlexMultiplier, UltrafastMultiplier: config.UltrafastMultiplier,
 	}
 }
@@ -232,20 +230,6 @@ func (s *CustomModelPlazaService) Configure(ctx context.Context, config CustomPl
 	}
 	if !create {
 		config.ID = current.ID
-		if config.BillingEnabled == nil {
-			config.BillingEnabled = current.BillingEnabled
-		}
-		if plazaBillingOn(config) {
-			if config.FastMultiplier == nil {
-				config.FastMultiplier = current.FastMultiplier
-			}
-			if config.FlexMultiplier == nil {
-				config.FlexMultiplier = current.FlexMultiplier
-			}
-			if config.UltrafastMultiplier == nil {
-				config.UltrafastMultiplier = current.UltrafastMultiplier
-			}
-		}
 	}
 	return s.savePlazaConfig(ctx, config, raw)
 }
@@ -306,9 +290,6 @@ func (s *CustomModelPlazaService) DeleteModel(ctx context.Context, id string) er
 	if record.Deleted || (!seeded && raw == nil) {
 		return errCustomPlazaModelNotFound
 	}
-	if plazaBillingOn(record.CustomPlazaConfig) {
-		return infraerrors.Conflict("PLAZA_BILLING_ACTIVE", "explicitly disable billing ownership before deleting this model")
-	}
 	if seeded {
 		// Prevent a deleted starter model from reappearing at the next read.
 		return s.writePlazaRecord(ctx, record.ID, raw, &plazaRecord{CustomPlazaConfig: CustomPlazaConfig{ID: record.ID}, Deleted: true})
@@ -317,9 +298,9 @@ func (s *CustomModelPlazaService) DeleteModel(ctx context.Context, id string) er
 }
 
 func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config CustomPlazaConfig, before *string) (*CustomPlazaAdminModel, error) {
-	if plazaBillingOn(config) {
-		config = s.completePlazaBillingConfig(ctx, config)
-	}
+	// Ownership was retired; even old clients only edit the reference display.
+	off := false
+	config.BillingEnabled = &off
 	if err := validatePlazaLimits(config.ContextLimits); err != nil {
 		return nil, err
 	}
@@ -350,11 +331,6 @@ func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config Cu
 		}
 	}
 	config.Tiers = result.Overrides
-	if plazaBillingOn(config) {
-		if err := validatePlazaBillingConfig(config); err != nil {
-			return nil, err
-		}
-	}
 	if err := s.writePlazaRecord(ctx, config.ID, before, &plazaRecord{CustomPlazaConfig: config}); err != nil {
 		return nil, err
 	}

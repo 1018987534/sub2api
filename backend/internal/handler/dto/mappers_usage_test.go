@@ -140,7 +140,7 @@ func TestUsageLogFromService_IncludesServiceTierForUserAndAdmin(t *testing.T) {
 	require.InDelta(t, 1.5, *adminDTO.AccountRateMultiplier, 1e-12)
 }
 
-func TestUsageLogFromService_RecoversLegacyUltrafastCustomerCosts(t *testing.T) {
+func TestUsageLogFromService_PreservesStoredLegacyUltrafastCosts(t *testing.T) {
 	t.Parallel()
 	tier, mode := service.OpenAIFastTierUltrafast, string(service.BillingModeToken)
 	log := &service.UsageLog{
@@ -152,10 +152,10 @@ func TestUsageLogFromService_RecoversLegacyUltrafastCustomerCosts(t *testing.T) 
 	user, admin := UsageLogFromService(log), UsageLogFromServiceAdmin(log)
 	for _, row := range []*UsageLog{user, &admin.UsageLog} {
 		require.Equal(t, tier, *row.ServiceTier)
-		require.InDelta(t, 0.050552, row.InputCost, 1e-10)
-		require.InDelta(t, 0.005925, row.OutputCost, 1e-10)
-		require.InDelta(t, 0.072832, row.CacheReadCost, 1e-10)
-		require.InDelta(t, 0.129309, row.TotalCost, 1e-10)
+		require.InDelta(t, 0.151656, row.InputCost, 1e-10)
+		require.InDelta(t, 0.017775, row.OutputCost, 1e-10)
+		require.InDelta(t, 0.218496, row.CacheReadCost, 1e-10)
+		require.InDelta(t, 0.387927, row.TotalCost, 1e-10)
 		require.Equal(t, 0.00129309, row.ActualCost)
 	}
 	require.Equal(t, 0.129309, *admin.AccountStatsCost)
@@ -163,7 +163,7 @@ func TestUsageLogFromService_RecoversLegacyUltrafastCustomerCosts(t *testing.T) 
 
 	log.AccountStatsCost = nil
 	admin = UsageLogFromServiceAdmin(log)
-	require.Equal(t, 0.387927, *admin.AccountStatsCost, "retain the old account-cost fallback")
+	require.Nil(t, admin.AccountStatsCost, "preserve the stored nil; do not synthesize historical statistics")
 }
 
 func TestUsageLogFromService_PreservesUltrafastCostsWithoutRecoverableLegacyDiscount(t *testing.T) {

@@ -1242,16 +1242,16 @@ describe('EditAccountModal', () => {
     )
   })
 
-  it.each(['apikey', 'oauth', 'setup-token'])('defaults upstream long-context billing to checked for %s', async type => {
+  it.each(['apikey', 'oauth', 'setup-token'])('defaults statistics exemption to unchecked for %s', async type => {
     const account = buildAccount()
     account.type = type
     updateAccountMock.mockReset().mockResolvedValue(account)
     const wrapper = mountModal(account)
-    const checkbox = wrapper.get('[data-testid="openai-upstream-long-context-billing-checkbox"]')
-    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
-    await checkbox.setValue(false)
+    const checkbox = wrapper.get('[data-testid="openai-account-stats-long-context-exempt-checkbox"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    await checkbox.setValue(true)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
-    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_upstream_long_context_billing_enabled).toBe(false)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_account_stats_long_context_exempt).toBe(true)
   })
 
   it.each([false, true])('loads saved upstream cost setting %s without changing customer pricing', async enabled => {
@@ -1259,26 +1259,27 @@ describe('EditAccountModal', () => {
     account.extra = { openai_upstream_long_context_billing_enabled: enabled, openai_long_context_billing_enabled: true }
     updateAccountMock.mockReset().mockResolvedValue(account)
     const wrapper = mountModal(account)
-    expect((wrapper.get('[data-testid="openai-upstream-long-context-billing-checkbox"]').element as HTMLInputElement).checked).toBe(enabled)
+    expect((wrapper.get('[data-testid="openai-account-stats-long-context-exempt-checkbox"]').element as HTMLInputElement).checked).toBe(!enabled)
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
     expect(extra.openai_upstream_long_context_billing_enabled).toBe(enabled)
+    expect(extra.openai_account_stats_long_context_exempt).toBe(!enabled)
     expect(extra.openai_long_context_billing_enabled).toBe(true)
   })
 
-  it('keeps a legacy explicit upstream exemption as an unchecked cost option', () => {
+  it('keeps a legacy explicit upstream exemption as a checked statistics-only option', () => {
     const account = buildAccount()
     account.extra = { openai_gpt61_sol_long_context_exempt: true }
     const wrapper = mountModal(account)
-    expect((wrapper.get('[data-testid="openai-upstream-long-context-billing-checkbox"]').element as HTMLInputElement).checked).toBe(false)
+    expect((wrapper.get('[data-testid="openai-account-stats-long-context-exempt-checkbox"]').element as HTMLInputElement).checked).toBe(true)
   })
 
-  it('keeps the upstream option visible for groups with customer long-context billing', () => {
+  it('keeps the statistics option visible for groups with customer long-context billing', () => {
     const account = buildAccount()
     account.group_ids = [7]
     const wrapper = mountModal(account, false, [{ id: 7, name: 'long context', platform: 'openai', long_context_pricing_enabled: true }])
     expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(false)
-    expect((wrapper.get('[data-testid="openai-upstream-long-context-billing-checkbox"]').element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.get('[data-testid="openai-account-stats-long-context-exempt-checkbox"]').element as HTMLInputElement).checked).toBe(false)
   })
 
   it('defaults legacy OpenAI accounts to long-context billing disabled', async () => {

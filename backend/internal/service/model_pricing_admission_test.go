@@ -5,12 +5,12 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -69,7 +69,7 @@ func TestModelPricingAdmissionResolvesRates(t *testing.T) {
 	}
 }
 
-func TestOpenAIForwardRejectsMissingPriceBeforeTransport(t *testing.T) {
+func TestOpenAIForwardAllowsMissingPriceToReachTransport(t *testing.T) {
 	const alias = "external-pricing-admission-test"
 	const model = "unpriced-model-admission-test"
 	gin.SetMode(gin.TestMode)
@@ -97,13 +97,13 @@ func TestOpenAIForwardRejectsMissingPriceBeforeTransport(t *testing.T) {
 			account := forceChatResponsesFallbackAccount()
 			account.Credentials["model_mapping"] = map[string]any{alias: model}
 			billing := newTestBillingServiceForResolver()
-			upstream := &httpUpstreamRecorder{}
+			upstream := &httpUpstreamRecorder{err: errors.New("fixture transport reached")}
 			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), billingService: billing, resolver: NewModelPricingResolver(nil, billing), httpUpstream: upstream}
 			ctx := svc.WithModelPricingAdmission(c.Request.Context(), key, ChannelUsageFields{OriginalModel: alias})
 			result, err := tc.forward(svc, ctx, c, account, body)
-			require.ErrorIs(t, err, ErrModelPricingUnavailable)
+			require.NotErrorIs(t, err, ErrModelPricingUnavailable)
 			require.Nil(t, result)
-			require.Nil(t, upstream.lastReq)
+			require.NotNil(t, upstream.lastReq)
 		})
 	}
 }
@@ -143,14 +143,14 @@ func TestOpenAIModelPricingAdmissionUsesBillingCandidates(t *testing.T) {
 	check := func() error {
 		return gateway.CheckModelPricingAdmission(ctx, key, account, fields, fields.OriginalModel, upstream, "")
 	}
-	require.ErrorIs(t, check(), ErrModelPricingUnavailable)
+	require.NoError(t, check(), "missing prices do not block ordinary forwarding")
 	free := 0.0
 	group.ModelPricing = []ChannelModelPricing{{Models: []string{fields.ChannelMappedModel}, InputPrice: &free}}
 	require.NoError(t, check(), "settlement can charge the configured channel-mapped fallback candidate")
 	group.ModelPricing = nil
 	account.Platform = PlatformKimi
 	fields.OriginalModel = "claude-sonnet-4"
-	require.ErrorIs(t, check(), ErrModelPricingUnavailable, "a native provider may not borrow the Claude catalog rate")
+	require.NoError(t, check(), "ordinary forwarding does not quote or borrow a price")
 	gateway.cfg = &config.Config{RunMode: config.RunModeSimple}
 	require.NoError(t, check(), "simple mode explicitly disables usage billing")
 }
@@ -178,7 +178,7 @@ func TestAdminModelPricingAdmissionBeforeWrites(t *testing.T) {
 	const alias = "external-alias"
 	resolver := NewModelPricingResolver(nil, newTestBillingServiceForResolver())
 	group := &Group{ID: 118, Name: "Gemini Ultra", Platform: PlatformGemini, Status: StatusDisabled, RateMultiplier: 0.59}
-	repo := &groupRepoStubForAdmin{getByID: group}
+	repo := &groupRepoStubForAdmin{getByID: group, bindAccountsToGroupFn: func(int64, []int64) error { return nil }}
 	account := Account{Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 		Credentials: map[string]any{"model_mapping": map[string]any{alias: model}}}
 	accounts := &pricingAdmissionAdminAccounts{accounts: []Account{account}}
@@ -186,10 +186,10 @@ func TestAdminModelPricingAdmissionBeforeWrites(t *testing.T) {
 
 	allowlist := GroupModelAllowlist{Enabled: true, Models: []string{alias}}
 	_, err := svc.UpdateGroup(ctx, group.ID, &UpdateGroupInput{Status: StatusActive, ModelAllowlist: &allowlist})
-	require.Equal(t, "MODEL_PRICING_UNAVAILABLE", infraerrors.Reason(err))
-	require.ErrorContains(t, err, model)
-	require.Nil(t, repo.updated, "activation must fail before persistence")
-	require.Equal(t, StatusDisabled, group.Status)
+	require.NoError(t, err)
+
+	require.NotNil(t, repo.updated)
+	require.Equal(t, StatusActive, repo.updated.Status)
 
 	_, err = svc.UpdateGroup(ctx, group.ID, &UpdateGroupInput{ModelAllowlist: &allowlist})
 	require.NoError(t, err, "inactive groups can save an unpriced draft")
@@ -207,6 +207,6 @@ func TestAdminModelPricingAdmissionBeforeWrites(t *testing.T) {
 	_, err = svc.CreateGroup(ctx, &CreateGroupInput{
 		Name: "create with copied routes", Platform: PlatformGemini, RateMultiplier: 1, CopyAccountsFromGroupIDs: []int64{group.ID},
 	})
-	require.Equal(t, "MODEL_PRICING_UNAVAILABLE", infraerrors.Reason(err))
-	require.Nil(t, repo.created)
+	require.NoError(t, err)
+	require.NotNil(t, repo.created)
 }

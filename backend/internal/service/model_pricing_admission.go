@@ -3,13 +3,9 @@ package service
 import (
 	"cmp"
 	"context"
-	"fmt"
-	"log/slog"
 	"math"
 	"slices"
 	"strings"
-
-	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
 const ModelPricingUnavailableCode = "model_pricing_unavailable"
@@ -95,75 +91,15 @@ func (r *ModelPricingResolver) hasUsablePrice(ctx context.Context, apiKey *APIKe
 	return r.Resolve(ctx, input).hasUsablePrice(longContextEnabled)
 }
 
-type forwardPricingCheck func(ctx context.Context, account *Account, model, upstreamModel, billingModel string) error
-type forwardPricingCheckKey struct{}
-
-func checkForwardModelPricing(ctx context.Context, account *Account, model, upstreamModel, billingModel string) error {
-	check, _ := ctx.Value(forwardPricingCheckKey{}).(forwardPricingCheck)
-	if check == nil {
-		return nil
-	}
-	return check(ctx, account, model, upstreamModel, billingModel)
+// Compatibility methods retained for integrations compiled against older releases.
+// Ordinary forwarding uses official balance/quota admission; prices are resolved at settlement.
+func checkForwardModelPricing(context.Context, *Account, string, string, string) error { return nil }
+func (s *GatewayService) WithModelPricingAdmission(ctx context.Context, _ *APIKey, _ ChannelUsageFields) context.Context {
+	return ctx
 }
-
-// WithModelPricingAdmission attaches the authenticated billing group and the
-// same channel mapping used for settlement to forwarding calls for this request.
-// The forwarder calls the check once it knows the actual outbound model.
-func (s *GatewayService) WithModelPricingAdmission(ctx context.Context, key *APIKey, fields ChannelUsageFields) context.Context {
-	if key == nil || (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
-		return ctx
-	}
-	return context.WithValue(ctx, forwardPricingCheckKey{}, forwardPricingCheck(func(ctx context.Context, account *Account, model, upstreamModel, _ string) error {
-		if s == nil || s.resolver == nil || s.billingService == nil {
-			return rejectMissingModelPrice(key, account, model, upstreamModel)
-		}
-		pricingAt, _ := gatewayTokenRequestPricingAtFromContext(ctx)
-		multiplier, _, _ := s.recordUsageMultipliers(ctx, key, key.User, pricingAt)
-		if multiplier == 0 {
-			return nil
-		}
-		result := &ForwardResult{Model: model, UpstreamModel: upstreamModel}
-		billingModel := s.recordUsageBillingModel(ctx, key, account, result, fields)
-		if s.resolver.hasUsablePrice(ctx, key, nil, billingModel) {
-			return nil
-		}
-		return rejectMissingModelPrice(key, account, billingModel, upstreamModel)
-	}))
+func (s *OpenAIGatewayService) WithModelPricingAdmission(ctx context.Context, _ *APIKey, _ ChannelUsageFields) context.Context {
+	return ctx
 }
-
-func (s *OpenAIGatewayService) WithModelPricingAdmission(ctx context.Context, key *APIKey, fields ChannelUsageFields) context.Context {
-	if key == nil || (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
-		return ctx
-	}
-	return context.WithValue(ctx, forwardPricingCheckKey{}, forwardPricingCheck(func(ctx context.Context, account *Account, model, upstreamModel, billingModel string) error {
-		return s.CheckModelPricingAdmission(ctx, key, account, fields, model, upstreamModel, billingModel)
-	}))
-}
-
-func (s *OpenAIGatewayService) CheckModelPricingAdmission(ctx context.Context, key *APIKey, account *Account, fields ChannelUsageFields, model, upstreamModel, billingModel string) error {
-	if key == nil || (s != nil && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
-		return nil
-	}
-	if s == nil || s.resolver == nil || s.billingService == nil {
-		return rejectMissingModelPrice(key, account, model, upstreamModel)
-	}
-	if key.Group != nil && key.User != nil && s.ResolveUserGroupRateMultiplier(ctx, key.User.ID, key.Group.ID, key.Group.RateMultiplier) == 0 {
-		return nil
-	}
-	for _, candidate := range s.openAIUsageBillingModels(ctx, key, account, model, upstreamModel, billingModel, fields) {
-		if s.resolver.hasUsablePrice(ctx, key, account, candidate) {
-			return nil
-		}
-	}
-	return rejectMissingModelPrice(key, account, model, upstreamModel)
-}
-
-func rejectMissingModelPrice(key *APIKey, account *Account, model, upstreamModel string) error {
-	var accountID int64
-	if account != nil {
-		accountID = account.ID
-	}
-	slog.Warn("gateway_model_pricing_unavailable", "group_id", derefGroupID(key.GroupID), "account_id", accountID,
-		"billing_model", model, "upstream_model", upstreamModel)
-	return fmt.Errorf("%w for model %q", ErrModelPricingUnavailable, model)
+func (s *OpenAIGatewayService) CheckModelPricingAdmission(context.Context, *APIKey, *Account, ChannelUsageFields, string, string, string) error {
+	return nil
 }

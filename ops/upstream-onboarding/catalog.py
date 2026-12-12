@@ -69,7 +69,7 @@ def normalized_catalog(data):
     if isinstance(data, dict):
         data = data.get('data', data.get('models', []))
     if not isinstance(data, list):
-        raise ValueError('expected a model-plaza list')
+        raise ValueError('expected a resolved model-price list')
     return {row['id']: row for row in data}
 
 
@@ -157,7 +157,7 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     report = sub.add_parser('evidence'); report.add_argument('probe')
     diff = sub.add_parser('diff'); diff.add_argument('before'); diff.add_argument('after')
-    align = sub.add_parser('align'); align.add_argument('input', help='JSON with upstream/plaza base prices; optional legacy multiplier is ignored')
+    align = sub.add_parser('align'); align.add_argument('input', help='JSON with upstream/resolved base prices; legacy plaza key is accepted for historical evidence')
     pair = sub.add_parser('bill-pair'); pair.add_argument('input', help='Identified local/upstream bills, expected scope, base prices and upstream ID scheme')
     parser.add_argument('--output')
     args = parser.parse_args()
@@ -165,7 +165,7 @@ def main():
     elif args.command == 'diff': result = price_diff(load(args.before), load(args.after))
     elif args.command == 'bill-pair': result = compare_bill_pair(load(args.input))
     else:
-        data = load(args.input); result = validate_alignment(data['upstream'], data['plaza'], data.get('multiplier'))
+        data = load(args.input); result = validate_alignment(data['upstream'], data['resolved'] if 'resolved' in data else data['plaza'], data.get('multiplier'))
     output = json.dumps(result, ensure_ascii=False, indent=2) + '\n'
     if args.output: Path(args.output).write_text(output, encoding='utf-8')
     print(output, end='')

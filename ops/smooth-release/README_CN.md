@@ -19,7 +19,7 @@
 使用干净正式main、独立读回的完整cdy/main提交，以及同提交的嵌入前端linux/amd64制品。scripts/verify_release_artifact.sh 在stage之前执行。
 
     python3 release.py preflight --output PREFLIGHT.json
-    python3 release.py stage --repo MAIN --commit FULL_SHA --binary BINARY --output STAGE.json
+    python3 release.py stage --repo MAIN --commit FULL_SHA --binary BINARY --pricing-override REVIEWED_MERGED_OVERRIDE.json --output STAGE.json
     python3 release.py status --commit FULL_SHA
     python3 release.py switch --repo MAIN --commit FULL_SHA --output SWITCH.json
     python3 release.py finish --commit FULL_SHA --output FINISH.json
@@ -38,3 +38,9 @@
 
 旧实例仍运行且候选尚未激活后台任务时，可调用rollback。候选接收过的在途请求仍留在候选，不透明重放。旧实例已退出后不再称热回退：须核对兼容性与账务状态，另做冷启动恢复；程序回退不会还原schema。
 
+
+## 价格覆盖的发布门槛
+
+模型广场接管已退役。首次发布必须明确传入离线迁移并审阅的完整pricing.override_file；没有文件且当前实例没有PRICING_OVERRIDE_FILE时，stage在创建候选目录前拒绝，不会先接流量再发现特供型号缺价。
+新文件随程序、目录一起传输并校验SHA，候选private目录独立保存为0600，环境仅覆盖候选。后续未另传时逐字携带当前生效的PRICING_OVERRIDE_FILE，并读回SHA；原实例和文件保持不变。只在config.yaml配置过路径而没有环境变量时，显式传入该文件，不猜测或从旧发布目录恢复。
+本工具不自动采用仓库retained-prices.json快照，也不自动查询/改写广场数据。部署前重新导出当前价卡并合并已有覆盖；详见../pricing-extensions/README_CN.md。

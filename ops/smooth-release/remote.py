@@ -120,18 +120,30 @@ def copy_runtime_sidecars(pricing_source,data,destination):
   else:
    require(source.is_file(),"runtime sidecar must be a regular file")
    shutil.copy2(source,target);os.chmod(target,0o600);os.chown(target,1000,1000)
-def stage(commit,expected_sha,expected_pricing_sha):
+def copy_pricing_override(c,env,uploaded,destination):
+ source=uploaded if uploaded is not None else release_source_path(c,env.get("PRICING_OVERRIDE_FILE",""))
+ require(not source.is_symlink() and source.is_file(),"pricing override must be a regular file")
+ require(isinstance(json.loads(source.read_text()),dict),"pricing override must be a JSON object")
+ shutil.copy2(source,destination);os.chmod(destination,0o600);os.chown(destination,1000,1000)
+ require(sha(source)==sha(destination),"pricing override copy changed")
+ return sha(destination)
+def stage(commit,expected_sha,expected_pricing_sha,expected_override_sha=""):
  require(re.fullmatch(r"[a-f0-9]{40}",commit) and re.fullmatch(r"[a-f0-9]{64}",expected_sha),"invalid artifact identity")
- s=preflight();require(re.fullmatch(r"[a-f0-9]{64}",expected_pricing_sha),"invalid pricing identity");root=BASE/commit;require(not root.exists(),"release already staged; inspect state instead of replaying stage");BASE.mkdir(mode=0o755,exist_ok=True);root.mkdir(mode=0o755)
+ s=preflight();live=inspect(s["old_name"]);live_env=dict(v.split("=",1) for v in live["Config"]["Env"] if "=" in v)
+ require(expected_override_sha or live_env.get("PRICING_OVERRIDE_FILE"),"pricing migration required: supply the reviewed merged --pricing-override before staging")
+ if expected_override_sha:require(re.fullmatch(r"[a-f0-9]{64}",expected_override_sha),"invalid pricing override identity")
+ require(re.fullmatch(r"[a-f0-9]{64}",expected_pricing_sha),"invalid pricing identity");root=BASE/commit;require(not root.exists(),"release already staged; inspect state instead of replaying stage");BASE.mkdir(mode=0o755,exist_ok=True);root.mkdir(mode=0o755)
  for other in BASE.glob("*/state.json"):
   require(json.loads(other.read_text())["phase"] not in ("staged","warmed","draining"),"another release is unfinished")
- archive=tarfile.open(fileobj=sys.stdin.buffer,mode="r|gz");seen=set()
+ archive=tarfile.open(fileobj=sys.stdin.buffer,mode="r|gz");seen=set();expected_entries={"sub2api-control","model_prices_and_context_window.json"}
+ if expected_override_sha:expected_entries.add("pricing-override.json")
  for entry in archive:
-  require(entry.name in {"sub2api-control","model_prices_and_context_window.json"} and entry.isfile() and entry.name not in seen,"unexpected archive entry");seen.add(entry.name)
+  require(entry.name in expected_entries and entry.isfile() and entry.name not in seen,"unexpected archive entry");seen.add(entry.name)
   destination="sub2api" if entry.name=="sub2api-control" else entry.name
   with archive.extractfile(entry) as src,open(root/destination,"wb") as dst:shutil.copyfileobj(src,dst)
- require(seen=={"sub2api-control","model_prices_and_context_window.json"} and sha(root/"sub2api")==expected_sha and sha(root/"model_prices_and_context_window.json")==expected_pricing_sha,"uploaded artifact mismatch");os.chmod(root/"sub2api",0o755)
+ require(seen==expected_entries and sha(root/"sub2api")==expected_sha and sha(root/"model_prices_and_context_window.json")==expected_pricing_sha,"uploaded artifact mismatch");os.chmod(root/"sub2api",0o755)
  require(isinstance(json.loads((root/"model_prices_and_context_window.json").read_text()),dict),"invalid price catalog")
+ if expected_override_sha:require(sha(root/"pricing-override.json")==expected_override_sha,"uploaded pricing override mismatch")
  c=inspect(s["old_name"]);s.update(commit=commit,name="sub2api-r-"+commit[:10],instance_id="ovh-us-01-r-"+commit[:10],root=str(root),binary_sha=expected_sha,phase="staged")
  require(c["Config"]["User"]=="1000:1000","application UID changed")
  validate_release_mounts(c)
@@ -152,9 +164,10 @@ def stage(commit,expected_sha,expected_pricing_sha):
  shutil.copytree(mount(c,"/app/resources"),root/"resources")
  shutil.copy2(root/"model_prices_and_context_window.json",root/"resources/model-pricing/model_prices_and_context_window.json")
  s["pricing_sha"]=expected_pricing_sha
+ s["pricing_override_sha"]=copy_pricing_override(c,env,root/"pricing-override.json" if expected_override_sha else None,private/"pricing-override.json")
  env=dict(v.split("=",1) for v in c["Config"]["Env"] if "=" in v)
  require(all("\n" not in v and "\r" not in v for v in env.values()),"multiline environment requires a separate protected carrier")
- env.update(INSTANCE_ID=s["instance_id"],SUB2API_RELEASE_MODE="candidate",SUB2API_RELEASE_REVISION=commit,SUB2API_RELEASE_SOCKET="/app/release-data/control.sock",SUB2API_RELEASE_ACTIVE_FILE="/app/release-data/active",CONFIG_FILE="/app/release-data/config.yaml",PRICING_DATA_DIR="/app/release-data/pricing",PLUGINS_DATA_DIR="/app/release-data/plugins",LOG_OUTPUT_TO_FILE="false",SERVER_PORT="8080")
+ env.update(INSTANCE_ID=s["instance_id"],SUB2API_RELEASE_MODE="candidate",SUB2API_RELEASE_REVISION=commit,SUB2API_RELEASE_SOCKET="/app/release-data/control.sock",SUB2API_RELEASE_ACTIVE_FILE="/app/release-data/active",CONFIG_FILE="/app/release-data/config.yaml",PRICING_DATA_DIR="/app/release-data/pricing",PRICING_OVERRIDE_FILE="/app/release-data/pricing-override.json",PLUGINS_DATA_DIR="/app/release-data/plugins",LOG_OUTPUT_TO_FILE="false",SERVER_PORT="8080")
  envpath=root/"environment";envpath.write_text("".join(k+"="+v+"\n" for k,v in env.items()));os.chmod(envpath,0o600)
  args=["docker","create","--name",s["name"],"--restart","unless-stopped","--network",networks[0],"--user",c["Config"]["User"],"--security-opt","no-new-privileges:true","--env-file",str(envpath),"--publish","127.0.0.1:%d:8080"%s["port"],"--label","org.xiaohondou.data-authority=target","--label","org.xiaohondou.release="+commit]
  for dest,src in (("/app/sub2api",root/"sub2api"),("/app/resources",root/"resources"),("/app/data",data),("/app/release-data",private),("/run/secrets/sub2-ingress",mount(c,"/run/secrets/sub2-ingress"))):
@@ -213,7 +226,7 @@ def main():
  with open(lockpath,"a") as lock:
   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   if action=="preflight":result=preflight()
-  elif action=="stage":result=stage(sys.argv[2],sys.argv[3],sys.argv[4])
+  elif action=="stage":result=stage(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5] if len(sys.argv)>5 else "")
   else:
    commit=sys.argv[2];require(re.fullmatch(r"[a-f0-9]{40}",commit),"invalid commit");s=json.loads((BASE/commit/"state.json").read_text())
    result={"health-acl":lambda:refresh_health_acl(s),"status":lambda:{"state":s,"old_connections":old_connections(s),"jobs":control(s,"status")},"switch":lambda:switch(s),"finish":lambda:finish(s),"rollback":lambda:rollback(s)}[action]()

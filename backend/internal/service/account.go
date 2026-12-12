@@ -94,6 +94,9 @@ type Account struct {
 type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
+const openAIAccountStatsLongContextExemptKey = "openai_account_stats_long_context_exempt"
+
+// Deprecated: read only for migration of old account statistics preferences.
 const openAIUpstreamLongContextBillingEnabledKey = "openai_upstream_long_context_billing_enabled"
 
 const (
@@ -1584,21 +1587,27 @@ func (a *Account) IsOpenAI() bool {
 	return a.Platform == PlatformOpenAI
 }
 
-// IsOpenAIUpstreamLongContextBillingEnabled is independent of customer pricing.
-// Missing/invalid values default to charged; preserve the old explicit API-key opt-out.
-func (a *Account) IsOpenAIUpstreamLongContextBillingEnabled() bool {
+// IsOpenAIAccountStatsLongContextExempt affects estimates only, never customer debit or quota.
+func (a *Account) IsOpenAIAccountStatsLongContextExempt() bool {
 	if a == nil || !a.IsOpenAI() {
-		return true
+		return false
 	}
-	if enabled, ok := a.Extra[openAIUpstreamLongContextBillingEnabledKey].(bool); ok {
-		return enabled
+	if exempt, ok := a.Extra[openAIAccountStatsLongContextExemptKey].(bool); ok {
+		return exempt
+	}
+	if charged, ok := a.Extra[openAIUpstreamLongContextBillingEnabledKey].(bool); ok {
+		return !charged
 	}
 	if a.IsOpenAIApiKey() {
-		if exempt, ok := a.Extra["openai_gpt61_sol_long_context_exempt"].(bool); ok && exempt {
-			return false
-		}
+		exempt, _ := a.Extra["openai_gpt61_sol_long_context_exempt"].(bool)
+		return exempt
 	}
-	return true
+	return false
+}
+
+// Deprecated compatibility accessor; no debit or quota code consumes it.
+func (a *Account) IsOpenAIUpstreamLongContextBillingEnabled() bool {
+	return !a.IsOpenAIAccountStatsLongContextExempt()
 }
 
 func (a *Account) IsOpenAILongContextBillingEnabled() bool {

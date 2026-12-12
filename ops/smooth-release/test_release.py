@@ -83,3 +83,20 @@ class ReleaseTests(unittest.TestCase):
    self.s["commit"]="a"*40;result=m.finish(self.s);self.assertEqual(order,["prepare","stop","promote"]);self.assertEqual(result["state"]["phase"],"complete")
 if __name__=="__main__":unittest.main()
 
+
+class PricingOverrideTests(unittest.TestCase):
+ def test_explicit_and_repeated_override_are_exact_and_private(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);active=root/"active";active.mkdir();source=active/"override.json";source.write_text('{"fixture":{"input_cost_per_token":0}}')
+   first=root/"first.json";second=root/"second.json";env={"PRICING_OVERRIDE_FILE":"/app/release-data/override.json"};c={"Mounts":[{"Destination":"/app/release-data","Source":str(active)}]}
+   before=source.read_bytes()
+   with patch.object(m.os,"chown"):
+    sha=m.copy_pricing_override(c,env,None,first)
+    m.copy_pricing_override(c,{},first,second)
+   self.assertEqual(source.read_bytes(),before);self.assertEqual(second.read_bytes(),before);self.assertEqual(sha,m.sha(second));self.assertEqual(second.stat().st_mode&0o777,0o600)
+ def test_bad_or_symlink_override_is_not_published(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);bad=root/"bad.json";bad.write_text('[]');link=root/"link";link.symlink_to(bad)
+   for source in (bad,link):
+    with self.assertRaises(RuntimeError):m.copy_pricing_override({}, {}, source, root/"destination")
+   self.assertFalse((root/"destination").exists())

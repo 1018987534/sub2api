@@ -11,7 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"log/slog"
 )
 
 func (s *adminServiceImpl) validatesActiveModelPricing(group *Group) bool {
@@ -94,7 +94,7 @@ func hasDedicatedMediaBilling(model string) bool {
 		strings.HasPrefix(strings.ToLower(strings.TrimPrefix(model, "models/")), "imagen-") || model == "grok-voice-latest"
 }
 
-func (s *adminServiceImpl) validateActiveGroupModelPricing(ctx context.Context, group *Group, copiedAccountIDs []int64) error {
+func (s *adminServiceImpl) inspectValidateActiveGroupModelPricing(ctx context.Context, group *Group, copiedAccountIDs []int64) error {
 	if !s.validatesActiveModelPricing(group) {
 		return nil
 	}
@@ -246,10 +246,11 @@ func (s *adminServiceImpl) validatePublishedModelPrice(ctx context.Context, grou
 			return nil
 		}
 	}
-	return infraerrors.BadRequest("MODEL_PRICING_UNAVAILABLE", fmt.Sprintf("Configure a billing price for model %q (upstream %q) before enabling it in group %q.", model, upstream, group.Name))
+	slog.Warn("model_pricing_publication_warning", "group_id", group.ID, "model", model, "upstream_model", upstream)
+	return nil
 }
 
-func (s *adminServiceImpl) validateAccountModelPublication(ctx context.Context, account *Account, groupIDs []int64) error {
+func (s *adminServiceImpl) inspectValidateAccountModelPublication(ctx context.Context, account *Account, groupIDs []int64) error {
 	if s.modelPricingResolver == nil || !account.IsActive() || !account.Schedulable ||
 		(s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
 		return nil
@@ -276,7 +277,7 @@ func (s *adminServiceImpl) validateAccountModelPublication(ctx context.Context, 
 	return nil
 }
 
-func (s *adminServiceImpl) validateCompositeRoutePublication(ctx context.Context, route *CompositeModelRoute) error {
+func (s *adminServiceImpl) inspectValidateCompositeRoutePublication(ctx context.Context, route *CompositeModelRoute) error {
 	if s.modelPricingResolver == nil || !route.Enabled || route.MatchType != CompositeRouteMatchExact {
 		return nil
 	}
@@ -293,4 +294,28 @@ func (s *adminServiceImpl) validateCompositeRoutePublication(ctx context.Context
 		accounts = append(accounts, &members[i])
 	}
 	return s.validateCompositeRouteModelPricing(ctx, group, route, accounts)
+}
+
+// Publication diagnostics are best effort; they never replace official management validation.
+func (s *adminServiceImpl) validateActiveGroupModelPricing(ctx context.Context, group *Group, copiedAccountIDs []int64) error {
+	if err := s.inspectValidateActiveGroupModelPricing(ctx, group, copiedAccountIDs); err != nil {
+		slog.Warn("model_pricing_publication_check_failed", "error", err)
+	}
+	return nil
+}
+
+// Publication diagnostics are best effort; they never replace official management validation.
+func (s *adminServiceImpl) validateAccountModelPublication(ctx context.Context, account *Account, groupIDs []int64) error {
+	if err := s.inspectValidateAccountModelPublication(ctx, account, groupIDs); err != nil {
+		slog.Warn("model_pricing_publication_check_failed", "error", err)
+	}
+	return nil
+}
+
+// Publication diagnostics are best effort; they never replace official management validation.
+func (s *adminServiceImpl) validateCompositeRoutePublication(ctx context.Context, route *CompositeModelRoute) error {
+	if err := s.inspectValidateCompositeRoutePublication(ctx, route); err != nil {
+		slog.Warn("model_pricing_publication_check_failed", "error", err)
+	}
+	return nil
 }

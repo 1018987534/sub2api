@@ -210,12 +210,11 @@ func TestGPT63PriceSourcesAndPlazaBinding(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte("{\"id\":\"gpt-6.3-astra\",\"family\":\"gpt\",\"billing_enabled\":true,\"context_limits\":[],\"fast_multiplier\":2,\"flex_multiplier\":0.5,\"ultrafast_multiplier\":1,\"tiers\":[{\"input\":8,\"output\":40}]}"), &c))
 	_, err = p.Configure(context.Background(), c, false)
 	require.NoError(t, err)
-	resolved, ok, err := b.resolvePlazaBilling(context.Background(), c.ID)
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Equal(t, PricingSourcePlaza, resolved.Source)
+	resolved := NewModelPricingResolver(nil, b).Resolve(context.Background(), PricingInput{Model: c.ID})
+	require.Equal(t, PricingSourceLiteLLM, resolved.Source)
 	require.Equal(t, 8e-6, resolved.BasePricing.InputPricePerToken)
-	require.Zero(t, resolved.BasePricing.CacheReadPricePerToken) // An explicitly free legacy card remains free.
+	require.InDelta(t, .4e-6, resolved.BasePricing.CacheReadPricePerToken, 1e-15)
+
 }
 
 func TestGPT63NativeFeaturesCannotFallBackToChat(t *testing.T) {

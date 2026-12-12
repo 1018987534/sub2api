@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -262,9 +263,19 @@ type tokenPriceOverrides struct {
 	input, output, cacheRead bool
 }
 
+// CatalogBillingExtensions are optional fields in the official pricing catalog/override_file.
+// They extend the loaded immutable quote, never add a second runtime price source.
+type CatalogBillingExtensions struct {
+	FastMultiplier        *float64 `json:"fast_multiplier,omitempty"`
+	FlexMultiplier        *float64 `json:"flex_multiplier,omitempty"`
+	UltrafastMultiplier   *float64 `json:"ultrafast_multiplier,omitempty"`
+	CacheCreation12hPrice *float64 `json:"cache_creation_input_token_cost_above_12hr,omitempty"`
+}
+
 // LiteLLMModelPricing LiteLLM价格数据结构
 // 只保留我们需要的字段，使用指针来处理可能缺失的值
 type LiteLLMModelPricing struct {
+	CatalogBillingExtensions
 	CacheCreationInputTokenCostExplicit bool `json:"-"`
 	priceOverrides                      tokenPriceOverrides
 	InputCostPerToken                   float64 `json:"input_cost_per_token"`
@@ -305,6 +316,7 @@ type PricingRemoteClient interface {
 
 // LiteLLMRawEntry 用于解析原始JSON数据
 type LiteLLMRawEntry struct {
+	CatalogBillingExtensions
 	InputCostPerToken                   *float64 `json:"input_cost_per_token"`
 	InputCostPerTokenPriority           *float64 `json:"input_cost_per_token_priority"`
 	OutputCostPerToken                  *float64 `json:"output_cost_per_token"`
@@ -750,13 +762,19 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 			continue
 		}
 
+		for _, v := range []*float64{entry.FastMultiplier, entry.FlexMultiplier, entry.UltrafastMultiplier, entry.CacheCreation12hPrice} {
+			if v != nil && (*v < 0 || math.IsNaN(*v) || math.IsInf(*v, 0)) {
+				return nil, fmt.Errorf("invalid catalog billing extension for %q", modelName)
+			}
+		}
 		pricing := &LiteLLMModelPricing{
-			priceOverrides:        priceOverrides[modelName],
-			LiteLLMProvider:       entry.LiteLLMProvider,
-			Mode:                  entry.Mode,
-			SupportsPromptCaching: entry.SupportsPromptCaching,
-			SupportsServiceTier:   entry.SupportsServiceTier,
-			TokenPricingAbsent:    entry.InputCostPerToken == nil && entry.OutputCostPerToken == nil,
+			CatalogBillingExtensions: entry.CatalogBillingExtensions,
+			priceOverrides:           priceOverrides[modelName],
+			LiteLLMProvider:          entry.LiteLLMProvider,
+			Mode:                     entry.Mode,
+			SupportsPromptCaching:    entry.SupportsPromptCaching,
+			SupportsServiceTier:      entry.SupportsServiceTier,
+			TokenPricingAbsent:       entry.InputCostPerToken == nil && entry.OutputCostPerToken == nil,
 		}
 
 		if entry.InputCostPerToken != nil {

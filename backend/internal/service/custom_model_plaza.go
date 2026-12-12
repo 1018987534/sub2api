@@ -7,7 +7,7 @@ import (
 const customPlazaSettingPrefix = "custom_model_plaza_price:"
 
 // Prices are USD per million tokens. Nil is unconfigured, not zero.
-// Legacy records are display-only; billing_enabled pins a complete, exact token SKU.
+// Display-only records. Legacy billing_enabled is retained for migration reads, never consumed by billing.
 type CustomPlazaRates struct {
 	Input         *float64 `json:"input"`
 	Output        *float64 `json:"output"`
@@ -92,10 +92,6 @@ type CustomModelPlazaService struct {
 
 func NewCustomModelPlazaService(settings SettingRepository, billing *BillingService) *CustomModelPlazaService {
 	store, _ := settings.(CustomPlazaSettingsRepository)
-	// Wire constructs this service before the HTTP server starts serving.
-	if billing != nil && store != nil {
-		billing.plazaBillingStore = store
-	}
 	return &CustomModelPlazaService{settings: store, billing: billing, resolver: NewModelPricingResolver(nil, billing)}
 }
 
@@ -123,11 +119,7 @@ func (s *CustomModelPlazaService) List(ctx context.Context) ([]CustomPlazaModel,
 }
 
 func (s *CustomModelPlazaService) defaultTiers(ctx context.Context, seeded bool, model customPlazaCatalogEntry) []CustomPlazaTier {
-	// Reference prices must not recursively resolve their own pinned retail price.
-	// Construct a reference service, rather than copying mutexes/sync.Map.
-	ref := NewBillingService(s.billing.cfg, s.billing.pricingService)
-	ref.fallbackPrices = s.billing.fallbackPrices
-	s = &CustomModelPlazaService{settings: s.settings, billing: ref, resolver: NewModelPricingResolver(nil, ref)}
+	// Display reads the ordinary official resolver; stored reference edits never become billing input.
 	base := CustomPlazaRates{}
 	official := s.billing.pricingService.GetIdentifiedModelPricing(model.priceModel)
 	hasOfficialTokenPrice := official != nil && !official.TokenPricingAbsent

@@ -1,0 +1,36 @@
+{
+  "deepseek-v4.1-flash-1017-ultrafast": {
+    "cache_creation_input_token_cost": 0.0,
+    "cache_creation_input_token_cost_above_12hr": 0.0,
+    "cache_creation_input_token_cost_above_1hr": 0.0,
+    "cache_read_input_token_cost": 4e-07,
+    "fast_multiplier": 1.0,
+    "flex_multiplier": 1.0,
+    "input_cost_per_token": 4e-06,
+    "long_context_input_cost_multiplier": 1,
+    "long_context_input_token_threshold": 0,
+    "long_context_output_cost_multiplier": 1,
+    "mode": "chat",
+    "output_cost_per_token": 1.6e-05,
+    "supports_prompt_caching": true,
+    "supports_service_tier": true,
+    "ultrafast_multiplier": 1.0
+  },
+  "gpt-6.3-astra": {
+    "cache_creation_input_token_cost": 0.0,
+    "cache_creation_input_token_cost_above_12hr": 0.0,
+    "cache_creation_input_token_cost_above_1hr": 0.0,
+    "cache_read_input_token_cost": 4e-07,
+    "fast_multiplier": 2.0,
+    "flex_multiplier": 0.5,
+    "input_cost_per_token": 8e-06,
+    "long_context_input_cost_multiplier": 2.0,
+    "long_context_input_token_threshold": 272000,
+    "long_context_output_cost_multiplier": 1.5,
+    "mode": "chat",
+    "output_cost_per_token": 4e-05,
+    "supports_prompt_caching": true,
+    "supports_service_tier": true,
+    "ultrafast_multiplier": 1.0
+  }
+}

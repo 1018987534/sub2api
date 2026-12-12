@@ -690,8 +690,8 @@ export default {
         longContextBilling: 'API long-context pricing',
         longContextBillingDesc:
           'Disabled by default. Enable only when this account\'s upstream charges OpenAI API long-context rates above the model threshold.',
-        upstreamLongContextBilling: "Upstream long-context billing",
-        upstreamLongContextBillingDesc: "Enabled by default. Disable to exclude model long-context surcharges only from account cost and quota for gpt-6.1-sol and gpt-6.2-sol. Customer charges, usage display and model price schedules still follow customer pricing.",
+        accountStatsLongContextExempt: "Exclude long-context surcharge from account statistics",
+        accountStatsLongContextExemptDesc: "When checked, exclude long-context surcharges only from estimated account costs. Customer charges, account quota and historical bills are unchanged. Otherwise reuse the final customer base quote.",
         gpt61SolLongContextExempt: 'GPT-6.1 Sol long-context surcharge exemption',
         gpt61SolLongContextExemptDesc: 'Disabled by default, following the existing billing policy. Enable explicitly to exempt only the GPT-6.1 Sol model long-context surcharge.',
         responsesWebsocketsV2: 'Responses WebSocket v2',

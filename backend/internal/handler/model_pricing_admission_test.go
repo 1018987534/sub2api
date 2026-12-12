@@ -39,7 +39,7 @@ func (u *modelPricingAdmissionUpstream) Do(req *http.Request, _ string, _ int64,
 	}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func TestGeminiPricingAdmissionBeforeUpstreamAndUsage(t *testing.T) {
+func TestGeminiMissingPriceStillForwardsAndRecordsUsage(t *testing.T) {
 	const model = "gemini-4-neon"
 	const alias = "external-gemini-model"
 	for _, route := range []struct {
@@ -64,13 +64,7 @@ func TestGeminiPricingAdmissionBeforeUpstreamAndUsage(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(route.payload))
 				req.Header.Set("Content-Type", "application/json")
 				router.ServeHTTP(record, req)
-				if rates == "missing" {
-					require.Equal(t, http.StatusServiceUnavailable, record.Code, record.Body.String())
-					require.Equal(t, 1, strings.Count(record.Body.String(), service.ModelPricingUnavailableMessage))
-					require.Empty(t, upstream.calls)
-					require.Empty(t, usage.totals())
-					return
-				}
+
 				require.Equal(t, http.StatusOK, record.Code, record.Body.String())
 				if route.streaming {
 					require.Contains(t, record.Body.String(), "data:")
@@ -78,7 +72,7 @@ func TestGeminiPricingAdmissionBeforeUpstreamAndUsage(t *testing.T) {
 				require.Len(t, upstream.calls, 1)
 				require.Contains(t, upstream.calls[0], model)
 				require.Len(t, usage.totals(), 1)
-				if rates == "free" {
+				if rates == "free" || rates == "missing" {
 					require.Zero(t, usage.first().ActualCost)
 				} else {
 					require.InDelta(t, (6*3e-6+5*15e-6+4*0.15e-6)*0.59, usage.first().ActualCost, 1e-10)

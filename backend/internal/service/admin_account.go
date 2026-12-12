@@ -372,6 +372,11 @@ func ValidateOpenAILongContextBillingExtra(platform string, extra map[string]any
 	if platform != PlatformOpenAI {
 		return nil
 	}
+	if raw, exists := extra[openAIAccountStatsLongContextExemptKey]; exists {
+		if _, ok := raw.(bool); !ok {
+			return infraerrors.BadRequest("OPENAI_ACCOUNT_STATS_LONG_CONTEXT_INVALID", "openai_account_stats_long_context_exempt must be a boolean")
+		}
+	}
 	if raw, exists := extra[openAIUpstreamLongContextBillingEnabledKey]; exists {
 		if _, ok := raw.(bool); !ok {
 			return infraerrors.BadRequest("OPENAI_UPSTREAM_LONG_CONTEXT_BILLING_INVALID", "openai_upstream_long_context_billing_enabled must be a boolean")
@@ -415,6 +420,11 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 		return normalized, err
 	}
 
+	if _, provided := input.Extra[openAIAccountStatsLongContextExemptKey]; !provided {
+		if current, ok := account.Extra[openAIAccountStatsLongContextExemptKey].(bool); ok {
+			normalized[openAIAccountStatsLongContextExemptKey] = current
+		}
+	}
 	_, provided := input.Extra[openAILongContextBillingEnabledKey]
 	if _, providedUpstream := input.Extra[openAIUpstreamLongContextBillingEnabledKey]; !providedUpstream {
 		if currentUpstream, ok := account.Extra[openAIUpstreamLongContextBillingEnabledKey].(bool); ok {
@@ -1103,7 +1113,8 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OpenCodeGoUsageSnapshotExtraKey)
 	_, customerExists := updates[openAILongContextBillingEnabledKey]
 	_, upstreamExists := updates[openAIUpstreamLongContextBillingEnabledKey]
-	if customerExists || upstreamExists {
+	_, statsExists := updates[openAIAccountStatsLongContextExemptKey]
+	if customerExists || upstreamExists || statsExists {
 		account, err := s.accountRepo.GetByID(ctx, id)
 		if err != nil {
 			return err

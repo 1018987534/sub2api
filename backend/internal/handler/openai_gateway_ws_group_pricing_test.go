@@ -292,7 +292,7 @@ func TestOpenAIWSTurnBillingAPIKeysKeepPreviousTurnUntilItIsRecorded(t *testing.
 	require.Len(t, keys.keys, 2)
 }
 
-func TestOpenAIResponsesWebSocket_PricingAdmissionUsesEachTurnGroup(t *testing.T) {
+func TestOpenAIResponsesWebSocket_MissingPriceDoesNotInterruptTurns(t *testing.T) {
 	const alias = "pricing-admission-alias"
 	const upstream = "pricing-admission-upstream"
 	const payload = `{"type":"response.create","model":"` + alias + `"}`
@@ -303,17 +303,12 @@ func TestOpenAIResponsesWebSocket_PricingAdmissionUsesEachTurnGroup(t *testing.T
 				repo.apiKey.User.Balance = 100
 				apiKeyService := newWSGroupPricingAPIKeyService(repo)
 				tc := openAIResponsesWSUsageLogCase{
-					standardBilling:         true,
-					firstPayload:            payload,
-					ingressMode:             mode,
-					apiKeyService:           apiKeyService,
-					apiKeyCredential:        wsGroupPricingKey,
-					channelMapping:          map[string]string{alias: upstream},
-					closeErrorCode:          service.ModelPricingUnavailableCode,
-					closeStatus:             coderws.StatusTryAgainLater,
-					closeReason:             service.ModelPricingUnavailableCode,
-					firstFrameCloseExpected: !pricedFirstTurn,
-					secondTurnCloseExpected: pricedFirstTurn,
+					standardBilling:  true,
+					firstPayload:     payload,
+					ingressMode:      mode,
+					apiKeyService:    apiKeyService,
+					apiKeyCredential: wsGroupPricingKey,
+					channelMapping:   map[string]string{alias: upstream},
 				}
 				if pricedFirstTurn {
 					price := 3e-6
@@ -323,7 +318,10 @@ func TestOpenAIResponsesWebSocket_PricingAdmissionUsesEachTurnGroup(t *testing.T
 						return repo.adminUpdate(apiKeyService, func(_ *service.APIKey, group *service.Group) { group.ModelPricing = nil })
 					}
 				}
-				runOpenAIResponsesWebSocketUsageLogCase(t, tc)
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, tc)
+				require.NotEmpty(t, got.logs)
+				require.Zero(t, got.logs[len(got.logs)-1].ActualCost)
+				require.NotEmpty(t, got.upstreamPayloads)
 			}
 		})
 	}
