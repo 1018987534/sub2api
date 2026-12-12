@@ -708,7 +708,7 @@ def script_sha():
     return LOADED_SOURCE_SHA
 
 
-def collect_remote(args, skills, target_date, context_only=False, through_now=False, audit_only=False):
+def collect_remote(args, skills, target_date, context_only=False, through_now=False, audit_only=False, cutoff_hour=None, core_errors=False):
     ssh_tool = skills / "pwd-xiaofanqie-login" / "scripts" / "ssh-login.mjs"
     if not ssh_tool.is_file():
         raise ValueError("Installed pwd-xiaofanqie-login skill is required")
@@ -719,6 +719,10 @@ def collect_remote(args, skills, target_date, context_only=False, through_now=Fa
         remote += " --through-now"
     if audit_only:
         remote += " --audit-only"
+    if cutoff_hour is not None:
+        remote += " --cutoff-hour " + str(int(cutoff_hour))
+    if core_errors:
+        remote += " --core-errors"
     # The vault launcher hands inherited descriptors to synchronous SSH. Regular
     # temporary files avoid a nested pipe filling while the launcher is blocked.
     # Files are private, unlinked, and contain only the sanitized projection.

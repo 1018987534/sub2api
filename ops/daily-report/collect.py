@@ -32,6 +32,7 @@ upstream_model error_phase error_type severity status_code upstream_status_code
 is_business_limited error_source error_owner provider_error_code provider_error_type
 network_error_type duration_ms time_to_first_token_ms auth_latency_ms routing_latency_ms
 upstream_latency_ms response_latency_ms is_count_tokens resolved created_at""".split()
+ERROR_FIELDS += ["request_path"]
 GROUP_FIELDS = """id name platform status deleted_at created_at updated_at rate_multiplier
 model_pricing model_allowlist long_context_pricing_enabled fallback_group_id
 image_price_1k image_price_2k image_price_4k image_count_billing image_rate_independent
@@ -39,6 +40,7 @@ image_rate_multiplier video_rate_independent video_rate_multiplier video_price_4
 video_price_720p video_price_1080p video_model_prices audio_realtime_price_per_min
 audio_tts_price_per_million_chars audio_stt_price_per_hour search_price_per_1k
 web_search_price_per_call peak_rate_enabled peak_start peak_end peak_rate_multiplier""".split()
+GROUP_FIELDS += ["allow_image_generation"]
 PRICE_FIELDS = """id channel_id platform models billing_mode input_price output_price
 cache_write_price cache_read_price cache_write_1h_price cache_write_12h_price
 image_input_price image_output_price per_request_price time_pricing fast_multiplier
@@ -48,6 +50,30 @@ cache_write_price cache_read_price cache_write_1h_price cache_write_12h_price
 input_multiplier output_multiplier cache_write_multiplier cache_read_multiplier
 per_request_price sort_order created_at updated_at""".split()
 ATTEMPT_FIELDS = "at_unix_ms account_id kind upstream_status_code stage scope dropped_earlier_attempts".split()
+
+# Evaluate full text on the production host; only these fixed labels leave it.
+DIAGNOSTIC_PATTERNS = {
+    "MODEL_UNSUPPORTED": r"model.{0,80}(not found|not supported|does not exist)|unsupported.{0,20}model|模型.{0,30}(不存在|不支持)",
+    "AUTH_REJECTED": r"unauthori[sz]ed|invalid.{0,12}(api.?key|token)|token.{0,15}expired|authentication.{0,15}fail|鉴权|认证失败",
+    "RATE_LIMIT": r"rate.?limit|too many requests|限流|频率限制",
+    "QUOTA_EXHAUSTED": r"insufficient.{0,20}(balance|credit|quota)|quota.{0,15}(exceed|exhaust)|余额不足|额度.{0,10}(不足|耗尽)",
+    "TIMEOUT": r"timed? ?out|deadline exceeded|超时",
+    "CONNECTION_RESET": r"connection reset|broken pipe|unexpected eof|connection refused|tls handshake|no such host|network is unreachable",
+    "STREAM_INCOMPLETE": r"stream.{0,30}(failed|incomplete|closed)|incomplete.{0,20}(stream|response)|断流",
+    "EMPTY_IMAGE_OUTPUT": r"no.{0,15}image.{0,20}(output|return|generat)|empty.{0,20}image|未返回.{0,10}图|没有.{0,10}图",
+    "CONTENT_POLICY": r"content.?policy|safety.{0,20}(block|filter)|moderation|responsible.?ai|内容.{0,10}(拦截|安全)|blocked.{0,15}safety",
+    "IMAGE_CAPABILITY_MISMATCH": r"image.{0,35}(not supported|unsupported|disabled)|unsupported.{0,25}(size|resolution|aspect)|size.{0,20}(invalid|unsupported)|尺寸.{0,10}(不支持|错误)",
+    "LOCAL_IMAGE_DISABLED": r"image generation.{0,20}disabled.{0,15}group|batch image.{0,20}disabled.{0,15}group|该分组.{0,15}生图",
+    "NO_ELIGIBLE_ACCOUNT": r"no.{0,25}(available|eligible|schedulable|compatible).{0,15}(account|channel)|no available accounts|无可用.{0,10}(账号|账户|渠道)",
+    "CONCURRENCY_LIMIT": r"concurren|queue.{0,15}(full|limit|timeout)|并发|排队.{0,10}(超时|满)",
+    "IMAGE_OUTCOME_UNKNOWN": r"image_outcome_unknown|previous image request may have run|no new generation was started",
+    "CLIENT_CANCELLED": r"client.{0,15}(cancel|disconnect)|context canceled|context cancelled|客户端.{0,10}(取消|断开)",
+    "LOCAL_INTERNAL_EXCEPTION": r"panic:|runtime error:|nil pointer|deadlock detected|sqlstate|connection pool.{0,15}exhaust|redis.{0,20}(fail|error|timeout)",
+}
+
+
+def diagnostic_tags(text):
+    return sorted(tag for tag, pattern in DIAGNOSTIC_PATTERNS.items() if re.search(pattern, text, re.I))
 
 
 def pricing_context_queries(columns, where):
@@ -234,15 +260,24 @@ def collect_cost_evidence(args, usage, start, end):
     return {"version": 1, "date": args.date, "source": "read-only local billing tier logs", **evidence}
 
 
-def collect(args):
+def collection_window(args, now=None):
     day = date.fromisoformat(args.date)
     start = datetime.combine(day, time(), ZoneInfo("Asia/Shanghai"))
-    end = start + timedelta(days=1)
-    now = datetime.now(timezone.utc)
+    cutoff_hour = getattr(args, "cutoff_hour", None)
+    if cutoff_hour not in (None, 20, 24):
+        raise ValueError("Unsupported daily cutoff")
+    end = start + timedelta(hours=cutoff_hour or 24)
+    now = now or datetime.now(timezone.utc)
     if end.astimezone(timezone.utc) > now:
-        if not getattr(args, "through_now", False) or day != now.astimezone(ZoneInfo("Asia/Shanghai")).date():
+        if cutoff_hour is not None or not getattr(args, "through_now", False) or day != now.astimezone(ZoneInfo("Asia/Shanghai")).date():
             raise ValueError("Only a completed day or explicit current-day partial window can be audited")
         end = now.astimezone(ZoneInfo("Asia/Shanghai"))
+    return start, end, now
+
+
+def collect(args):
+    start, end, now = collection_window(args)
+    cutoff_hour = getattr(args, "cutoff_hour", None)
     columns = schema_columns(args.postgres)
     for table in ("usage_logs", "ops_error_logs", "users", "groups"):
         if table not in columns:
@@ -252,7 +287,8 @@ def collect(args):
         if set(fields) - columns[table]:
             raise ValueError("Required report columns are missing: " + table)
     where = "WHERE t.created_at >= " + quote(start.isoformat()) + " AND t.created_at < " + quote(end.isoformat())
-    if args.context_only:
+    core_context_only = args.context_only and getattr(args, "core_errors", False)
+    if args.context_only and not core_context_only:
         return {"date": args.date, **read_context(args, columns, where)}
     queries = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL lock_timeout='3s';",
                "SELECT json_build_object('section','db_snapshot','row',json_build_object("
@@ -280,7 +316,7 @@ def collect(args):
     if getattr(args, "audit_only", False):
         retained = {"accounts", "groups", "suppliers", "usage"}
         specs = [entry for entry in specs if entry[0] in retained]
-        fields = set("id user_id api_key_id account_id request_id upstream_request_id created_at model upstream_model service_tier input_tokens output_tokens cache_creation_tokens cache_read_tokens actual_cost total_cost rate_multiplier account_stats_cost account_rate_multiplier group_id".split())
+        fields = set("id user_id api_key_id account_id request_id upstream_request_id created_at model requested_model upstream_model service_tier input_tokens output_tokens cache_creation_tokens cache_read_tokens actual_cost total_cost rate_multiplier account_stats_cost account_rate_multiplier group_id image_count media_type duration_ms first_token_ms".split())
         specs = [(name, table, [field for field in selected if name != "usage" or field in fields], filt, expressions)
                  for name, table, selected, filt, expressions in specs]
         account_filter = "WHERE t.id IN (SELECT DISTINCT t.account_id FROM usage_logs t " + where + ") OR t.id IN (SELECT DISTINCT t.account_id FROM ops_error_logs t " + where + ") OR (t.type='apikey' AND t.deleted_at IS NULL)"
@@ -291,6 +327,14 @@ def collect(args):
         pairs = ",".join(quote(field) + ", e->" + quote(field) for field in ATTEMPT_FIELDS)
         attempts = ("(SELECT jsonb_agg(jsonb_build_object(" + pairs + ")) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.upstream_errors::jsonb)='array' THEN t.upstream_errors::jsonb ELSE '[]'::jsonb END) e) AS attempts",)
     specs.append(("errors", "ops_error_logs", ERROR_FIELDS, where + " ORDER BY t.created_at,t.id", attempts))
+    if getattr(args, "core_errors", False):
+        source_fields = [field for field in ("error_message", "upstream_error_message") if field in columns["ops_error_logs"]]
+        expressions = tuple("t." + field for field in source_fields)
+        if "upstream_errors" in columns["ops_error_logs"]:
+            expressions += ("t.upstream_errors AS raw_attempts",)
+        specs.append(("core_error_messages", "ops_error_logs", ["id"], where + " ORDER BY t.created_at,t.id", expressions))
+    if core_context_only:
+        specs = [entry for entry in specs if entry[0] in {"errors", "core_error_messages"}]
     for name, table, fields, filt, expressions in specs:
         query = section(name, table, fields, columns, filt,
                         args.max_rows + 1 if name in ("usage", "errors") else None, expressions)
@@ -304,6 +348,33 @@ def collect(args):
     for line in raw.splitlines():
         item = json.loads(line, parse_float=str)
         data.setdefault(item["section"], []).append(item["row"])
+    if getattr(args, "core_errors", False):
+        error_by_id = {row["id"]: row for row in data["errors"]}
+        for row in data.pop("core_error_messages", []):
+            if row["id"] not in error_by_id:
+                raise ValueError("Unlinked core error evidence")
+            safe = error_by_id[row["id"]]
+            text = " ".join(str(row.get(key) or "") for key in ("error_message", "upstream_error_message"))
+            safe["diagnostic_tags"] = diagnostic_tags(text)
+            safe["message_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            safe["message_summary"] = "; ".join(safe["diagnostic_tags"]) or "UNCLASSIFIED_ERROR_TEXT_RETAINED_ON_HOST"
+            attempts = row.get("raw_attempts") or []
+            if isinstance(attempts, str):
+                try:
+                    attempts = json.loads(attempts)
+                except ValueError:
+                    attempts = []
+            if isinstance(attempts, list):
+                safe["attempts"] = []
+                for event in attempts:
+                    if not isinstance(event, dict):
+                        continue
+                    attempt_text = " ".join(str(event.get(k) or "") for k in ("message", "detail", "error_message"))
+                    safe["attempts"].append({**{k: event[k] for k in ATTEMPT_FIELDS if k in event},
+                        "diagnostic_tags": diagnostic_tags(attempt_text),
+                        "message_sha256": hashlib.sha256(attempt_text.encode()).hexdigest()})
+        # Never export arbitrary provider messages, bodies, URLs or prompts.
+        data["core_errors_version"] = 2
     def safe_origin(value):
         if not value:
             return None
@@ -313,17 +384,27 @@ def collect(args):
         return parsed.scheme + "://" + parsed.hostname + ((":" + str(parsed.port)) if parsed.port else "")
     for account in data.get("accounts", []):
         account["base_origin"] = safe_origin(account.get("base_origin"))
+    safe_endpoints = {"/v1/images/generations", "/v1/images/edits", "/v1/responses", "/v1/chat/completions", "/v1/messages"}
+    for error in data.get("errors", []):
+        path = urlsplit(error.get("request_path") or "").path
+        error["request_path"] = path if path in safe_endpoints else None
     for supplier in data.get("suppliers", []):
         supplier["base_url"] = safe_origin(supplier.get("base_url"))
         supplier["gateway_urls"] = [safe_origin(value) for value in supplier.get("gateway_urls") or [] if safe_origin(value)]
     counts = data["db_snapshot"][0]
     for name in ("usage", "errors"):
+        if core_context_only and name == "usage":
+            continue
         if len(data[name]) != counts["usage_count" if name == "usage" else "error_count"]:
             raise ValueError("Report row limit reached; refusing partial " + name + " totals")
+    if core_context_only:
+        return {"date": args.date, "start": start.isoformat(), "end": end.isoformat(),
+                "core_errors_version": 2, "errors": data["errors"], "db_snapshot": data["db_snapshot"],
+                "coverage": {"sql_read_only": counts["read_only"]}}
     application, catalogs = ({"version": "not-collected-audit-only"}, []) if getattr(args, "audit_only", False) else runtime(args.app)
     data.update(schema_version=VERSION, date=args.date, timezone="Asia/Shanghai",
                 start=start.isoformat(), end=end.isoformat(), collected_at=now.isoformat(),
-                window_kind="partial" if end - start < timedelta(days=1) else "complete",
+                window_kind="fixed-00-20" if cutoff_hour == 20 else "partial" if end - start < timedelta(days=1) else "complete",
                 runtime=application, catalogs=catalogs,
                 coverage={"sql_read_only": counts["read_only"], "tables": sorted(columns),
                           "usage_missing_columns": sorted(set(USAGE_FIELDS) - columns["usage_logs"]),
@@ -346,6 +427,8 @@ def main():
     parser.add_argument("--context-only", action="store_true", help="Read lightweight persisted cost context for an existing snapshot")
     parser.add_argument("--through-now", action="store_true", help="Explicitly collect the incomplete current Asia/Shanghai day")
     parser.add_argument("--audit-only", action="store_true", help="Lightweight all-request audit; skip catalogs and historical application logs")
+    parser.add_argument("--cutoff-hour", type=int, choices=(20, 24), help="Fixed Beijing cutoff, never through-now")
+    parser.add_argument("--core-errors", action="store_true", help="Export allowlisted error root-cause tags, not raw provider text")
     args = parser.parse_args()
     if not 1 <= args.max_rows <= 10000000:
         parser.error("max-rows must be 1..10000000")

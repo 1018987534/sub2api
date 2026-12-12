@@ -22,6 +22,9 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("daily_report", HERE / "run.py")
 daily = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(daily)
+stability_spec = importlib.util.spec_from_file_location("daily_report_stability", HERE / "stability.py")
+stability = importlib.util.module_from_spec(stability_spec)
+stability_spec.loader.exec_module(stability)
 TZ = ZoneInfo("Asia/Shanghai")
 ZERO = Decimal(0)
 COMPONENTS = [("input_tokens", "input_cost"), ("output_tokens", "output_cost"),
@@ -104,6 +107,28 @@ def validate_complete_day(data, day):
     validate_snapshot(data)
     if data["date"] != day or stamp(data["end"]) - stamp(data["start"]) != timedelta(days=1):
         raise ValueError("A complete single-day snapshot is required; partial or mixed dates are not accepted")
+
+
+def analysis_window(value=None, now=None, cutoff_hour=20):
+    """Bind the cutoff once; a delayed run never grows past 20:00."""
+    now = (now or datetime.now(TZ)).astimezone(TZ)
+    if cutoff_hour not in (20, 24):
+        raise ValueError("Unsupported daily cutoff")
+    day = datetime.fromisoformat(value).date() if value else now.date() - timedelta(days=cutoff_hour == 24)
+    start = datetime.combine(day, datetime.min.time(), TZ)
+    end = start + timedelta(hours=cutoff_hour)
+    if end > now:
+        raise ValueError("The requested Beijing 00:00-20:00 window has not ended" if cutoff_hour == 20 else "Only completed days are supported")
+    return {"date": day.isoformat(), "start": start.isoformat(), "end": end.isoformat(),
+            "timezone": "Asia/Shanghai", "hours": cutoff_hour,
+            "mode": "same-day-00-20" if cutoff_hour == 20 else "completed-single-day",
+            "cutoff_complete": True}
+
+
+def validate_analysis_window(data, window):
+    validate_snapshot(data)
+    if any(data.get(key) != window[key] for key in ("date", "start", "end", "timezone")):
+        raise ValueError("Snapshot does not match the fixed analysis window")
 
 
 def validate_bill_window(bills, start, end):
@@ -463,16 +488,34 @@ def atomic_json(path, value):
     temp.replace(path)
 
 
-def collect_snapshot(day, output, skills, ssh, refresh=False):
-    path = output / ("本站-" + day + ".json.gz")
+def collect_snapshot(day, output, skills, ssh, refresh=False, window=None):
+    suffix = "-00-20" if window and window["hours"] == 20 else ""
+    path = output / ("本站-" + day + suffix + ".json.gz")
     today = datetime.now(TZ).date().isoformat()
     if path.is_file() and not refresh:
         data = daily.load(path)
         age = (datetime.now(TZ) - stamp(data["collected_at"])).total_seconds()
         completed = stamp(data["end"]) - stamp(data["start"]) == timedelta(days=1)
-        if (day < today and completed) or (day == today and age < 900):
+        fixed = window and all(data.get(k) == window[k] for k in ("date", "start", "end")) and data.get("core_errors_version") == 2
+        if window and all(data.get(k) == window[k] for k in ("date", "start", "end")) and not fixed:
+            context = daily.collect_remote(SimpleNamespace(ssh=ssh), skills, day, audit_only=True,
+                cutoff_hour=window["hours"], core_errors=True, context_only=True)
+            if any(context.get(k) != window[k] for k in ("date", "start", "end")) or context.get("coverage", {}).get("sql_read_only") != "on":
+                raise ValueError("Core-error context window/provenance mismatch")
+            if {r["id"] for r in context["errors"]} != {r["id"] for r in data["errors"]}:
+                raise ValueError("Core-error rows changed; explicitly refresh the same fixed window")
+            data.update(errors=context["errors"], core_errors_version=context["core_errors_version"])
+            validate_analysis_window(data, window)
+            path.write_bytes(gzip.compress(daily.dump(data).encode(), mtime=0))
             return data
-    data = daily.collect_remote(SimpleNamespace(ssh=ssh), skills, day, through_now=day == today, audit_only=True)
+        if fixed or (not window and ((day < today and completed) or (day == today and age < 900))):
+            return data
+    if window:
+        data = daily.collect_remote(SimpleNamespace(ssh=ssh), skills, day, audit_only=True,
+                                    cutoff_hour=window["hours"], core_errors=True)
+        validate_analysis_window(data, window)
+    else:
+        data = daily.collect_remote(SimpleNamespace(ssh=ssh), skills, day, through_now=day == today, audit_only=True)
     temp = path.with_suffix(".next")
     temp.write_bytes(gzip.compress(daily.dump(data).encode(), mtime=0))
     temp.replace(path)
@@ -540,7 +583,7 @@ def report_html(result, dates, business):
     esc = daily.esc
     conclusions = result.get("conclusions") or billing_conclusions(result)
     money = lambda value: format(daily.dec(value), 'f')
-    body = '<header class="masthead"><h1>' + esc(dates[0][:10]) + ' 扣费结论</h1></header><main class="report-content">'
+    body = '<header class="masthead"><h1>' + esc(dates[0][:10]) + ' 扣费与稳定性结论</h1><p>北京时间 ' + esc(dates[0]) + ' 至 ' + esc(dates[1]) + '（截止时刻不含）</p></header><main class="report-content">'
     body += '<section id="conclusion"><h2>结论</h2><p><strong>正常供应商：</strong>' + esc('、'.join(conclusions["normal"]) or '无') + '。可查账单未发现扣费计算异常。</p>'
     body += '<p><strong>异常供应商：</strong>' + esc('、'.join(x["name"] for x in conclusions["abnormal"]) or '无') + '。</p>'
     if conclusions["skipped"]:
@@ -589,7 +632,10 @@ def report_html(result, dates, business):
                     body += '<p>基础费' + money(sample["total_cost"]) + '×账单倍率' + money(sample["rate_multiplier"]) + '＝应收' + money(sample["expected"]) + '。</p>'
                 body += '<p>账单实收' + money(sample["actual_cost"]) + '；实收－复算应收＝' + money(sample["difference"]) + '。</p></li>'
             body += '</ol></details>'
-    body += '</section><details data-report-evidence><summary>核算范围与完整明细</summary><p>正常结论仅限上游可查账单；按其时间范围对齐本站，无日志时段跳过。未登录账号不在正常结论覆盖内。独立余额流水尚未验证，不把候选金额当作已确认退款。</p>'
+    body += '</section>'
+    if result.get("stability"):
+        body += stability.report_html(result["stability"], result["image_specialist"])
+    body += '<details data-report-evidence><summary>核算范围与完整明细</summary><p>正常结论仅限上游可查账单；按其时间范围对齐本站，无日志时段跳过。未登录账号不在正常结论覆盖内。独立余额流水尚未验证，不把候选金额当作已确认退款。</p>'
     body += '<p><a href="findings.csv">异常账单</a> · <a href="accounts.csv">账号明细</a> · <a href="providers.csv">登录账号与时间范围</a> · <a href="summary.json">精确汇总</a></p></details></main>'
     return body
 
@@ -599,12 +645,13 @@ def execute(args):
     output = project / "验证产物/Sub2API-每日调度与扣费报告/上游对账"
     output.mkdir(parents=True, exist_ok=True)
     config = daily.load(HERE / "upstreams.json")
-    day = analysis_day(args.date)
+    window = analysis_window(args.date, cutoff_hour=getattr(args, "cutoff_hour", 20))
+    day = window["date"]
     skills = daily.skills_root(args.skills_root)
     with (output / ".audit.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        current = daily.load(args.local_input) if args.local_input else collect_snapshot(day, output, skills, args.ssh, args.refresh)
-        validate_complete_day(current, day)
+        current = daily.load(args.local_input) if args.local_input else collect_snapshot(day, output, skills, args.ssh, args.refresh, window=window)
+        validate_analysis_window(current, window)
         if args.metadata_input:
             metadata = daily.load(args.metadata_input)
             if metadata.get("source") != "admin-api-and-independent-db-readback":
@@ -620,13 +667,14 @@ def execute(args):
                 if str(a["id"]) in metadata["supplier_reassignments"]:
                     a["supplier_id"] = str(metadata["supplier_reassignments"][str(a["id"])] )
         business = None
-        if not args.skip_business:
+        if not args.skip_business and window["hours"] == 24:
             business_result = daily.execute(SimpleNamespace(date=day, refresh=False, input=None,
                 output_root=str(project / "验证产物/Sub2API-每日调度与扣费报告"), skills_root=str(skills), ssh=args.ssh))
             business = business_result["report"]
         providers, issues = provider_inventory(current, config)
         start, end = current["start"], current["end"]
-        cache = output / (day + "-上游账单.json")
+        window_suffix = "-00-20" if window["hours"] == 20 else ""
+        cache = output / (day + window_suffix + "-上游账单.json")
         cache_key = hashlib.sha256(daily.dump({"providers": providers, "start": start, "end": end, "config": config}).encode()).hexdigest()
         source_bills = daily.load(args.bills_input) if args.bills_input else daily.load(cache) if cache.is_file() else None
         if args.bills_input and not args.retry_unverified:
@@ -635,7 +683,7 @@ def execute(args):
             bills = daily.load(cache)
         else:
             pending = output / ".upstream-pending.json"
-            checkpoint = output / (day + "-采集检查点.jsonl")
+            checkpoint = output / (day + window_suffix + "-采集检查点.jsonl")
             resume = []
             if args.retry_unverified and source_bills and source_bills.get("start") == start and source_bills.get("end") == end:
                 resume.extend([p for p in source_bills["providers"] if p["status"] == "collected"])
@@ -667,19 +715,25 @@ def execute(args):
         bills = {**bills, "providers": [p for p in bills["providers"] if p["origin"] in active_origins]}
         result = reconcile([current], bills, config)
         result["inventory_issues"] = issues
-        result["window"] = {"date": day, "start": start, "end": end, "timezone": "Asia/Shanghai", "current_day_complete": True, "mode": "completed-single-day"}
+        result["window"] = window
+        errors = stability.analyze(current, config)
+        result.update(stability=errors["stability"], image_specialist=errors["image_specialist"])
         dest = output / day
         dest.mkdir(exist_ok=True)
         for name in ("matches", "findings", "providers", "accounts"):
             daily.csv_write(dest / (name + ".csv"), result[name])
+        daily.csv_write(dest / "core-errors.csv", errors["error_evidence"])
+        daily.csv_write(dest / "image-errors.csv", [row for row in errors["error_evidence"] if row["image"]])
+        daily.csv_write(dest / "error-attempts.csv", errors["attempt_evidence"])
+        atomic_json(dest / "stability.json", {key: errors[key] for key in ("stability", "image_specialist")})
         atomic_json(dest / "summary.json", {k: v for k, v in result.items() if k not in ("matches", "findings")})
         atomic_json(dest / "findings.json", result["findings"])
         body = dest / "body.html"
-        body.write_text(report_html(result, [day + ' 00:00', stamp(end).astimezone(TZ).strftime('%Y-%m-%d 00:00'), str(dest)], business), encoding="utf-8")
+        body.write_text(report_html(result, [day + ' 00:00', stamp(end).astimezone(TZ).strftime('%Y-%m-%d %H:%M'), str(dest)], business), encoding="utf-8")
         candidate = dest / ".index-next.html"
         candidate.unlink(missing_ok=True)
         tool = skills / "html-report/scripts/report.py"
-        daily.run_command([sys.executable, str(tool), "render", "--title", "每日上游扣费结论", "--body", str(body), "--output", str(candidate), "--kind", "current"])
+        daily.run_command([sys.executable, str(tool), "render", "--title", "每日上游扣费与稳定性结论", "--body", str(body), "--output", str(candidate), "--kind", "current"])
         daily.run_command([sys.executable, str(tool), "check", str(candidate)])
         candidate.replace(dest / "index.html")
         manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir() if p.is_file() and p.name != "manifest.json"}
@@ -690,6 +744,9 @@ def execute(args):
         digest = {"status": "completed_with_coverage_gaps" if result["totals"]["provider_accounts_unverified"] or result["totals"]["matched_api_request_percent"] < 100 else "completed",
                   "report": str(dest / "index.html"), "window": result["window"], "totals": result["totals"], "inventory_issues": issues,
                   "brand_coverage": result["brand_coverage"], "conclusions": result["conclusions"],
+                  "stability": {key: value for key, value in errors["stability"].items() if key != "causes"},
+                  "image_specialist": {**{key: value for key, value in errors["image_specialist"].items() if key not in ("causes", "by_owner")},
+                                       "by_owner": {key: value[:6] for key, value in errors["image_specialist"]["by_owner"].items()}},
                   "unverified": [{k: p.get(k) for k in ("name", "origin", "reason")} for p in result["providers"] if p["status"] != "collected"]}
         atomic_json(dest / "analysis.json", digest)
         manifest["analysis.json"] = hashlib.sha256((dest / "analysis.json").read_bytes()).hexdigest()
@@ -702,7 +759,8 @@ def execute(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", default=str(daily.ROOT))
-    parser.add_argument("--date", help="Complete Asia/Shanghai calendar day; defaults to yesterday")
+    parser.add_argument("--date", help="Beijing analysis date; defaults to today for the 20:00 cutoff")
+    parser.add_argument("--cutoff-hour", type=int, choices=(20, 24), default=20, help="Fixed Beijing cutoff (default: today 00:00-20:00; 24 preserves historical full-day replay)")
     parser.add_argument("--skills-root")
     parser.add_argument("--ssh", default="debian@147.135.37.51:22")
     parser.add_argument("--refresh", action="store_true")
