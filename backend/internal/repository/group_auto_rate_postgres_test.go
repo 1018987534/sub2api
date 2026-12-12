@@ -188,20 +188,52 @@ func TestGroupAutoRatePostgres(t *testing.T) {
 		require.Equal(t, 10.0, current.Extra[service.UpstreamPaymentFeePercentExtraKey])
 	})
 
-	t.Run("paused members included deleted members excluded and zero allowed", func(t *testing.T) {
+	t.Run("only active schedulable members contribute and zero is allowed", func(t *testing.T) {
 		g := create(true, 0.3, 0)
 		account(g, 0.35, nil)
-		a := account(g, 0.8, nil)
-		exec("UPDATE accounts SET status='disabled',schedulable=FALSE WHERE id=$1", a.ID)
-		syncRate(g)
-		require.Equal(t, 1.15, rate(g))
-		exec("UPDATE accounts SET deleted_at=NOW() WHERE id=$1", a.ID)
+		for _, state := range []struct {
+			status      string
+			schedulable bool
+		}{
+			{"active", false}, {"disabled", true}, {"disabled", false}, {"error", true},
+		} {
+			a := account(g, 0.8, nil)
+			exec("UPDATE accounts SET status=$2,schedulable=$3 WHERE id=$1", a.ID, state.status, state.schedulable)
+		}
+		deleted := account(g, 0.9, nil)
+		exec("UPDATE accounts SET deleted_at=NOW() WHERE id=$1", deleted.ID)
+		invalidDisabled := account(g, 0.8, nil)
+		exec("UPDATE accounts SET schedulable=FALSE,rate_multiplier='NaN'::numeric WHERE id=$1", invalidDisabled.ID)
 		syncRate(g)
 		require.Equal(t, 0.5, rate(g))
 		zero := create(true, 0, 0)
 		account(zero, 0, nil)
 		syncRate(zero)
 		require.Zero(t, rate(zero))
+	})
+	t.Run("enabled member toggles reprice and no enabled members keep current price", func(t *testing.T) {
+		g := create(true, 0.25, 0)
+		a := account(g, 0.039, map[string]any{service.UpstreamPaymentFeePercentExtraKey: 1.8})
+		b := account(g, 0.06, nil)
+		c := account(g, 0.06, nil)
+		exec("UPDATE accounts SET schedulable=FALSE WHERE id IN ($1,$2)", b.ID, c.ID)
+		exec("UPDATE groups SET rate_multiplier=0.08 WHERE id=$1", g.ID)
+		changes, err := repo.SyncAutoRates(ctx, g.ID)
+		require.NoError(t, err)
+		require.Len(t, changes, 1)
+		require.Equal(t, 0.039702, changes[0].MaxAccountRate)
+		require.Equal(t, 0.06, rate(g), "DeepSeek enabled HT account and 1.8 percent fee")
+		exec("UPDATE accounts SET schedulable=TRUE WHERE id=$1", b.ID)
+		changes, err = repo.SyncAutoRates(ctx, g.ID)
+		require.NoError(t, err)
+		require.Empty(t, changes, "break-even increase still needs notice")
+		require.Equal(t, 1, count("SELECT COUNT(*) FROM group_auto_rate_changes WHERE group_id=$1 AND applied_at IS NULL", g.ID))
+		exec("UPDATE accounts SET schedulable=FALSE WHERE id IN ($1,$2)", a.ID, b.ID)
+		changes, err = repo.SyncAutoRates(ctx, g.ID)
+		require.NoError(t, err)
+		require.Empty(t, changes)
+		require.Equal(t, 0.06, rate(g), "all disabled must not become free")
+		require.Zero(t, count("SELECT COUNT(*) FROM group_auto_rate_changes WHERE group_id=$1", g.ID))
 	})
 
 	t.Run("invalid costs and out of range prices keep previous value", func(t *testing.T) {
@@ -258,6 +290,7 @@ func TestGroupAutoRatePostgres(t *testing.T) {
 	t.Run("parallel reconcilers and administrator disabling are serialized", func(t *testing.T) {
 		g := create(true, 0.3, 0)
 		account(g, 0.35, nil)
+		exec("UPDATE groups SET rate_multiplier=0.4 WHERE id=$1", g.ID)
 		var wg sync.WaitGroup
 		errors := make(chan error, 6)
 		for i := 0; i < cap(errors); i++ {
@@ -269,7 +302,7 @@ func TestGroupAutoRatePostgres(t *testing.T) {
 		for err := range errors {
 			require.NoError(t, err)
 		}
-		require.Equal(t, 0.8, rate(g), "parallel workers must not bypass the notice")
+		require.Equal(t, 0.4, rate(g), "parallel workers must not bypass an increase notice")
 		require.Equal(t, 1, count("SELECT COUNT(*) FROM group_auto_rate_changes WHERE group_id=$1 AND applied_at IS NULL", g.ID))
 		syncRate(g)
 		require.Equal(t, 0.5, rate(g))
@@ -360,8 +393,8 @@ func TestGroupAutoRatePostgres(t *testing.T) {
 
 	})
 
-	t.Run("break even and lower prices also wait but loss bypasses pending notice", func(t *testing.T) {
-		for _, initial := range []float64{0.2, 0.8} {
+	t.Run("break even increase waits but loss bypasses pending notice", func(t *testing.T) {
+		for _, initial := range []float64{0.2, 0.24} {
 			g := create(true, 0.25, 0)
 			a := account(g, 0.2, nil)
 			exec("UPDATE groups SET rate_multiplier=$2 WHERE id=$1", g.ID, initial)
@@ -376,6 +409,81 @@ func TestGroupAutoRatePostgres(t *testing.T) {
 			require.Equal(t, 1.2, rate(g))
 			require.Equal(t, 1, count("SELECT COUNT(*) FROM group_auto_rate_changes WHERE group_id=$1 AND applied_at IS NOT NULL AND immediate", g.ID))
 		}
+	})
+	t.Run("decreases apply immediately including legacy and reversed increase plans", func(t *testing.T) {
+		for _, mode := range []string{"new", "legacy-decrease", "reversed-increase", "zero"} {
+			t.Run(mode, func(t *testing.T) {
+				g := create(true, 0.25, 0)
+				exec("UPDATE groups SET subscription_type='standard',rate_multiplier=0.8 WHERE id=$1", g.ID)
+				a := account(g, 0.2, nil)
+				previous, target := 0.8, 0.27
+				switch mode {
+				case "legacy-decrease":
+					exec("INSERT INTO group_auto_rate_changes(group_id,previous_multiplier,multiplier,effective_at) VALUES($1,0.8,0.27,NOW()+INTERVAL '30 minutes')", g.ID)
+				case "reversed-increase":
+					exec("UPDATE groups SET rate_multiplier=0.24 WHERE id=$1", g.ID)
+					changes, err := repo.SyncAutoRates(ctx, g.ID)
+					require.NoError(t, err)
+					require.Empty(t, changes)
+					exec("UPDATE accounts SET rate_multiplier=0.15 WHERE id=$1", a.ID)
+					previous, target = 0.24, 0.2
+				case "zero":
+					exec("UPDATE accounts SET rate_multiplier=0 WHERE id=$1", a.ID)
+					target = 0
+				}
+				exec("DELETE FROM scheduler_outbox WHERE group_id=$1", g.ID)
+				u, err := client.User.Create().SetEmail("decrease-" + mode + "@example.invalid").SetPasswordHash("fixture-hash").Save(ctx)
+				require.NoError(t, err)
+				_, err = client.APIKey.Create().SetName("decrease").SetKey("isolated-decrease-" + mode).SetUserID(u.ID).SetGroupID(g.ID).Save(ctx)
+				require.NoError(t, err)
+				exec("DELETE FROM auth_cache_invalidation_outbox")
+				changes, err := repo.SyncAutoRates(ctx, g.ID)
+				require.NoError(t, err)
+				require.Len(t, changes, 1)
+				require.Equal(t, previous, changes[0].PreviousRate)
+				require.Equal(t, target, rate(g))
+				require.Equal(t, 1, count("SELECT COUNT(*) FROM group_auto_rate_changes WHERE group_id=$1 AND applied_at IS NOT NULL AND immediate AND effective_at=applied_at", g.ID))
+				require.Equal(t, 1, count("SELECT COUNT(*) FROM scheduler_outbox WHERE group_id=$1", g.ID))
+				require.Equal(t, 1, count("SELECT COUNT(*) FROM auth_cache_invalidation_outbox"))
+				items, err := qqactivity.NewStore(db, nil).PublicGroupRates(ctx)
+				require.NoError(t, err)
+				found := false
+				for _, item := range items {
+					if item.ID == g.ID {
+						found = true
+						require.Equal(t, target, item.RateMultiplier)
+						require.NotNil(t, item.AutoRateChange)
+						require.NotNil(t, item.AutoRateChange.AppliedAt)
+						require.True(t, item.AutoRateChange.Immediate)
+						if fixture := os.Getenv("GROUP_AUTO_RATE_DECREASE_PUBLIC_FIXTURE"); fixture != "" && mode == "new" {
+							publicJSON, err := json.Marshal(item)
+							require.NoError(t, err)
+							require.NoError(t, os.WriteFile(fixture, publicJSON, 0600))
+						}
+					}
+				}
+				require.True(t, found)
+				changes, err = repo.SyncAutoRates(ctx, g.ID)
+				require.NoError(t, err)
+				require.Empty(t, changes, "unchanged next tick cannot emit another change")
+				require.Equal(t, 1, count("SELECT COUNT(*) FROM scheduler_outbox WHERE group_id=$1", g.ID))
+			})
+		}
+	})
+	t.Run("immediate decrease rolls price plan and cache events back together", func(t *testing.T) {
+		g := create(true, 0.25, 0)
+		account(g, 0.2, nil)
+		exec("INSERT INTO group_auto_rate_changes(group_id,previous_multiplier,multiplier,effective_at) VALUES($1,0.8,0.27,NOW()+INTERVAL '30 minutes')", g.ID)
+		exec(fmt.Sprintf("ALTER TABLE scheduler_outbox ADD CONSTRAINT decrease_reject CHECK (group_id <> %d) NOT VALID", g.ID))
+		_, err := repo.SyncAutoRates(ctx, g.ID)
+		require.Error(t, err)
+		exec("ALTER TABLE scheduler_outbox DROP CONSTRAINT decrease_reject")
+		require.Equal(t, 0.8, rate(g))
+		require.Equal(t, 1, count("SELECT COUNT(*) FROM group_auto_rate_changes WHERE group_id=$1 AND applied_at IS NULL AND NOT immediate", g.ID))
+		changes, err := repo.SyncAutoRates(ctx, g.ID)
+		require.NoError(t, err)
+		require.Len(t, changes, 1)
+		require.Equal(t, 0.27, rate(g))
 	})
 
 	t.Run("revised price restarts notice and reversion disable deletion or empty pool cancels it", func(t *testing.T) {
