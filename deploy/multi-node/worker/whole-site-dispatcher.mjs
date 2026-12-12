@@ -11,7 +11,6 @@ const RUNTIME = "https://control-origin.xiaohondou.com/api/v1/gateway-routing/ru
 const ORIGINS = Object.freeze({
   "vmiss-us-01": "https://gateway-origin.xiaohondou.com",
   "vmiss-us-02": "https://gateway2-origin.xiaohondou.com",
-  "dmit-us-01": "https://gateway3-origin.xiaohondou.com",
   "ovh-us-01": "https://gateway-ovh-origin.xiaohondou.com",
 });
 const AUTH = "X-Sub2API-Origin-Auth";
