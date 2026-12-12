@@ -76,14 +76,8 @@ var (
 		Mode:                                "chat",
 		SupportsPromptCaching:               true,
 	}
-	openAIGPT63AstraFallbackPricing = &LiteLLMModelPricing{
-		InputCostPerToken: 8e-6, OutputCostPerToken: 40e-6,
-		InputCostPerTokenPriority: 16e-6, OutputCostPerTokenPriority: 80e-6,
-		CacheReadInputTokenCost: 0.4e-6, CacheReadInputTokenCostPriority: 0.8e-6,
-		LongContextInputTokenThreshold: 272_000, LongContextInputCostMultiplier: 2, LongContextOutputCostMultiplier: 1.5,
-		CacheCreationInputTokenCostExplicit: true, SupportsPromptCaching: true,
-		SupportsServiceTier: true, LiteLLMProvider: "openai", Mode: "chat",
-	}
+	// Official 0.2.29 owns the shared base card; retained free-write policy lives only in override_file.
+	openAIGPT63AstraFallbackPricing = openAIGPT62AstraFallbackPricing
 	openAIGPT62SolFallbackPricing   = newOpenAIGPT62FallbackPricing(2e-6, 10e-6, 0.1e-6)
 	openAIGPT62AstraFallbackPricing = newOpenAIGPT62FallbackPricing(8e-6, 40e-6, 0.4e-6)
 	openAIGPT61TerraFallbackPricing = &LiteLLMModelPricing{
@@ -1747,6 +1741,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 		}
 		return openAIGPT61TerraFallbackPricing
 	}
+
 	if openai.IsGPT61SolModelSpelling(model) {
 		if pricing, ok := s.pricingData["gpt-6.1-sol"]; ok {
 			return pricing

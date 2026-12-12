@@ -37,7 +37,8 @@ func normalizeKnownOpenAICodexModel(model string) string {
 		}
 	}
 
-	if base := openai.GPT63ModelID(model); base != "" {
+	if base := openai.GPT63ModelID(normalized); base != "" {
+
 		return base
 	}
 	if base := openai.GPT62ModelID(normalized); base != "" {
@@ -172,5 +173,6 @@ func firstUsageBillingModel(candidates []string) string {
 }
 
 func isOpenAIGPT6Model(model string) bool {
-	return openai.IsGPT62Or63ModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || isOpenAIGPT6AstraModel(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model)
+	return openai.GPT63ModelID(model) != "" || openai.GPT62ModelID(model) != "" || openai.IsGPT61TerraModelSpelling(model) || isOpenAIGPT6AstraModel(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model)
+
 }
