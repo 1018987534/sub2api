@@ -77,7 +77,7 @@ describe('imageStudio API', () => {
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
     expect(url).toContain('/v1/images/edits/async')
-    expect(init.headers).toEqual({ Authorization: 'Bearer sk-image' })
+    expect(init.headers).toEqual({ Authorization: 'Bearer sk-image', 'Idempotency-Key': expect.any(String) })
     expect(init.body).toBe(form)
   })
 
@@ -114,6 +114,7 @@ describe('imageStudio API', () => {
   it('only treats the disabled async feature response as a sync fallback signal', () => {
     expect(isAsyncImageUnavailable(new ImageStudioAPIError('async image tasks are not enabled', 404))).toBe(true)
     expect(isAsyncImageUnavailable(new ImageStudioAPIError('model not found', 404))).toBe(false)
+    expect(isAsyncImageUnavailable(new ImageStudioAPIError('model not enabled', 404))).toBe(false)
     expect(isAsyncImageUnavailable(new ImageStudioAPIError('upstream failed', 502))).toBe(false)
   })
 })

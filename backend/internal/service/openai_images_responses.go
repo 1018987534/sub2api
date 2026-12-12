@@ -1922,6 +1922,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
+		if !parsed.Stream && classifyUpstreamTransportError(err) == upstreamTransportTransient {
+			return nil, fmt.Errorf("%w: upstream request failed: %s", ErrImageOutcomeUnknown, safeErr)
+		}
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}
 	if resp.StatusCode >= 400 {
@@ -2032,7 +2035,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			usage, imageCount, imageOutputSizes, err = s.handleOpenAIImagesOAuthNonStreamingResponse(resp, c, parsed.ResponseFormat, requestModel)
 		}
 		if err != nil {
-			return nil, s.handleOpenAIImagesOAuthResponseError(
+			responseErr := s.handleOpenAIImagesOAuthResponseError(
 				upstreamCtx,
 				c,
 				account,
@@ -2042,6 +2045,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 				writerSizeBeforeResponse,
 				err,
 			)
+			if _, _, readFailed := OpenAIUpstreamStreamReadErrorDetails(err); readFailed || errors.Is(err, ErrUpstreamResponseBodyTooLarge) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, fmt.Errorf("%w: %w", ErrImageOutcomeUnknown, responseErr)
+			}
+			return nil, responseErr
 		}
 	}
 	imageCount = resolveBillableImageCount(imageCount, parsed.N, imageCountBillingEnabled(getAPIKeyFromContext(c)))

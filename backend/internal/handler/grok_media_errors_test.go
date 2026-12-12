@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -109,6 +111,7 @@ func grokImageEditLimitBody(t *testing.T, format string, count int) ([]byte, str
 	}
 	var buffer bytes.Buffer
 	writer := multipart.NewWriter(&buffer)
+	fixture := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	require.NoError(t, writer.WriteField("model", "grok-imagine-image-2.0"))
 	require.NoError(t, writer.WriteField("prompt", "test"))
 	for index := 0; index < count; index++ {
@@ -117,14 +120,12 @@ func grokImageEditLimitBody(t *testing.T, format string, count int) ([]byte, str
 		} else {
 			part, err := writer.CreateFormFile("image[]", fmt.Sprintf("%d.png", index))
 			require.NoError(t, err)
-			_, err = part.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
-			require.NoError(t, err)
+			require.NoError(t, png.Encode(part, fixture))
 		}
 	}
 	part, err := writer.CreateFormFile("mask", "mask.png")
 	require.NoError(t, err)
-	_, err = part.Write([]byte("\x89PNG\r\n\x1a\nmask"))
-	require.NoError(t, err)
+	require.NoError(t, png.Encode(part, fixture))
 	require.NoError(t, writer.Close())
 	return buffer.Bytes(), writer.FormDataContentType()
 }

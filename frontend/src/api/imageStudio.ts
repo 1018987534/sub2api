@@ -130,7 +130,7 @@ export async function submitImageStudioTask(
   const requestBody = body instanceof FormData ? body : JSON.stringify(body)
   const response = await fetch(buildGatewayUrl(endpoint), {
     method: 'POST',
-    headers: authHeaders(apiKey, requestBody),
+    headers: { ...authHeaders(apiKey, requestBody), 'Idempotency-Key': crypto.randomUUID() },
     body: requestBody,
     signal,
   })
@@ -178,13 +178,20 @@ export async function generateImageStudioSync(
     signal,
   })
   if (!response.ok) throw await parseError(response)
-  return response.json() as Promise<ImageStudioResponse>
+  const result = await response.json()
+  if (result?.error) throw new ImageStudioAPIError(result.error.message || 'Image request failed', 502, result.error.code)
+  return result as ImageStudioResponse
 }
 
 export function isAsyncImageUnavailable(error: unknown): boolean {
   if (!(error instanceof ImageStudioAPIError) || error.status !== 404) return false
   const message = error.message.toLowerCase()
-  return message.includes('async image tasks') || message.includes('not enabled')
+  return message.trim() === 'async image tasks are not enabled'
+}
+
+export function isTransientImagePollError(error: unknown): boolean {
+  if (error instanceof ImageStudioAPIError) return [408, 429].includes(error.status) || error.status >= 500
+  return error instanceof TypeError || error instanceof SyntaxError || (error instanceof DOMException && error.name === 'TimeoutError')
 }
 
 export function extractImageStudioOutputs(

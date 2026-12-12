@@ -230,7 +230,15 @@
                     <div v-else-if="item.job.status === 'processing'" class="grid h-full place-items-center p-4">
                       <div class="text-center">
                         <Icon name="sparkles" size="lg" class="mx-auto animate-pulse text-emerald-600 dark:text-emerald-400" />
-                        <p class="mt-2 text-xs text-gray-600 dark:text-gray-300">{{ t('imageStudio.processing') }}</p>
+                        <p class="mt-2 text-xs text-gray-600 dark:text-gray-300">{{ item.job.error || t('imageStudio.processing') }}</p>
+                      </div>
+                    </div>
+                    <div v-else-if="item.job.status === 'interrupted'" class="grid h-full place-items-center px-3 pt-6 text-center">
+                      <div>
+                        <p class="text-xs text-gray-600 dark:text-gray-300">{{ t('imageStudio.pollInterrupted') }}</p>
+                        <button type="button" class="btn-ghost mt-1 inline-flex items-center gap-1 text-xs" data-test="resume-image" @click="resumeTask(item.job)">
+                          <Icon name="refresh" size="xs" />{{ t('imageStudio.resumePoll') }}
+                        </button>
                       </div>
                     </div>
                     <div v-else class="grid h-full place-items-center bg-red-50/50 p-4 dark:bg-red-950/10">
@@ -320,6 +328,7 @@ import imageStudioAPI, {
   IMAGE_STUDIO_MODEL,
   extractImageStudioOutputs,
   isAsyncImageUnavailable,
+  isTransientImagePollError,
   type ImageStudioGenerationPayload,
   type ImageStudioMode,
   type ImageStudioOutput,
@@ -332,7 +341,7 @@ import type { ApiKey } from '@/types'
 
 defineOptions({ name: 'ImageStudioView' })
 
-type StudioJobStatus = 'processing' | 'completed' | 'failed'
+type StudioJobStatus = 'processing' | 'completed' | 'failed' | 'interrupted'
 
 interface StudioJob {
   localID: string
@@ -811,17 +820,17 @@ async function submitGeneration() {
       task = await imageStudioAPI.submitTask(key.key, form.mode, requestBody, controller.signal)
       if (!isCurrentSession(ownerUserID, revision)) return
     } catch (error) {
-      if (!isAsyncImageUnavailable(error)) throw error
-      const response = await imageStudioAPI.generateSync(key.key, form.mode, requestBody, controller.signal)
+      if (!isCurrentSession(ownerUserID, revision) || controller.signal.aborted || !isAsyncImageUnavailable(error)) throw error
+      const response = await imageStudioAPI.generateSync(key.key, job.mode, requestBody, controller.signal)
       if (!isCurrentSession(ownerUserID, revision)) return
-      completeJob(job, extractImageStudioOutputs(response, form.outputFormat))
+      completeJob(job, extractImageStudioOutputs(response, job.outputFormat))
       jobControllers.delete(job.localID)
       return
     }
 
     job.taskID = task.task_id || task.id
     if (task.status === 'completed') {
-      completeJob(job, extractImageStudioOutputs(task.result, form.outputFormat))
+      completeJob(job, extractImageStudioOutputs(task.result, job.outputFormat))
       jobControllers.delete(job.localID)
       return
     }
@@ -835,17 +844,43 @@ async function submitGeneration() {
     if (!controller.signal.aborted) failJob(job, errorMessage(error, t('imageStudio.failed')))
     jobControllers.delete(job.localID)
   } finally {
-    submitting.value = false
+    if (isCurrentSession(ownerUserID, revision)) submitting.value = false
   }
 }
 
+function resumeTask(job: StudioJob) {
+  if (job.status !== 'interrupted' || !job.taskID || jobControllers.has(job.localID)) return
+  const key = imageKeys.value.find((candidate) => candidate.id === job.keyID)
+  if (!key) return failJob(job, t('imageStudio.selectKeyFirst'))
+  job.error = ''
+  job.status = 'processing'
+  const controller = new AbortController()
+  jobControllers.set(job.localID, controller)
+  void monitorTask(job, key, controller)
+}
+
 async function monitorTask(job: StudioJob, key: ApiKey, controller: AbortController, ownerUserID = currentUserID(), revision = sessionRevision) {
+  let failures = 0
   try {
     while (!controller.signal.aborted && isCurrentSession(ownerUserID, revision) && job.status === 'processing') {
-      await sleep(POLL_INTERVAL_MS, controller.signal)
+      await sleep(Math.min(15000, POLL_INTERVAL_MS * 2 ** failures), controller.signal)
       if (!job.taskID) throw new Error(t('imageStudio.taskMissing'))
-      const task = await imageStudioAPI.getTask(key.key, job.taskID, controller.signal)
-      if (!isCurrentSession(ownerUserID, revision)) return
+      let task: ImageStudioTask
+      try {
+        task = await imageStudioAPI.getTask(key.key, job.taskID, controller.signal)
+      } catch (error) {
+        if (controller.signal.aborted || !isCurrentSession(ownerUserID, revision)) return
+        if (!isTransientImagePollError(error)) throw error
+        if (++failures >= 6) {
+          job.status = 'interrupted'
+          return
+        }
+        job.error = t('imageStudio.reconnecting')
+        continue
+      }
+      if (controller.signal.aborted || !isCurrentSession(ownerUserID, revision)) return
+      failures = 0
+      job.error = ''
       if (task.status === 'completed') {
         completeJob(job, extractImageStudioOutputs(task.result, job.outputFormat))
         return
@@ -854,6 +889,7 @@ async function monitorTask(job: StudioJob, key: ApiKey, controller: AbortControl
         failJob(job, task.error?.message || t('imageStudio.failed'))
         return
       }
+      if (task.status !== 'processing') throw new Error(task.error?.message || t('imageStudio.failed'))
     }
   } catch (error) {
     if (!controller.signal.aborted) failJob(job, errorMessage(error, t('imageStudio.failed')))
@@ -869,6 +905,10 @@ function completeJob(job: StudioJob, outputs: ImageStudioOutput[]) {
   }
   job.outputs = outputs
   job.status = 'completed'
+  if (outputs.length < job.requestedCount) {
+    appStore.showWarning(t('imageStudio.partialResult', { count: outputs.length, total: job.requestedCount }))
+    return
+  }
   appStore.showSuccess(t('imageStudio.completed', { count: outputs.length }))
 }
 

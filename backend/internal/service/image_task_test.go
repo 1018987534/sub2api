@@ -135,7 +135,7 @@ func TestImageTaskServiceDoesNotDeleteProcessingTask(t *testing.T) {
 	require.ErrorIs(t, svc.Delete(context.Background(), owner, created.ID), ErrImageTaskProcessing)
 }
 
-func TestImageTaskServiceBrowserMemoryConsumesCompletedResultOnce(t *testing.T) {
+func TestImageTaskServiceBrowserMemoryAllowsBoundedRedelivery(t *testing.T) {
 	store := &imageTaskMemoryStore{}
 	svc := NewImageTaskServiceBrowserMemory(store, time.Hour, time.Minute)
 	owner := ImageTaskOwner{UserID: 4, APIKeyID: 5}
@@ -145,21 +145,53 @@ func TestImageTaskServiceBrowserMemoryConsumesCompletedResultOnce(t *testing.T) 
 	result := json.RawMessage(`{"created":123,"data":[{"url":"data:image/png;base64,aW1hZ2U="}]}`)
 	require.NoError(t, svc.Complete(context.Background(), created.ID, http.StatusOK, result))
 	require.Empty(t, store.task.Result)
+	for _, other := range []ImageTaskOwner{{UserID: 4, APIKeyID: 6}, {UserID: 7, APIKeyID: 5}} {
+		_, err := svc.Get(context.Background(), other, created.ID)
+		require.ErrorIs(t, err, ErrImageTaskNotFound)
+	}
+	remote := NewImageTaskServiceBrowserMemory(store, time.Hour, time.Minute)
+	_, err = remote.Get(context.Background(), owner, created.ID)
+	require.ErrorIs(t, err, ErrImageResultUnavailable)
+	meta, err := svc.GetMetadata(context.Background(), owner, created.ID)
+	require.NoError(t, err)
+	require.Empty(t, meta.Result)
 
 	first, err := svc.Get(context.Background(), owner, created.ID)
 	require.NoError(t, err)
 	require.JSONEq(t, string(result), string(first.Result))
 	require.Equal(t, "data:image/png;base64,aW1hZ2U=", first.ImageURL)
 
+	first.Result[0] = '!'
+	deadline := svc.ephemeralResults.entries[created.ID].expires
+	require.LessOrEqual(t, time.Until(deadline), 2*time.Minute)
 	second, err := svc.Get(context.Background(), owner, created.ID)
 	require.NoError(t, err)
-	require.Empty(t, second.Result)
-	require.Empty(t, second.ImageURL)
+	require.JSONEq(t, string(result), string(second.Result))
+	require.Equal(t, deadline, svc.ephemeralResults.entries[created.ID].expires)
 
 	listed, err := svc.List(context.Background(), owner, 10)
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	require.Empty(t, listed[0].Result)
+	require.NoError(t, svc.Delete(context.Background(), owner, created.ID))
+	require.Zero(t, svc.ephemeralResults.used)
+}
+
+func TestImageTaskResultBufferBudgetExpiryAndInvalidResponse(t *testing.T) {
+	var b imageResultBuffer
+	require.True(t, b.put("a", []byte("1234"), time.Hour, 4))
+	require.False(t, b.put("b", []byte("x"), time.Hour, 4))
+	require.Equal(t, "1234", string(b.get("a", 5*time.Millisecond)))
+	require.Eventually(t, func() bool { b.mu.Lock(); defer b.mu.Unlock(); return b.used == 0 && len(b.entries) == 0 }, time.Second, time.Millisecond)
+	for _, raw := range []string{`{"error":{"message":"no"}}`, `{"data":[]}`, `{"data":[{"url":23}]}`, `{"error":{"message":"no"},"data":[{"url":"x"}]}`} {
+		store := &imageTaskMemoryStore{}
+		svc := NewImageTaskServiceBrowserMemory(store, time.Hour, time.Minute)
+		task, err := svc.Create(context.Background(), ImageTaskOwner{1, 2})
+		require.NoError(t, err)
+		require.NoError(t, svc.Complete(context.Background(), task.ID, 200, json.RawMessage(raw)))
+		require.Equal(t, ImageTaskStatusFailed, store.task.Status)
+		require.Empty(t, store.task.Result)
+	}
 }
 
 func TestProvideImageTaskServiceUsesBrowserMemoryMode(t *testing.T) {
