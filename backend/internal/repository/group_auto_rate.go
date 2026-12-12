@@ -14,8 +14,8 @@ import (
 var _ service.GroupAutoRateRepository = (*groupRepository)(nil)
 
 // SyncAutoRates uses the same stored account costs as the profit admission gate,
-// including the payment surcharge exactly once. Paused accounts remain included
-// so temporary health/scheduling changes cannot lower the selling price.
+// including the payment surcharge exactly once. Only active accounts with
+// scheduling enabled contribute to the group's configured cost.
 func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]service.GroupAutoRateChange, error) {
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
@@ -63,6 +63,7 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 			FROM groups g
 			JOIN account_groups ag ON ag.group_id = g.id
 			JOIN accounts a ON a.id = ag.account_id AND a.deleted_at IS NULL
+				AND a.status = 'active' AND a.schedulable
 			WHERE g.auto_rate_enabled AND g.deleted_at IS NULL
 				AND g.platform <> 'composite'
 				AND g.id = ANY($1)
@@ -72,7 +73,8 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 			FROM costs
 			WHERE valid_costs AND margin >= 0 AND buffer >= 0 AND margin + buffer < 1
 		)
-		SELECT id, previous_rate, target_rate, max_account_rate, previous_rate < max_account_rate
+		SELECT id, previous_rate, target_rate, max_account_rate,
+			(target_rate < previous_rate OR previous_rate < max_account_rate)
 		FROM targets
 		WHERE target_rate BETWEEN 0 AND 999999.9999 AND previous_rate IS DISTINCT FROM target_rate
 		ORDER BY id`, pq.Array(groupIDs))
@@ -81,13 +83,13 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 	}
 	type candidate struct {
 		service.GroupAutoRateChange
-		loss bool
+		immediate bool
 	}
 	var candidates []candidate
 	validIDs := make([]int64, 0)
 	for rows.Next() {
 		var change candidate
-		if err := rows.Scan(&change.GroupID, &change.PreviousRate, &change.RateMultiplier, &change.MaxAccountRate, &change.loss); err != nil {
+		if err := rows.Scan(&change.GroupID, &change.PreviousRate, &change.RateMultiplier, &change.MaxAccountRate, &change.immediate); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -112,9 +114,9 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 	changes := make([]service.GroupAutoRateChange, 0)
 	for _, candidate := range candidates {
 		change := candidate.GroupAutoRateChange
-		if !candidate.loss {
+		if !candidate.immediate {
 			// Never restart an unchanged countdown on periodic checks or restarts.
-			// A newly proposed price gets its own full 30-minute notice period.
+			// A non-loss-making increase gets its own full 30-minute notice period.
 			if _, err := client.ExecContext(ctx, `INSERT INTO group_auto_rate_changes AS c
 				(group_id,previous_multiplier,multiplier,effective_at)
 				VALUES($1,$2,$3,NOW()+INTERVAL '30 minutes')
@@ -151,7 +153,7 @@ func (r *groupRepository) SyncAutoRates(ctx context.Context, groupID int64) ([]s
 		if _, err := client.ExecContext(ctx, `UPDATE groups SET rate_multiplier=$2,updated_at=NOW() WHERE id=$1`, change.GroupID, change.RateMultiplier); err != nil {
 			return nil, err
 		}
-		if candidate.loss {
+		if candidate.immediate {
 			if _, err := client.ExecContext(ctx, `INSERT INTO group_auto_rate_changes AS c
 				(group_id,previous_multiplier,multiplier,effective_at,applied_at,immediate)
 				VALUES($1,$2,$3,NOW(),NOW(),TRUE) ON CONFLICT(group_id) DO UPDATE SET
