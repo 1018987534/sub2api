@@ -4,12 +4,11 @@ import worker from "./whole-site-dispatcher.mjs";
 import { resetRoutingConfigCache } from "./responses-dispatcher.mjs";
 
 const runtime = "https://control-origin.xiaohondou.com/api/v1/gateway-routing/runtime";
-const relay = "https://gateway3-origin.xiaohondou.com";
+const relay = "https://gateway-origin.xiaohondou.com";
 const peer = "https://gateway2-origin.xiaohondou.com";
 const nodes = [
-  { id: "vmiss-us-01", origin: "https://gateway-origin.xiaohondou.com", effective_weight: 0, auto_disabled: true },
+  { id: "vmiss-us-01", origin: relay, effective_weight: 100, origin_ready: true },
   { id: "vmiss-us-02", origin: peer, effective_weight: 0, origin_ready: true },
-  { id: "dmit-us-01", origin: relay, effective_weight: 100, origin_ready: true },
 ];
 const snapshot = (items = nodes, updated = 1000, configURL = runtime) => JSON.stringify({
   schema_version: 1, config_url: configURL, updated_at: updated, nodes: items,

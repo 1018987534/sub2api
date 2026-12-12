@@ -4,7 +4,7 @@ import worker, { resetRelayFailures } from "./whole-site-dispatcher.mjs";
 import { resetRoutingConfigCache } from "./responses-dispatcher.mjs";
 
 const runtime = "https://control-origin.xiaohondou.com/api/v1/gateway-routing/runtime";
-const ordinary = "https://gateway3-origin.xiaohondou.com";
+const ordinary = "https://gateway-origin.xiaohondou.com";
 const overseas = "https://gateway-ovh-origin.xiaohondou.com";
 const env = {
   ROUTING_CONFIG_URL: runtime,
@@ -12,9 +12,8 @@ const env = {
   ORIGIN_AUTH_TOKEN: "test-origin-token-which-is-long-enough",
 };
 const nodes = [
-  { id: "vmiss-us-01", origin: "https://gateway-origin.xiaohondou.com", effective_weight: 0, auto_disabled: true },
+  { id: "vmiss-us-01", origin: ordinary, effective_weight: 40, origin_ready: true },
   { id: "vmiss-us-02", origin: "https://gateway2-origin.xiaohondou.com", effective_weight: 0, origin_ready: true },
-  { id: "dmit-us-01", origin: ordinary, effective_weight: 40, origin_ready: true },
   { id: "ovh-us-01", origin: overseas, effective_weight: 0, ovh_geo_effective_percent: 100, origin_ready: true },
 ];
 
@@ -40,6 +39,35 @@ function setup(t, fetchOrigin, payload = nodes) {
   };
   return calls;
 }
+
+test("retired DMIT never receives a cold request from deployment or persisted snapshots", async (t) => {
+  for (const persisted of [false, true]) {
+    await t.test(`persisted=${persisted}`, async (sub) => {
+      const calls = setup(sub, () => new Response("ok"));
+      const stale = { schema_version: 1, config_url: runtime, updated_at: Date.now(),
+        nodes: [{ id: "dmit-us-01", origin: "https://gateway3-origin.xiaohondou.com",
+          effective_weight: 100, origin_ready: true }] };
+      env.ROUTING_CONFIG_SNAPSHOT = JSON.stringify(stale);
+      if (persisted) env.ROUTING_CONFIG_STORE = { get: async () => stale, put: async () => {} };
+      sub.after(() => { delete env.ROUTING_CONFIG_STORE; });
+      globalThis.fetch = async (req) => {
+        if (req === runtime) return new Promise(() => {});
+        calls.push(req);
+        return new Response("ok");
+      };
+      const context = { waitUntil() {} };
+      for (let i = 0; i < 2; i++) {
+        const result = await worker.fetch(request("/v1/responses", "CN", {
+          method: "POST", body: "{}", headers: { "Content-Length": "2" },
+        }), env, context);
+        assert.equal(result.status, 200);
+        assert.equal(new URL(calls.at(-1).url).origin, overseas);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(calls.length, 2);
+    });
+  }
+});
 
 test("all paths, including new paths and callbacks, use the same country rule", async (t) => {
   const calls = setup(t, () => new Response("ok"));
@@ -123,7 +151,7 @@ test("OVH covers unavailable, drained and invalid routing pools without trusting
   for (const payload of [nodes.map((node) => ({ ...node, auto_disabled: node.id !== "ovh-us-01" })),
     nodes.map((node) => ({ ...node, origin_ready: node.id === "ovh-us-01" })),
     nodes.map((node) => ({ ...node, effective_weight: 0, monitor_stale: true, auto_disabled: true })),
-    nodes.map((node) => node.id === "dmit-us-01" ? { ...node, origin: "https://other.example" } : node)]) {
+    nodes.map((node) => node.id === "vmiss-us-01" ? { ...node, origin: "https://other.example" } : node)]) {
     await t.test("invalid or unavailable pool", async (sub) => {
       const calls = setup(sub, () => new Response("ok"), payload);
       for (const country of ["CN", "XX", "US"]) {
@@ -218,7 +246,7 @@ test("application model errors are returned once without treating them as relay 
 });
 
 test("a node removed from the authoritative runtime does not break the remaining routes", async (t) => {
-  const calls = setup(t, () => new Response("ok"), nodes.filter((node) => node.id !== "vmiss-us-01"));
+  const calls = setup(t, () => new Response("ok"), nodes.filter((node) => node.id !== "vmiss-us-02"));
   assert.equal((await worker.fetch(request("/admin/settings", "CN"), env)).status, 200);
   assert.equal(calls[0].url, ordinary + "/admin/settings");
 });
