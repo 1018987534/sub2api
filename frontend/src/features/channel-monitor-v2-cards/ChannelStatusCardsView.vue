@@ -6,7 +6,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 px-5 py-3 text-xs dark:border-dark-600">
      <div class="flex flex-wrap items-center gap-2">
       <button v-for="period in periods" :key="period" class="rounded-lg px-3 py-1.5 font-semibold" :class="range === period ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300' : 'text-gray-500'" :aria-pressed="range === period" @click="range = period">{{ period }}</button>
-      <span class="border-l border-gray-300 pl-3 text-gray-500 dark:border-dark-600">V2 被动用量 · 缓存率与可用率 · 稳定性采用首页账号统计</span>
+      <span class="border-l border-gray-300 pl-3 text-gray-500 dark:border-dark-600">V2 被动用量 · 缓存率与可用率<template v-if="showStability"> · 稳定性采用首页账号统计</template></span>
      </div>
      <span v-if="summary" class="text-gray-500 dark:text-gray-400">
       可用率 {{ availabilityPercent(summary.metrics, summary.simulated ? 2 : 1) }} · 缓存率 {{ cachePercent(summary.metrics) }}
@@ -27,6 +27,7 @@
       v-for="row in section.rows"
       :key="row.platform + ':' + row.group_id"
       :row="row"
+      :show-stability="showStability"
       :records="probes[String(row.group_id)]"
       :probe-metadata="probeMetadata[String(row.group_id)]"
       :models="probeModels[String(row.group_id)]"
@@ -59,6 +60,7 @@ const matrixRead = ref<{ response: MonitorMatrixResponse; range: MonitorRange } 
 const snapshotRead = ref<{ response: MonitorSnapshot; range: MonitorRange } | null>(null)
 const timeline = computed(() => monitorTimelines[matrixRead.value?.range ?? range.value])
 const snapshot = computed(() => snapshotRead.value?.response)
+const showStability = computed(() => matrixRead.value?.response.show_stability ?? snapshot.value?.config.show_stability ?? true)
 const probes = ref<Record<string, IntelligenceRecord[]>>({})
 const probeMetadata = ref<Record<string, IntelligenceMetadata>>({})
 const probeModels = ref<Record<string, IntelligenceModelTimeline[]>>({})
