@@ -109,6 +109,22 @@ describe('BulkEditAccountModal', () => {
     )
   })
 
+  it.each(['0.0039', '0.0001', '1.2345'])('批量保存四位小数倍率 %s 不舍入', async (value) => {
+    const wrapper = mountModal()
+    await wrapper.get('#bulk-edit-rate-multiplier-enabled').setValue(true)
+    const input = wrapper.get<HTMLInputElement>('#bulk-edit-rate-multiplier')
+    await input.setValue(value)
+    expect(input.element.checkValidity()).toBe(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(adminAPI.accounts.bulkUpdate).mock.calls[0]?.[0]).toEqual([1, 2])
+    expect(vi.mocked(adminAPI.accounts.bulkUpdate).mock.calls[0]?.[1]).toMatchObject({
+      rate_multiplier: Number(value)
+    })
+    wrapper.unmount()
+  })
+
   it('后端拒绝修改同步账号倍率时展示专用错误', async () => {
     vi.mocked(adminAPI.accounts.bulkUpdate).mockRejectedValueOnce({
       status: 409,

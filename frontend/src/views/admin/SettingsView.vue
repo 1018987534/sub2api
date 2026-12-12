@@ -5517,7 +5517,7 @@
                     class="input pr-8"
                     data-testid="openai-oauth-scheduling-rate-multiplier"
                     min="0"
-                    step="0.01"
+                    step="0.0001"
                     type="number"
                   />
                   <span
@@ -5605,7 +5605,7 @@
                     class="input pr-8"
                     data-testid="openai-oauth-scheduling-rate-multiplier"
                     min="0"
-                    step="0.01"
+                    step="0.0001"
                     type="number"
                   />
                   <span
