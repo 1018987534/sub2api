@@ -26,6 +26,24 @@ class ReleaseTests(unittest.TestCase):
  def test_origin_rewrite_is_exact_not_a_port_prefix(self):
   raw=b"proxy_pass http://127.0.0.1:8080/api; proxy_pass http://127.0.0.1:80801;"
   self.assertEqual(m.replace_origin(raw,b"http://127.0.0.1:8080",b"http://127.0.0.1:18182"),b"proxy_pass http://127.0.0.1:18182/api; proxy_pass http://127.0.0.1:80801;")
+ def test_pricing_sidecars_survive_first_and_repeated_releases(self):
+  shared=self.root/"data";current=self.root/"current";first=self.root/"first";second=self.root/"second"
+  for p in (shared,current,first,second):p.mkdir()
+  for name in ("qq-bot-rates.token","qq-bot-monitor.json","qq-activity-bridge.token"):(shared/name).write_text("isolated-fixture-"+name)
+  (shared/"pages").mkdir();(shared/"pages/custom.html").write_text("fixture page")
+  with patch.object(m.os,"chown"):
+   m.copy_runtime_sidecars(current,shared,first)
+   (first/"qq-bot-rates.token").write_text("rotated-fixture")
+   m.copy_runtime_sidecars(first,shared,second)
+  self.assertEqual((second/"qq-bot-rates.token").read_text(),"rotated-fixture")
+  self.assertEqual((second/"qq-bot-monitor.json").read_bytes(),(shared/"qq-bot-monitor.json").read_bytes())
+  self.assertEqual((second/"pages/custom.html").read_bytes(),(shared/"pages/custom.html").read_bytes())
+  self.assertEqual((second/"qq-bot-rates.token").stat().st_mode&0o777,0o600)
+  self.assertEqual((shared/"qq-bot-rates.token").read_text(),"isolated-fixture-qq-bot-rates.token")
+ def test_runtime_sidecars_reject_symlinks(self):
+  source=self.root/"source";target=self.root/"target";source.mkdir();target.mkdir()
+  (source/"qq-bot-rates.token").symlink_to(self.conf)
+  with self.assertRaisesRegex(RuntimeError,"symlink"):m.copy_runtime_sidecars(source,source,target)
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
   self.conf=self.root/"site.conf";self.original=b"server { location / {proxy_pass http://127.0.0.1:8080; proxy_set_header Upgrade $http_upgrade;} }\n";self.conf.write_bytes(self.original)
