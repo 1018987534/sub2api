@@ -1,9 +1,51 @@
 import copy
 import unittest
-from catalog import evidence, price_diff, validate_alignment
+from catalog import compare_bill_pair, evidence, price_diff, validate_alignment
 
 
 class CatalogTests(unittest.TestCase):
+    def billing_pair(self):
+        base = {'id': 1, 'request_id': 'client:local-id', 'model': 'fixture',
+                'input_tokens': 20, 'output_tokens': 5, 'cache_read_tokens': 10, 'cache_creation_tokens': 0,
+                'input_cost': '.000080', 'output_cost': '.000080', 'cache_read_cost': '.000004',
+                'cache_creation_cost': '0', 'total_cost': '.000164'}
+        return {'local': {**base, 'account_id': 11, 'group_id': 12, 'api_key_id': 13,
+                          'upstream_request_id': 'remote-id', 'actual_cost': '.0001148', 'rate_multiplier': '.7'},
+                'upstream': {**base, 'id': 2, 'request_id': 'client:remote-id', 'api_key_id': 14, 'group_id': 15,
+                             'actual_cost': '.000082', 'rate_multiplier': '.5'},
+                'expected': {'account_id': 11, 'group_id': 12, 'api_key_id': 13, 'upstream_api_key_id': 14,
+                             'upstream_group_id': 15, 'model': 'fixture'},
+                'upstream_id_scheme': 'sub2api-client',
+                'prices': {'input': '4', 'output': '16', 'cache_read': '.4', 'cache_write': '0'}}
+
+    def test_bill_pair_requires_link_and_scope_despite_identical_costs(self):
+        pair = self.billing_pair()
+        self.assertTrue(compare_bill_pair(pair)['aligned'])
+        for side, field, value in [('local', 'upstream_request_id', 'wrong-id'),
+                                   ('local', 'account_id', 99), ('upstream', 'api_key_id', 99),
+                                   ('upstream', 'group_id', 99), ('upstream', 'model', 'different')]:
+            with self.subTest(side=side, field=field):
+                changed = copy.deepcopy(pair); changed[side][field] = value
+                self.assertFalse(compare_bill_pair(changed)['aligned'])
+
+    def test_bill_pair_recomputes_base_price_and_ignores_actual_discounts(self):
+        pair = self.billing_pair()
+        self.assertTrue(compare_bill_pair(pair)['aligned'])
+        pair['prices']['input'] = '2'
+        self.assertFalse(compare_bill_pair(pair)['aligned'])
+
+    def test_bill_pair_detects_missing_cache_price_tokens_and_component_errors(self):
+        for mutate in ('missing_quote', 'missing_field', 'token_difference', 'bad_sum'):
+            with self.subTest(mutate=mutate):
+                pair = self.billing_pair()
+                if mutate == 'missing_quote': del pair['prices']['cache_read']
+                elif mutate == 'missing_field': del pair['upstream']['cache_read_cost']
+                elif mutate == 'token_difference': pair['upstream']['cache_read_tokens'] = 0
+                else:
+                    pair['local']['total_cost'] = '.000160'
+                    pair['upstream']['total_cost'] = '.000160'
+                self.assertFalse(compare_bill_pair(pair)['aligned'])
+
     def test_missing_cache_and_long_context_are_not_blockers(self):
         result = validate_alignment({'input': '4', 'output': '16'}, {'input': '4', 'output': '16'}, '0.5')
         self.assertTrue(result['aligned'])

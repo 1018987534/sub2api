@@ -53,7 +53,7 @@ export function requestCompletion(origin,key,model,stream,{maxTokens=128,timeout
   const responseHeaders={};
   for(const line of head.split(NL)){
     const at=line.indexOf(':');if(at<0)continue;const k=line.slice(0,at).trim().toLowerCase();
-    if(['x-request-id','x-upstream-request-id','request-id','content-type'].includes(k))responseHeaders[k]=line.slice(at+1).trim();
+    if(['x-request-id','x-client-request-id','x-upstream-request-id','request-id','content-type'].includes(k))responseHeaders[k]=line.slice(at+1).trim();
   }
   if(status<200||status>=300){
     let code;try{const d=JSON.parse(raw);code=d.error?.code??d.error?.type??d.code;}catch{}
@@ -76,7 +76,7 @@ export function bills(origin,headers,keyID){
   return rows.filter(r=>r.api_key_id===keyID).map(r=>pick(r,fields));
 }
 export function matchBill(result,rows){
-  const ids=[result.request_id,result.response_id,...Object.values(result.headers??{}).filter(v=>typeof v==='string')];
+  const ids=[result.request_id,result.response_id,...['x-request-id','x-client-request-id','x-upstream-request-id','request-id'].map(k=>result.headers?.[k])].filter(v=>typeof v==='string'&&v.trim());
   const matches=rows.filter(r=>ids.some(id=>r.request_id===id||r.request_id==='client:'+id||r.request_id==='local:'+id));
   return matches.length===1?{status:'exact_request_id',bill_id:matches[0].id}:{status:matches.length?'ambiguous':'unmatched'};
 }

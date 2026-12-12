@@ -4,6 +4,7 @@ description: 接入上游阶段1，按Key完整发现模型、逐模型真实调
 ---
 
 <!-- skill-source: project/sub2api-upstream-probe -->
+
 # 上游模型实测与取价
 
 Scope: project
@@ -25,7 +26,10 @@ Scope: project
    目录模型未适配协议时记录未测，而非偷偷过滤。无完整定价时只能在明确的有限实验预算内测。
 4. 对文本模型验证非流与 SSE；成功须有非空内容、完整终止与用量。完整响应模型另列，
    上游供应商提供的型号名不是实际底层模型身份证明。
-5. 请求带唯一 X-Request-ID，按上游回传请求号/账单号精确关联。同 Key 的前后账单差集
+5. 请求带唯一 X-Request-ID，并采集上游实际响应中的请求标识头，按其账单规则精确关联。
+   Sub2API可能忽略传入ID并生成X-Client-Request-ID，账单保存client:加该响应值；不能只采X-Request-ID。
+   接入阶段还须通过本站目标账号发真实请求，用已核实响应头写入upstream_request_id后核对两边账单。
+   以catalog.py bill-pair逐项核验Token、基础费用及报价；倍率仍独立记录。同 Key 的前后账单差集
    可作候选证据但不能单独当逐笔匹配。记录余额前后差和账单合计，存在其他消费则不硬归因。
 6. 按Decimal从账单基础input_cost/output_cost反算输入/输出基础单价，不能从actual_cost倒推报价。
    分时、工具、媒体等未触发项不宣称实测。

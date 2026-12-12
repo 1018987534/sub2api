@@ -22,6 +22,11 @@ test('bill association uses exact IDs, never tokens or timestamps',()=>{
  assert.equal(matchBill(r,[{id:1,request_id:'client:other',input_tokens:1,output_tokens:1}]).status,'unmatched');
  assert.equal(matchBill(r,[{id:1,request_id:'fixture-request'},{id:2,request_id:'fixture-response'}]).status,'ambiguous');
 });
+test('Sub2API response client ID matches billing prefix; content type cannot match',()=>{
+ const r={request_id:'ignored-client-id',headers:{'x-client-request-id':'generated-server-id','content-type':'application/json'}};
+ assert.deepEqual(matchBill(r,[{id:9,request_id:'client:generated-server-id'}]),{status:'exact_request_id',bill_id:9});
+ assert.equal(matchBill(r,[{id:10,request_id:'client:application/json'}]).status,'unmatched');
+});
 const store={identity:()=>'',lock:()=>()=>{},read:()=>({access_token:'TEST_ONLY_ACCESS'})};
 const config={origin:'https://fixture.invalid',account:'fixture-account',key_name:'fixture-key',group_name:'fixture-group'};
 const key={id:1,name:'fixture-key',key:'TEST_ONLY_KEY',group_id:3,group:{name:'fixture-group'}};

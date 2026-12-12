@@ -22,6 +22,7 @@ printf '%s' 'CONFIG_JSON' | node ops/upstream-onboarding/probe.mjs --execute --o
 python3 ops/upstream-onboarding/catalog.py --output /ABSOLUTE_REPORT/analysis.json evidence /ABSOLUTE_REPORT/probe.json
 python3 ops/upstream-onboarding/catalog.py diff /BEFORE/plaza.json /AFTER/plaza.json
 python3 ops/upstream-onboarding/catalog.py align /ABSOLUTE/alignment.json
+python3 ops/upstream-onboarding/catalog.py bill-pair /ABSOLUTE/bill-pair.json
 ~~~
 
 `diff` 不写价库，有输入/输出、缓存或报价档位变化退出3并要求用户确认。`align` 不一致或缺输入/输出价退出4。
@@ -79,6 +80,19 @@ API 配置（单位为每百万Token，下面只是虚构SKU示例）：
    创建后超时先按精确名称/来源查重，结果不明不重发POST。
 6. 用管理员真实测试入口及本站仅站主可用的定向Key做同输入小样本验证，精确请求号关联上游账单。
    基础单价和用量逐项复算，不能拿倍率差调整基础价。已有账号保持原调度；新账号验证后按授权开启。
+
+每次接入必须经过本站目标账号的真实请求与上游账单对比；配置读回或直测上游不算通过。
+先核实上游响应中的请求标识头，必要时配置账号extra.upstream_request_id_header采集。
+Sub2API默认X-Client-Request-ID响应值对应账单client:前缀；传入同名头不保证沿用。
+只按请求号精确关联，不能用时间和Token猜。定向Key临时绑组及调度开关必须在finally恢复并读回。
+已有停调度账号仍恢复停调度。缓存无命中只记未测出，长上下文豁免保留。
+
+bill-pair输入包含local/upstream原始账单、expected精确范围和prices基础报价。
+expected字段为account_id/group_id/api_key_id/upstream_api_key_id/upstream_group_id/model；
+prices字段为input/output/cache_read/cache_write，单位每百万Token；零缓存用量不据此推断零价。
+对于已核实的Sub2API响应头协议，upstream_id_scheme指定sub2api-client；其它协议默认完整ID相等。
+local.upstream_request_id必须精确对应upstream.request_id；模型、账号、Key、分组均匹配，
+Token与费用逐项相同、报价复算差额均为0才退出0，否则退出4。实付及倍率只保留为独立事实。
 
 具体字段以当前生产handler和GET返回为准，不为验收直接写库、绕过来源保护或重启生产。
 实际配置结果写回所属任务记录；接口读回、连通实测与真实客户账单分别表述。

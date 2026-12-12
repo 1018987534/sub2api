@@ -107,23 +107,70 @@ def validate_alignment(upstream_rates, plaza_rates, multiplier=None):
             'cache_price_source': 'official_quote_or_user_confirmed', 'long_context_surcharge': '0'}
 
 
+def compare_bill_pair(data):
+    """Accept only an identified local/upstream pair, comparing exclusive base costs."""
+    local, upstream, expected = data['local'], data['upstream'], data['expected']
+    token_fields = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens')
+    cost_fields = ('input_cost', 'output_cost', 'cache_read_cost', 'cache_creation_cost', 'total_cost')
+    missing = [side + '.' + field for side, row in (('local', local), ('upstream', upstream))
+               for field in (*token_fields, *cost_fields, 'id', 'request_id', 'model') if row.get(field) is None]
+    captured = str(local.get('upstream_request_id') or '').strip()
+    expected_id = ('client:' + captured if data.get('upstream_id_scheme') == 'sub2api-client' else captured)
+    linked = bool(captured and upstream.get('request_id') == expected_id)
+    scopes = {'local_account': local.get('account_id') == expected['account_id'],
+              'local_group': local.get('group_id') == expected['group_id'],
+              'local_key': local.get('api_key_id') == expected['api_key_id'],
+              'upstream_group': upstream.get('group_id') == expected['upstream_group_id'],
+              'upstream_key': upstream.get('api_key_id') == expected['upstream_api_key_id'],
+              'exact_model': local.get('model') == upstream.get('model') == expected['model']}
+    token_differences = {} if missing else {k: str(decimal(local[k]) - decimal(upstream[k])) for k in token_fields}
+    cost_differences = {} if missing else {k: str(decimal(local[k]) - decimal(upstream[k])) for k in cost_fields}
+    recomputed = {}
+    rate_fields = zip(token_fields, ('input', 'output', 'cache_read', 'cache_write'), cost_fields)
+    rates = list(rate_fields)
+    if not missing:
+        for side, row in (('local', local), ('upstream', upstream)):
+            differences = {}
+            for tokens, rate, cost in rates:
+                if decimal(row[tokens]) != 0 and data['prices'].get(rate) is None:
+                    missing.append('prices.' + rate)
+                    continue
+                due = decimal(row[tokens]) * decimal(data['prices'].get(rate) or 0) / 1_000_000
+                differences[cost] = str(decimal(row[cost]) - due)
+            differences['component_sum'] = str(decimal(row['total_cost']) - sum((decimal(row[k]) for k in cost_fields[:-1]), Decimal(0)))
+            recomputed[side] = differences
+    deltas = [*token_differences.values(), *cost_differences.values(),
+              *(v for row in recomputed.values() for v in row.values())]
+    aligned = not missing and linked and all(scopes.values()) and bool(deltas) and all(decimal(v) == 0 for v in deltas)
+    return {'aligned': aligned, 'exact_upstream_request_id': linked, 'scope_checks': scopes,
+            'local_bill_id': local.get('id'), 'upstream_bill_id': upstream.get('id'),
+            'captured_upstream_request_id': captured, 'missing_fields': sorted(set(missing)),
+            'token_differences': token_differences, 'base_cost_differences': cost_differences,
+            'quoted_price_recomputation_differences': recomputed,
+            'comparison_basis': 'base_cost', 'multipliers': 'user_managed_not_compared',
+            'actual_costs': {side: {'actual_cost': row.get('actual_cost'), 'rate_multiplier': row.get('rate_multiplier')}
+                             for side, row in (('local', local), ('upstream', upstream))}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     report = sub.add_parser('evidence'); report.add_argument('probe')
     diff = sub.add_parser('diff'); diff.add_argument('before'); diff.add_argument('after')
     align = sub.add_parser('align'); align.add_argument('input', help='JSON with upstream/plaza base prices; optional legacy multiplier is ignored')
+    pair = sub.add_parser('bill-pair'); pair.add_argument('input', help='Identified local/upstream bills, expected scope, base prices and upstream ID scheme')
     parser.add_argument('--output')
     args = parser.parse_args()
     if args.command == 'evidence': result = evidence(load(args.probe))
     elif args.command == 'diff': result = price_diff(load(args.before), load(args.after))
+    elif args.command == 'bill-pair': result = compare_bill_pair(load(args.input))
     else:
         data = load(args.input); result = validate_alignment(data['upstream'], data['plaza'], data.get('multiplier'))
     output = json.dumps(result, ensure_ascii=False, indent=2) + '\n'
     if args.output: Path(args.output).write_text(output, encoding='utf-8')
     print(output, end='')
     if args.command == 'diff' and result['changes']: return 3
-    if args.command == 'align' and not result['aligned']: return 4
+    if args.command in ('align', 'bill-pair') and not result['aligned']: return 4
     return 0
 
 

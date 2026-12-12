@@ -4,6 +4,7 @@ description: 为 Sub2API 添加新模型时优先采用官方模型和协议实�
 ---
 
 <!-- skill-source: project/sub2api-add-model -->
+
 ## 跨设备使用
 
 项目根目录通过全局 `skill-paths` 的 `sub2api` 登记解析。请先检查目录内的 Git 工作区和所需工具；缺少源码时，在技能同步助手绑定本机 checkout。技能脚本从当前技能自身目录解析。服务账号、API 凭据和 SSH 凭据按环境通过 `pwd-xiaofanqie-login` 取得，经本机安全渠道注入，不写入项目文件。
