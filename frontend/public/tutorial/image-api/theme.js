@@ -1,0 +1,1 @@
+    try{var savedTheme=localStorage.getItem('image-guide-theme')||localStorage.getItem('theme');document.documentElement.dataset.theme=savedTheme==='dark'||(!savedTheme&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light'}catch{document.documentElement.dataset.theme='light'}
