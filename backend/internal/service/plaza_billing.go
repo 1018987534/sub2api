@@ -12,26 +12,29 @@ import (
 
 func plazaBillingOn(c CustomPlazaConfig) bool { return c.BillingEnabled != nil && *c.BillingEnabled }
 
-// Site policy: flat input/output pricing. No long-context uplift or cache charges.
-// Missing cache evidence is not an activation blocker and never invents cache usage.
-func flatFreeCachePlazaConfig(c CustomPlazaConfig) CustomPlazaConfig {
-	c.ContextLimits = []int{}
-	if len(c.Tiers) > 0 {
-		tier := c.Tiers[0]
-		tier.MinTokens, tier.MaxTokens = 0, 0
-		zero := 0.0
-		tier.CacheRead, tier.CacheWrite, tier.CacheWrite1h, tier.CacheWrite12h = &zero, &zero, &zero, &zero
-		c.Tiers = []CustomPlazaTier{tier}
+// Preserve explicitly quoted tiers and cache rates. Missing cache rates retain
+// the legacy free-cache default; saving a card must never erase an explicit price.
+func completePlazaBillingConfig(c CustomPlazaConfig) CustomPlazaConfig {
+	if c.ContextLimits == nil && len(c.Tiers) == 1 && c.Tiers[0].bounds() == [2]int{0, 0} {
+		c.ContextLimits = []int{}
+	}
+	for i := range c.Tiers {
+		for _, field := range c.Tiers[i].CustomPlazaRates.fields()[2:] {
+			if *field == nil {
+				zero := 0.0
+				*field = &zero
+			}
+		}
 	}
 	return c
 }
 
-// Only standard input/output and service-tier multipliers need an explicit quote.
+// A pinned card is complete, contiguous and shared by display and billing.
 func validatePlazaBillingConfig(c CustomPlazaConfig) error {
 	invalid := func() error {
-		return infraerrors.BadRequest("PLAZA_BILLING_INCOMPLETE", "billing requires one flat input/output card, free cache and explicit service-tier multipliers")
+		return infraerrors.BadRequest("PLAZA_BILLING_INCOMPLETE", "billing requires complete contiguous context tiers and explicit service-tier multipliers")
 	}
-	if c.ContextLimits == nil || len(c.ContextLimits) != 0 || len(c.Tiers) != 1 {
+	if c.ContextLimits == nil || len(c.Tiers) != len(c.ContextLimits)+1 {
 		return invalid()
 	}
 	if validatePlazaLimits(c.ContextLimits) != nil {
@@ -56,9 +59,6 @@ func validatePlazaBillingConfig(c CustomPlazaConfig) error {
 			if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 || *v > 1_000_000 {
 				return invalid()
 			}
-		}
-		if *t.CacheRead != 0 || *t.CacheWrite != 0 || *t.CacheWrite1h != 0 || *t.CacheWrite12h != 0 {
-			return invalid()
 		}
 	}
 	return nil
@@ -103,7 +103,7 @@ func (s *BillingService) resolvePlazaBilling(ctx context.Context, model string) 
 			SupportsCacheBreakdown: true, FastMultiplier: c.FastMultiplier, FlexMultiplier: c.FlexMultiplier,
 			UltrafastMultiplierOverride: c.UltrafastMultiplier}
 	}
-	resolved := &ResolvedPricing{Mode: BillingModeToken, Source: PricingSourcePlaza, BasePricing: rates(c.Tiers[0]), longContextPricingEnabled: false, SupportsCacheBreakdown: true}
+	resolved := &ResolvedPricing{Mode: BillingModeToken, Source: PricingSourcePlaza, BasePricing: rates(c.Tiers[0]), longContextPricingEnabled: len(c.Tiers) > 1, SupportsCacheBreakdown: true}
 	for _, t := range c.Tiers {
 		var max *int
 		if t.MaxTokens > 0 {

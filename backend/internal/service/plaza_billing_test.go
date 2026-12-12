@@ -16,9 +16,10 @@ func pinnedPlazaFixture(t *testing.T, id string) (*BillingService, *CustomModelP
 	billing := newTestBillingService()
 	plaza := NewCustomModelPlazaService(settings, billing)
 	var c CustomPlazaConfig
-	require.NoError(t, json.Unmarshal([]byte(`{"family":"pilot","billing_enabled":true,"context_limits":[100],"fast_multiplier":1.5,"flex_multiplier":0.8,"ultrafast_multiplier":3,"tiers":[{"min_tokens":0,"max_tokens":100,"input":2,"output":8,"cache_read":0.04,"cache_write":0,"cache_write_1h":0,"cache_write_12h":0},{"min_tokens":100,"max_tokens":0,"input":4,"output":16,"cache_read":0.08,"cache_write":1,"cache_write_1h":2,"cache_write_12h":3}]}`), &c))
+	require.NoError(t, json.Unmarshal([]byte(`{"family":"pilot","billing_enabled":true,"context_limits":[],"fast_multiplier":1.5,"flex_multiplier":0.8,"ultrafast_multiplier":3,"tiers":[{"min_tokens":0,"max_tokens":0,"input":2,"output":8,"cache_read":0,"cache_write":0,"cache_write_1h":0,"cache_write_12h":0}]}`), &c))
 	c.ID = id
-	_, err := plaza.Configure(context.Background(), c, true)
+	_, _, seeded := plazaSeed(id)
+	_, err := plaza.Configure(context.Background(), c, !seeded)
 	require.NoError(t, err)
 	var saved plazaRecord
 	require.NoError(t, json.Unmarshal([]byte(settings.values[plazaRecordKey(c.ID)]), &saved))
@@ -188,3 +189,76 @@ func TestPlazaBillingIgnoresLongContextAndMissingCacheEvidence(t *testing.T) {
 	require.Zero(t, *quoted.DefaultTiers[0].CacheRead)
 	require.Zero(t, b.CacheStoragePricePerTokenHour(c.ID))
 }
+
+func TestPlazaBillingExplicitContextAndCacheRead(t *testing.T) {
+	ctx := context.Background()
+	b, p, settings, c := pinnedPlazaFixture(t, "gpt-6.3-astra")
+	c.Family = "gpt"
+	c.ContextLimits = []int{272000}
+	c.FastMultiplier = plazaExplicitRate(2)
+	lo, hi := c.Tiers[0], c.Tiers[0]
+	lo.MaxTokens = 272000
+	lo.Input = plazaExplicitRate(8)
+	lo.Output = plazaExplicitRate(40)
+	lo.CacheRead = plazaExplicitRate(.4)
+	hi.MinTokens = 272000
+	hi.MaxTokens = 0
+	hi.Input = plazaExplicitRate(16)
+	hi.Output = plazaExplicitRate(60)
+	hi.CacheRead = plazaExplicitRate(.8)
+	c.Tiers = []CustomPlazaTier{lo, hi}
+	_, err := p.Configure(ctx, c, false)
+	require.NoError(t, err)
+	for _, n := range []int{272000, 272001, 300000} {
+		for _, tier := range []string{"default", "priority"} {
+			scale := 1.
+			if tier == "priority" {
+				scale = 2
+			}
+			in, out, read := 8e-6, 40e-6, .4e-6
+			if n > 272000 {
+				in *= 2
+				out *= 1.5
+				read *= 2
+			}
+			tokens := UsageTokens{InputTokens: n - 20000, CacheReadTokens: 20000, OutputTokens: 100}
+			cost, err := b.CalculateCostUnified(CostInput{Model: c.ID, Group: &Group{LongContextPricingEnabled: false}, Tokens: tokens, ServiceTier: tier, RateMultiplier: .5})
+			require.NoError(t, err)
+			require.InDelta(t, (float64(n-20000)*in+100*out+20000*read)*scale, cost.TotalCost, 1e-10)
+			require.InDelta(t, 20000*read*scale, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, cost.TotalCost*.5, cost.ActualCost, 1e-12)
+			require.Equal(t, n > 272000, cost.LongContextBillingApplied)
+			legacy, err := b.CalculateCostWithServiceTier(c.ID, tokens, .5, tier)
+			require.NoError(t, err)
+			require.InDelta(t, cost.TotalCost, legacy.TotalCost, 1e-10)
+		}
+	}
+	next := .9
+	_, err = p.PatchPrices(ctx, CustomPlazaPricePatch{ID: c.ID, MinTokens: 272000, MaxTokens: 0, Rates: map[string]*float64{"cache_read": &next}})
+	require.NoError(t, err)
+	got, err := p.GetAdminModel(ctx, c.ID)
+	require.NoError(t, err)
+	require.Len(t, got.DefaultTiers, 2)
+	require.Equal(t, .9, *got.DefaultTiers[1].CacheRead)
+	before := settings.values[plazaRecordKey(c.ID)]
+	for _, bad := range []string{"gap", "missing", "negative", "cache-write"} {
+		t.Run(bad, func(t *testing.T) {
+			candidate := c
+			candidate.Tiers = append([]CustomPlazaTier(nil), c.Tiers...)
+			switch bad {
+			case "gap":
+				candidate.Tiers[1].MinTokens++
+			case "missing":
+				candidate.Tiers = candidate.Tiers[:1]
+			case "negative":
+				candidate.Tiers[1].CacheRead = plazaExplicitRate(-1)
+			case "cache-write":
+				candidate.Tiers[1].CacheWrite = plazaExplicitRate(1)
+			}
+			_, err := p.Configure(ctx, candidate, false)
+			require.Error(t, err)
+			require.Equal(t, before, settings.values[plazaRecordKey(c.ID)])
+		})
+	}
+}
+func plazaExplicitRate(v float64) *float64 { return &v }

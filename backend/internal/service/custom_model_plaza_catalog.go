@@ -272,9 +272,6 @@ func (s *CustomModelPlazaService) PatchPrices(ctx context.Context, patch CustomP
 	if record.Deleted || (!seeded && raw == nil) {
 		return nil, errCustomPlazaModelNotFound
 	}
-	if plazaBillingOn(record.CustomPlazaConfig) && (patch.MinTokens != 0 || patch.MaxTokens != 0) {
-		return nil, infraerrors.BadRequest("PLAZA_BILLING_FLAT_ONLY", "site billing has a single flat price; edit tier 0/0")
-	}
 	if len(patch.Rates) == 0 {
 		return nil, infraerrors.BadRequest("CUSTOM_PLAZA_INVALID_PRICE", "provide at least one display price field")
 	}
@@ -323,7 +320,7 @@ func (s *CustomModelPlazaService) DeleteModel(ctx context.Context, id string) er
 
 func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config CustomPlazaConfig, before *string) (*CustomPlazaAdminModel, error) {
 	if plazaBillingOn(config) {
-		config = flatFreeCachePlazaConfig(config)
+		config = completePlazaBillingConfig(config)
 	}
 	if err := validatePlazaLimits(config.ContextLimits); err != nil {
 		return nil, err

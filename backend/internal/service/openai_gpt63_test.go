@@ -181,17 +181,24 @@ func TestGPT63PriceSourcesAndPlazaBinding(t *testing.T) {
 			for _, model := range []string{"gpt-6.3-astra", "gpt-6.3-astra-max"} {
 				for _, tier := range []string{"default", "priority"} {
 					for _, n := range []int{272000, 272001, 900000} {
-						c, err := b.CalculateCostUnified(CostInput{Model: model, ServiceTier: tier, RateMultiplier: .5, LongContextBillingEnabled: boolPtr(true), Tokens: UsageTokens{InputTokens: n, OutputTokens: 100, CacheReadTokens: 2000, CacheCreationTokens: 3000, CacheCreation12hTokens: 3000}})
+						c, err := b.CalculateCostUnified(CostInput{Model: model, ServiceTier: tier, RateMultiplier: .5, LongContextBillingEnabled: boolPtr(true), Tokens: UsageTokens{InputTokens: n - 2000, OutputTokens: 100, CacheReadTokens: 2000}})
 						require.NoError(t, err)
 						scale := 1.
 						if tier == "priority" {
 							scale = 2
 						}
-						require.InDelta(t, (float64(n)*8e-6+100*40e-6)*scale, c.TotalCost, 1e-10)
+						input, output, cached := 8e-6, 40e-6, 0.4e-6
+						long := n > 272000
+						if long {
+							input *= 2
+							output *= 1.5
+							cached *= 2
+						}
+						require.InDelta(t, (float64(n-2000)*input+100*output+2000*cached)*scale, c.TotalCost, 1e-10)
 						require.InDelta(t, c.TotalCost*.5, c.ActualCost, 1e-10)
-						require.Zero(t, c.CacheReadCost)
+						require.InDelta(t, 2000*cached*scale, c.CacheReadCost, 1e-12)
 						require.Zero(t, c.CacheCreationCost)
-						require.False(t, c.LongContextBillingApplied)
+						require.Equal(t, long, c.LongContextBillingApplied)
 					}
 				}
 			}
@@ -208,7 +215,7 @@ func TestGPT63PriceSourcesAndPlazaBinding(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, PricingSourcePlaza, resolved.Source)
 	require.Equal(t, 8e-6, resolved.BasePricing.InputPricePerToken)
-	require.Zero(t, resolved.BasePricing.CacheReadPricePerToken)
+	require.Zero(t, resolved.BasePricing.CacheReadPricePerToken) // An explicitly free legacy card remains free.
 }
 
 func TestGPT63NativeFeaturesCannotFallBackToChat(t *testing.T) {

@@ -78,6 +78,8 @@ var (
 	openAIGPT63AstraFallbackPricing = &LiteLLMModelPricing{
 		InputCostPerToken: 8e-6, OutputCostPerToken: 40e-6,
 		InputCostPerTokenPriority: 16e-6, OutputCostPerTokenPriority: 80e-6,
+		CacheReadInputTokenCost: 0.4e-6, CacheReadInputTokenCostPriority: 0.8e-6,
+		LongContextInputTokenThreshold: 272_000, LongContextInputCostMultiplier: 2, LongContextOutputCostMultiplier: 1.5,
 		CacheCreationInputTokenCostExplicit: true, SupportsPromptCaching: true,
 		SupportsServiceTier: true, LiteLLMProvider: "openai", Mode: "chat",
 	}

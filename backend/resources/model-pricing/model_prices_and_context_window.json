@@ -4,7 +4,7 @@
     "output_cost_per_token": 4e-05,
     "input_cost_per_token_priority": 1.6e-05,
     "output_cost_per_token_priority": 8e-05,
-    "cache_read_input_token_cost": 0,
+    "cache_read_input_token_cost": 4e-07,
     "cache_creation_input_token_cost": 0,
     "cache_creation_input_token_cost_priority": 0,
     "cache_creation_input_token_cost_above_1hr": 0,
@@ -38,7 +38,11 @@
     "supports_vision": true,
     "supports_web_search": true,
     "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
-    "site_pricing_policy": "Free cache; flat context; standard input/output follow official 2026-12-12 quote. Other SKUs unchanged."
+    "site_pricing_policy": "Standard 8/40/read 0.4; above 272K 16/60/read 0.8; Fast 2x; site GPT cache writes remain free. Verified official 2026-12-12 quote.",
+    "cache_read_input_token_cost_priority": 8e-07,
+    "long_context_input_token_threshold": 272000,
+    "long_context_input_cost_multiplier": 2,
+    "long_context_output_cost_multiplier": 1.5
   },
   "gpt-6.2-sol": {
     "input_cost_per_token": 2e-06,

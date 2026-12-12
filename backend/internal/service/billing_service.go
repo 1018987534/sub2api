@@ -2019,6 +2019,11 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
 
 	breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
+	if resolved.Source == PricingSourcePlaza && contextTierPricingEnabled && len(resolved.Intervals) > 1 &&
+		resolved.Intervals[0].MaxTokens != nil && pricingContext > *resolved.Intervals[0].MaxTokens {
+		base := s.computeTokenBreakdown(resolved.BasePricing, input.Tokens, input.RateMultiplier, input.ServiceTier, false)
+		breakdown.LongContextBillingApplied = breakdown.ActualCost > base.ActualCost
+	}
 	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
 	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
 	return breakdown, nil
