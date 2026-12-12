@@ -13,6 +13,16 @@ class ReleaseTests(unittest.TestCase):
   self.assertEqual(m.startup({"Config":{"Entrypoint":["/app/sub2api"],"Cmd":None}}),(["--entrypoint","/app/sub2api"],[]))
   self.assertEqual(m.startup({"Config":{"Entrypoint":["sh","-c"],"Cmd":["exec /app/sub2api"]}}),(["--entrypoint","sh"],["-c","exec /app/sub2api"]))
   self.assertEqual(m.startup({"Config":{"Entrypoint":None,"Cmd":["/app/sub2api"]}}),(["--entrypoint",""],["/app/sub2api"]))
+ def test_repeated_release_preserves_current_private_config_and_prices(self):
+  c={"Mounts":[{"Destination":d,"Source":"/host"+d} for d in ("/app/sub2api","/app/resources","/app/data","/run/secrets/sub2-ingress","/app/release-data")]}
+  m.validate_release_mounts(c)
+  self.assertEqual(m.release_source_path(c,"/app/release-data/config.yaml"),Path("/host/app/release-data/config.yaml"))
+  self.assertEqual(m.release_source_path(c,"/app/release-data/pricing"),Path("/host/app/release-data/pricing"))
+  self.assertEqual(m.release_source_path(c,"/app/data/config.yaml"),Path("/host/app/data/config.yaml"))
+  for path in ("/etc/passwd","/app/release-data-other/config","/app/data/../config.yaml"):
+   with self.assertRaises(RuntimeError):m.release_source_path(c,path)
+  c["Mounts"].append({"Destination":"/unexpected","Source":"/host/unexpected"})
+  with self.assertRaises(RuntimeError):m.validate_release_mounts(c)
  def test_origin_rewrite_is_exact_not_a_port_prefix(self):
   raw=b"proxy_pass http://127.0.0.1:8080/api; proxy_pass http://127.0.0.1:80801;"
   self.assertEqual(m.replace_origin(raw,b"http://127.0.0.1:8080",b"http://127.0.0.1:18182"),b"proxy_pass http://127.0.0.1:18182/api; proxy_pass http://127.0.0.1:80801;")

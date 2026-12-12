@@ -21,11 +21,15 @@ def main():
   version=(a.repo/"backend/cmd/server/VERSION").read_text().strip()
   subprocess.run(["bash",str(skills/"sub2api-vps-release/scripts/verify_release_artifact.sh"),"--binary",str(a.binary),"--version",version,"--commit",a.commit[:10],"--frontend-mode","embedded"],check=True,stdout=sys.stderr)
   arguments.append(hashlib.file_digest(a.binary.open("rb"),"sha256").hexdigest())
+  pricing=a.repo/"backend/resources/model-pricing/model_prices_and_context_window.json"
+  arguments.append(hashlib.file_digest(pricing.open("rb"),"sha256").hexdigest())
  source=Path(__file__).with_name("remote.py").read_text()
  command="sudo -n python3 -c "+shlex.quote(source)+" "+" ".join(shlex.quote(v) for v in arguments)
  process=subprocess.Popen(["node",str(skills/"pwd-xiaofanqie-login/scripts/ssh-login.mjs"),"run","debian@147.135.37.51:22",command],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
  if a.action=="stage":
-  with tarfile.open(fileobj=process.stdin,mode="w|gz") as archive:archive.add(a.binary,arcname="sub2api-control",recursive=False)
+  with tarfile.open(fileobj=process.stdin,mode="w|gz") as archive:
+   archive.add(a.binary,arcname="sub2api-control",recursive=False)
+   archive.add(pricing,arcname="model_prices_and_context_window.json",recursive=False)
  process.stdin.close();process.stdin=None
  out,err=process.communicate();result=json.loads(out)
  if a.output:a.output.write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n")

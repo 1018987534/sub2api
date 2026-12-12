@@ -95,19 +95,31 @@ def warm(s):
  for path,expected in (("/admin/usage",200),("/api/v1/settings/public",200),("/v1/models",401)):
   code,h,b=get(path,s["port"],headers);require(code==expected,"candidate path rejected: %s status=%d"%(path,code));require(h.get("X-Sub2api-Release",h.get("X-Sub2API-Release"))==s["commit"][:10],"candidate response identity mismatch");checks[path]={"status":code,"bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()}
  data_unchanged(s);old=inspect(s["old_name"]);require(identity(old)==s["old_identity"] and sha(mount(old,"/app/sub2api"))==s["old_binary_sha"],"old process changed during warm-up");return {"jobs":j,"routes":checks}
-def stage(commit,expected_sha):
+def release_source_path(c,container_path):
+ path=Path(container_path);require(path.is_absolute() and ".." not in path.parts,"invalid runtime source path")
+ for destination in ("/app/release-data","/app/data"):
+  if str(path)==destination or str(path).startswith(destination+"/"):
+   return Path(mount(c,destination))/path.relative_to(destination)
+ raise RuntimeError("runtime source is outside reviewed data mounts")
+def validate_release_mounts(c):
+ required={"/app/sub2api","/app/resources","/app/data","/run/secrets/sub2-ingress"}
+ actual={m["Destination"] for m in c["Mounts"]}
+ require(required<=actual and actual<=required|{"/app/release-data"},"unreviewed application mounts")
+def stage(commit,expected_sha,expected_pricing_sha):
  require(re.fullmatch(r"[a-f0-9]{40}",commit) and re.fullmatch(r"[a-f0-9]{64}",expected_sha),"invalid artifact identity")
- s=preflight();root=BASE/commit;require(not root.exists(),"release already staged; inspect state instead of replaying stage");BASE.mkdir(mode=0o755,exist_ok=True);root.mkdir(mode=0o755)
+ s=preflight();require(re.fullmatch(r"[a-f0-9]{64}",expected_pricing_sha),"invalid pricing identity");root=BASE/commit;require(not root.exists(),"release already staged; inspect state instead of replaying stage");BASE.mkdir(mode=0o755,exist_ok=True);root.mkdir(mode=0o755)
  for other in BASE.glob("*/state.json"):
   require(json.loads(other.read_text())["phase"] not in ("staged","warmed","draining"),"another release is unfinished")
  archive=tarfile.open(fileobj=sys.stdin.buffer,mode="r|gz");seen=set()
  for entry in archive:
-  require(entry.name=="sub2api-control" and entry.isfile() and entry.name not in seen,"unexpected archive entry");seen.add(entry.name)
-  with archive.extractfile(entry) as src,open(root/"sub2api","wb") as dst:shutil.copyfileobj(src,dst)
- require(seen=={"sub2api-control"} and sha(root/"sub2api")==expected_sha,"uploaded artifact mismatch");os.chmod(root/"sub2api",0o755)
+  require(entry.name in {"sub2api-control","model_prices_and_context_window.json"} and entry.isfile() and entry.name not in seen,"unexpected archive entry");seen.add(entry.name)
+  destination="sub2api" if entry.name=="sub2api-control" else entry.name
+  with archive.extractfile(entry) as src,open(root/destination,"wb") as dst:shutil.copyfileobj(src,dst)
+ require(seen=={"sub2api-control","model_prices_and_context_window.json"} and sha(root/"sub2api")==expected_sha and sha(root/"model_prices_and_context_window.json")==expected_pricing_sha,"uploaded artifact mismatch");os.chmod(root/"sub2api",0o755)
+ require(isinstance(json.loads((root/"model_prices_and_context_window.json").read_text()),dict),"invalid price catalog")
  c=inspect(s["old_name"]);s.update(commit=commit,name="sub2api-r-"+commit[:10],instance_id="ovh-us-01-r-"+commit[:10],root=str(root),binary_sha=expected_sha,phase="staged")
  require(c["Config"]["User"]=="1000:1000","application UID changed")
- require({m["Destination"] for m in c["Mounts"]}=={"/app/sub2api","/app/resources","/app/data","/run/secrets/sub2-ingress"},"unreviewed application mounts")
+ validate_release_mounts(c)
  image=json.loads(run(["docker","image","inspect",c["Image"]]))[0]
  require(image["Architecture"]=="amd64","candidate image architecture mismatch")
  entrypoint,command=startup(c)
@@ -115,11 +127,15 @@ def stage(commit,expected_sha):
  networks=list(c["NetworkSettings"]["Networks"]);require(len(networks)==1,"unexpected application networks")
  s["port"]=next(p for p in range(18182,18222) if subprocess.run(["ss","-Hln","sport","=",":"+str(p)],stdout=subprocess.PIPE).stdout==b"")
  private=root/"private";private.mkdir(mode=0o700);os.chown(private,1000,1000)
- data=Path(mount(c,"/app/data"));shutil.copy2(data/"config.yaml",private/"config.yaml");os.chmod(private/"config.yaml",0o600);os.chown(private/"config.yaml",1000,1000)
+ env=dict(v.split("=",1) for v in c["Config"]["Env"] if "=" in v)
+ data=Path(mount(c,"/app/data"));shutil.copy2(release_source_path(c,env.get("CONFIG_FILE","/app/data/config.yaml")),private/"config.yaml");os.chmod(private/"config.yaml",0o600);os.chown(private/"config.yaml",1000,1000)
  pricing=private/"pricing";pricing.mkdir(mode=0o700);os.chown(pricing,1000,1000)
+ pricing_source=release_source_path(c,env.get("PRICING_DATA_DIR","/app/data"))
  for filename in ("model_pricing.json","model_pricing.sha256"):
-  if (data/filename).is_file():shutil.copy2(data/filename,pricing/filename);os.chown(pricing/filename,1000,1000)
+  if (pricing_source/filename).is_file():shutil.copy2(pricing_source/filename,pricing/filename);os.chown(pricing/filename,1000,1000)
  shutil.copytree(mount(c,"/app/resources"),root/"resources")
+ shutil.copy2(root/"model_prices_and_context_window.json",root/"resources/model-pricing/model_prices_and_context_window.json")
+ s["pricing_sha"]=expected_pricing_sha
  env=dict(v.split("=",1) for v in c["Config"]["Env"] if "=" in v)
  require(all("\n" not in v and "\r" not in v for v in env.values()),"multiline environment requires a separate protected carrier")
  env.update(INSTANCE_ID=s["instance_id"],SUB2API_RELEASE_MODE="candidate",SUB2API_RELEASE_REVISION=commit,SUB2API_RELEASE_SOCKET="/app/release-data/control.sock",SUB2API_RELEASE_ACTIVE_FILE="/app/release-data/active",CONFIG_FILE="/app/release-data/config.yaml",PRICING_DATA_DIR="/app/release-data/pricing",PLUGINS_DATA_DIR="/app/release-data/plugins",LOG_OUTPUT_TO_FILE="false",SERVER_PORT="8080")
@@ -181,7 +197,7 @@ def main():
  with open(lockpath,"a") as lock:
   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   if action=="preflight":result=preflight()
-  elif action=="stage":result=stage(sys.argv[2],sys.argv[3])
+  elif action=="stage":result=stage(sys.argv[2],sys.argv[3],sys.argv[4])
   else:
    commit=sys.argv[2];require(re.fullmatch(r"[a-f0-9]{40}",commit),"invalid commit");s=json.loads((BASE/commit/"state.json").read_text())
    result={"health-acl":lambda:refresh_health_acl(s),"status":lambda:{"state":s,"old_connections":old_connections(s),"jobs":control(s,"status")},"switch":lambda:switch(s),"finish":lambda:finish(s),"rollback":lambda:rollback(s)}[action]()
