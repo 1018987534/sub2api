@@ -21,14 +21,18 @@ import (
 
 func TestOpenAIRequestFailoverCompatibilityEntrypoints(t *testing.T) {
 	for _, endpoint := range []string{"/v1/messages", "/v1/chat/completions"} {
-		for _, clientRetry := range []bool{false, true} {
-			t.Run(endpoint+strconv.FormatBool(clientRetry), func(t *testing.T) {
+		for _, tc := range []struct {
+			count       int
+			clientRetry bool
+		}{{3, false}, {3, true}, {1, true}} {
+			clientRetry := tc.clientRetry
+			t.Run(endpoint+strconv.Itoa(tc.count)+strconv.FormatBool(clientRetry), func(t *testing.T) {
 				server := miniredis.RunT(t)
 				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 				t.Cleanup(func() { _ = client.Close() })
 				upstream := &unavailableRetryUpstream{bodies: []string{requestFailoverHTTP2, openAIPassthroughKeepaliveSuccessSSE}}
 				retries := 3
-				h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{poolRetryCount: &retries, forceResponses: true, cache: repository.NewGatewayCache(client)})
+				h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{accountCount: tc.count, poolRetryCount: &retries, forceResponses: true, cache: repository.NewGatewayCache(client)})
 				h.maxAccountSwitches = 50
 				if clientRetry {
 					h.maxAccountSwitches = 0
@@ -53,9 +57,13 @@ func TestOpenAIRequestFailoverCompatibilityEntrypoints(t *testing.T) {
 					result = invoke()
 				}
 				require.Contains(t, result, "ok")
-				require.Equal(t, []int64{1, 2}, upstream.calls)
+				if tc.count == 1 {
+					require.Equal(t, []int64{1, 1}, upstream.calls)
+				} else {
+					require.Equal(t, []int64{1, 2}, upstream.calls)
+				}
 				for _, key := range server.Keys() {
-					require.False(t, strings.HasPrefix(key, "openai_request_failover:"), "success must clear journal")
+					require.False(t, strings.HasPrefix(key, "openai_request_"), "success must clear journal")
 				}
 				t.Logf("endpoint=%s client_retry=%t accounts=%v completed=true", endpoint, clientRetry, upstream.calls)
 			})
@@ -74,13 +82,10 @@ func (c *unavailableJournalCache) GetOpenAIRequestFailedAccounts(context.Context
 	}
 	return nil, io.ErrUnexpectedEOF
 }
-func (*unavailableJournalCache) AddOpenAIRequestFailedAccount(context.Context, string, int64, time.Duration) error {
-	return io.ErrUnexpectedEOF
-}
-func (*unavailableJournalCache) ClaimOpenAIRequestAccount(context.Context, string, int64, time.Duration) (bool, error) {
+func (*unavailableJournalCache) ClaimOpenAIRequestAccount(context.Context, string, int64, string, time.Duration) (bool, error) {
 	return false, io.ErrUnexpectedEOF
 }
-func (*unavailableJournalCache) ReleaseOpenAIRequestAccount(context.Context, string, int64) error {
+func (*unavailableJournalCache) FinishOpenAIRequestAccount(context.Context, string, int64, string, bool, time.Duration) error {
 	return io.ErrUnexpectedEOF
 }
 func (*unavailableJournalCache) ClearOpenAIRequestFailedAccounts(context.Context, string) error {
@@ -139,20 +144,17 @@ func TestOpenAIRequestFailoverFifthAccount(t *testing.T) {
 	}
 }
 
-func TestOpenAIRequestFailoverExhaustionDoesNotRestart(t *testing.T) {
-	upstream := &unavailableRetryUpstream{bodies: []string{requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, openAIPassthroughKeepaliveSuccessSSE}}
+func TestOpenAIRequestFailoverExhaustionAllowsOneFreshAttempt(t *testing.T) {
+	upstream := &unavailableRetryUpstream{bodies: []string{requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, openAIPassthroughKeepaliveSuccessSSE}}
 	retries := 3
 	h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{poolRetryCount: &retries, accountCount: 5})
 	h.maxAccountSwitches = 50
-	for i := 0; i < 6; i++ {
-		response := runRequestFailoverTest(t, h, requestFailoverBody)
-		require.NotContains(t, response, "response.completed")
-	}
-	require.Equal(t, []int64{1, 2, 3, 4, 5}, upstream.calls, "fresh HTTP requests must not restart the failed pool")
-	t.Logf("six_client_requests accounts=%v no_failed_account_revisited=true", upstream.calls)
-	body := strings.Replace(requestFailoverBody, "hello", "a new request", 1)
-	require.Contains(t, runRequestFailoverTest(t, h, body), "response.completed", "a different logical request is isolated")
-	require.Equal(t, int64(1), upstream.calls[5])
+	require.NotContains(t, runRequestFailoverTest(t, h, requestFailoverBody), "response.completed")
+	require.Equal(t, []int64{1, 2, 3, 4, 5}, upstream.calls)
+	require.NotContains(t, runRequestFailoverTest(t, h, requestFailoverBody), "response.completed")
+	require.Len(t, upstream.calls, 6, "do not restart the entire failed pool")
+	require.Contains(t, runRequestFailoverTest(t, h, requestFailoverBody), "response.completed")
+	require.Len(t, upstream.calls, 7)
 }
 
 func TestOpenAIRequestFailoverAfterOutputRotatesOnClientRetry(t *testing.T) {
@@ -180,7 +182,7 @@ func TestOpenAIRequestFailoverSharedCacheSurvivesNewGateway(t *testing.T) {
 	require.Contains(t, runRequestFailoverTest(t, second, requestFailoverBody), "response.completed")
 	require.Equal(t, []int64{1, 2}, upstream.calls)
 	for _, key := range server.Keys() {
-		require.False(t, strings.HasPrefix(key, "openai_request_failover:"), "success clears the shared failure journal")
+		require.False(t, strings.HasPrefix(key, "openai_request_"), "success clears the shared failure journal")
 	}
 	third := newOpenAIPassthroughKeepaliveHandler(t, upstream, options)
 	require.Contains(t, runRequestFailoverTest(t, third, requestFailoverBody), "response.completed")
@@ -222,5 +224,22 @@ func TestOpenAIRequestFailoverSameAccountBudgetsDisabled(t *testing.T) {
 			require.False(t, openAISameAccountRetryAllowed(account, failure, 0))
 			require.False(t, wsSameAccountRetryAllowed(account, failure, 0))
 		}
+	}
+}
+
+func TestOpenAIRequestFailoverSingleRouteAcrossGateways(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	upstream := &unavailableRetryUpstream{bodies: []string{requestFailoverHTTP2, openAIPassthroughKeepaliveSuccessSSE}}
+	gateway := func() *OpenAIGatewayHandler {
+		return newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{accountCount: 1, cache: repository.NewGatewayCache(client)})
+	}
+	require.NotContains(t, runRequestFailoverTest(t, gateway(), requestFailoverBody), "response.completed")
+	require.Equal(t, []int64{1}, upstream.calls)
+	require.Contains(t, runRequestFailoverTest(t, gateway(), requestFailoverBody), "response.completed")
+	require.Equal(t, []int64{1, 1}, upstream.calls)
+	for _, k := range server.Keys() {
+		require.False(t, strings.HasPrefix(k, "openai_request_"), "completed request left a stale claim or failure")
 	}
 }

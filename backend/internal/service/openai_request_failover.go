@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -31,6 +33,7 @@ func (s *OpenAIGatewayService) newOpenAIBufferedReadFailoverError(ctx context.Co
 	code, message := classifyOpenAIUpstreamStreamReadError(err)
 	payload, _ := json.Marshal(gin.H{"error": gin.H{"type": "upstream_error", "code": code, "message": message}})
 	failover := s.newOpenAIStreamFailoverError(c, account, false, resp.Header.Get("x-request-id"), payload, message, resp.Header)
+	failover.transportOutcomeUnknown = true
 	failover.ResponseBody = payload
 	return failover
 }
@@ -39,9 +42,8 @@ func (s *OpenAIGatewayService) newOpenAIBufferedReadFailoverError(ctx context.Co
 // must merge atomically so concurrent gateway instances cannot lose failures.
 type OpenAIRequestFailoverCache interface {
 	GetOpenAIRequestFailedAccounts(context.Context, string) ([]int64, error)
-	AddOpenAIRequestFailedAccount(context.Context, string, int64, time.Duration) error
-	ClaimOpenAIRequestAccount(context.Context, string, int64, time.Duration) (bool, error)
-	ReleaseOpenAIRequestAccount(context.Context, string, int64) error
+	ClaimOpenAIRequestAccount(context.Context, string, int64, string, time.Duration) (bool, error)
+	FinishOpenAIRequestAccount(context.Context, string, int64, string, bool, time.Duration) error
 	ClearOpenAIRequestFailedAccounts(context.Context, string) error
 }
 
@@ -102,133 +104,199 @@ func (r *OpenAIImagesRequest) FailoverRequestIdentity() []byte {
 	return identity
 }
 
+// A fresh client request prefers untried routes. Only its inherited failures
+// are soft. Current-turn attempts, policy vetoes and active owners never are.
+type OpenAIRequestRotation struct {
+	Excluded      map[int64]struct{}
+	history       map[int64]struct{}
+	key, owner    string
+	lastAccountID int64
+	relaxed       bool
+}
+
+func (s *OpenAIGatewayService) NewOpenAIRequestRotation(ctx context.Context, key string) (*OpenAIRequestRotation, error) {
+	history, err := s.OpenAIRequestFailedAccounts(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return NewOpenAIRequestPreference(key, history), nil
+}
+
+func NewOpenAIRequestPreference(key string, history map[int64]struct{}) *OpenAIRequestRotation {
+	excluded := make(map[int64]struct{}, len(history))
+	maps.Copy(excluded, history)
+	return &OpenAIRequestRotation{Excluded: excluded, history: history, key: key}
+}
+
+// RetrySelection asks the SAME selector once without its inherited preference.
+// No second pass for a failed lookup, a cancelled request or after dispatch.
+func (r *OpenAIRequestRotation) RetrySelection(ctx context.Context, selected *AccountSelectionResult, err error) bool {
+	if len(r.history) == 0 || r.relaxed || r.lastAccountID != 0 || ctx.Err() != nil || selected != nil {
+		return false
+	}
+	if err != nil && !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
+		return false
+	}
+	r.relaxed = true
+	for id := range r.history {
+		delete(r.Excluded, id)
+	}
+	return true
+}
+
 func (s *OpenAIGatewayService) OpenAIRequestFailedAccounts(ctx context.Context, key string) (map[int64]struct{}, error) {
 	failed := make(map[int64]struct{})
 	if s == nil || key == "" {
 		return failed, nil
 	}
-	now := time.Now()
-	s.openaiRequestFailoverMu.Lock()
-	if entry, ok := s.openaiRequestFailovers[key]; ok {
-		if now.Before(entry.expiresAt) {
-			for id := range entry.accounts {
-				failed[id] = struct{}{}
-			}
-			entry.expiresAt = now.Add(openAIRequestFailoverTTL)
-			s.openaiRequestFailovers[key] = entry
-		} else {
-			delete(s.openaiRequestFailovers, key)
-		}
-	}
-	s.openaiRequestFailoverMu.Unlock()
 	if cache, ok := s.cache.(OpenAIRequestFailoverCache); ok {
-		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cacheCtx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		ids, err := cache.GetOpenAIRequestFailedAccounts(cacheCtx, key)
 		if err != nil {
-			logger.L().Warn("openai.request_failover_cache_read_failed", zap.Error(err))
-			return failed, fmt.Errorf("load request failover state: %w", err)
+			return nil, fmt.Errorf("load request failover state: %w", err)
+		}
+		for _, id := range ids {
+			if id > 0 {
+				failed[id] = struct{}{}
+			}
+		}
+		return failed, nil
+	}
+	s.openaiRequestFailoverMu.Lock()
+	defer s.openaiRequestFailoverMu.Unlock()
+	if entry, ok := s.openaiRequestFailovers[key]; ok {
+		if time.Now().Before(entry.expiresAt) {
+			maps.Copy(failed, entry.accounts)
 		} else {
-			failed = make(map[int64]struct{}, len(ids))
-			for _, id := range ids {
-				if id > 0 {
-					failed[id] = struct{}{}
-				}
-			}
-			s.openaiRequestFailoverMu.Lock()
-			entry := s.openaiRequestFailovers[key]
-			if len(failed) > 0 {
-				if s.openaiRequestFailovers == nil {
-					s.openaiRequestFailovers = make(map[string]openAIRequestFailoverEntry)
-				}
-				entry.accounts = make(map[int64]struct{}, len(failed))
-				for id := range failed {
-					entry.accounts[id] = struct{}{}
-				}
-				entry.expiresAt = now.Add(openAIRequestFailoverTTL)
-				s.makeOpenAIRequestFailoverSpace(key, now)
-				s.openaiRequestFailovers[key] = entry
-			} else {
-				delete(s.openaiRequestFailovers, key)
-			}
-			s.openaiRequestFailoverMu.Unlock()
+			delete(s.openaiRequestFailovers, key)
 		}
 	}
 	return failed, nil
 }
 
-// Reserve before forwarding. A lost connection after the shared write cannot
-// make another gateway repeat an account whose outcome is already uncertain.
-func (s *OpenAIGatewayService) BeginOpenAIRequestAttempt(ctx context.Context, key string, account *Account) (bool, error) {
-	if s == nil || key == "" || account == nil || !account.IsOpenAI() {
+type openAIRequestClaimKey struct {
+	key       string
+	accountID int64
+}
+type openAIRequestClaim struct {
+	owner     string
+	expiresAt time.Time
+}
+
+// Claim the selected account independently of completed failures. A CAS owner
+// prevents an expired attempt or duplicate WS callback releasing its successor.
+func (s *OpenAIGatewayService) BeginOpenAIRequestAttempt(ctx context.Context, r *OpenAIRequestRotation, account *Account) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if s == nil || account == nil {
 		return true, nil
 	}
-	if cache, ok := s.cache.(OpenAIRequestFailoverCache); ok {
-		cacheCtx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		claimed, err := cache.ClaimOpenAIRequestAccount(cacheCtx, key, account.ID, openAIRequestFailoverTTL)
-		if err != nil {
-			return false, fmt.Errorf("reserve request failover account: %w", err)
-		}
-		return claimed, nil
-	}
-	now := time.Now()
-	s.openaiRequestFailoverMu.Lock()
-	defer s.openaiRequestFailoverMu.Unlock()
-	if s.openaiRequestFailovers == nil {
-		s.openaiRequestFailovers = make(map[string]openAIRequestFailoverEntry)
-	}
-	entry := s.openaiRequestFailovers[key]
-	if !now.Before(entry.expiresAt) {
-		entry = openAIRequestFailoverEntry{accounts: make(map[int64]struct{})}
-	}
-	if _, exists := entry.accounts[account.ID]; exists {
-		return false, nil
-	}
-	for k, v := range s.openaiRequestFailovers {
-		if !now.Before(v.expiresAt) {
-			delete(s.openaiRequestFailovers, k)
+	owner := ""
+	if r.key != "" && account.IsOpenAI() {
+		owner = uuid.NewString()
+		ok, err := s.claimOpenAIRequestAccount(ctx, r.key, account.ID, owner)
+		if err != nil || !ok {
+			return false, err
 		}
 	}
-	if _, exists := s.openaiRequestFailovers[key]; !exists && len(s.openaiRequestFailovers) >= openAIRequestFailoverMaxEntries {
-		return false, errors.New("request failover journal is full")
+	// Count only a real handoff. A failed search for a backup is not a switch.
+	if r.lastAccountID != 0 && r.lastAccountID != account.ID {
+		s.RecordOpenAIAccountSwitch()
 	}
-	entry.accounts[account.ID] = struct{}{}
-	entry.expiresAt = now.Add(openAIRequestFailoverTTL)
-	s.openaiRequestFailovers[key] = entry
+	r.lastAccountID, r.owner = account.ID, owner
+	// An exhausted pool permits one previously failed route, not another
+	// traversal of the failed pool in the same request.
+	if r.relaxed {
+		maps.Copy(r.Excluded, r.history)
+	}
 	return true, nil
 }
 
-func (s *OpenAIGatewayService) releaseOpenAIRequestAttempt(ctx context.Context, key string, id int64) {
+func (s *OpenAIGatewayService) claimOpenAIRequestAccount(ctx context.Context, key string, id int64, owner string) (bool, error) {
+	if cache, ok := s.cache.(OpenAIRequestFailoverCache); ok {
+		cacheCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		return cache.ClaimOpenAIRequestAccount(cacheCtx, key, id, owner, openAIRequestFailoverTTL)
+	}
 	s.openaiRequestFailoverMu.Lock()
-	if entry, ok := s.openaiRequestFailovers[key]; ok {
-		delete(entry.accounts, id)
-		if len(entry.accounts) == 0 {
-			delete(s.openaiRequestFailovers, key)
+	defer s.openaiRequestFailoverMu.Unlock()
+	if s.openaiRequestClaims == nil {
+		s.openaiRequestClaims = make(map[openAIRequestClaimKey]openAIRequestClaim)
+	}
+	now := time.Now()
+	k := openAIRequestClaimKey{key, id}
+	if now.Before(s.openaiRequestClaims[k].expiresAt) {
+		return false, nil
+	}
+	if len(s.openaiRequestClaims) >= openAIRequestFailoverMaxEntries {
+		for k, v := range s.openaiRequestClaims {
+			if !now.Before(v.expiresAt) {
+				delete(s.openaiRequestClaims, k)
+			}
+		}
+		if len(s.openaiRequestClaims) >= openAIRequestFailoverMaxEntries {
+			return false, errors.New("request reservation journal is full")
 		}
 	}
-	s.openaiRequestFailoverMu.Unlock()
+	s.openaiRequestClaims[k] = openAIRequestClaim{owner, now.Add(openAIRequestFailoverTTL)}
+	return true, nil
+}
+
+func (s *OpenAIGatewayService) finishOpenAIRequestAttempt(ctx context.Context, r *OpenAIRequestRotation, id int64, failed bool) {
 	if cache, ok := s.cache.(OpenAIRequestFailoverCache); ok {
 		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if err := cache.ReleaseOpenAIRequestAccount(cacheCtx, key, id); err != nil {
-			logger.L().Warn("openai.request_failover_cache_release_failed", zap.Int64("account_id", id), zap.Error(err))
+		if err := cache.FinishOpenAIRequestAccount(cacheCtx, r.key, id, r.owner, failed, openAIRequestFailoverTTL); err != nil {
+			logger.L().Warn("openai.request_failover_cache_finish_failed", zap.Int64("account_id", id), zap.Error(err))
 		}
+		return
+	}
+	s.openaiRequestFailoverMu.Lock()
+	defer s.openaiRequestFailoverMu.Unlock()
+	k := openAIRequestClaimKey{r.key, id}
+	if claim := s.openaiRequestClaims[k]; r.owner == "" || claim.owner != r.owner || !time.Now().Before(claim.expiresAt) {
+		return
+	}
+	delete(s.openaiRequestClaims, k)
+	if failed {
+		s.rememberOpenAIRequestFailedAccountLocked(r.key, id)
 	}
 }
 
-func (s *OpenAIGatewayService) RememberOpenAIRequestFailure(c *gin.Context, key string, account *Account, err error, results ...*OpenAIForwardResult) {
+func (s *OpenAIGatewayService) RememberOpenAIRequestFailure(c *gin.Context, r *OpenAIRequestRotation, account *Account, err error, results ...*OpenAIForwardResult) {
 	var result *OpenAIForwardResult
 	if len(results) > 0 {
 		result = results[0]
 	}
-	s.recordAccountStability(c, account, result, err)
-	if s == nil || c == nil || c.Request == nil || key == "" || account == nil || !account.IsOpenAI() ||
-		c.Request.Context().Err() != nil {
+	// Pricing admission failed before dispatch, even if the caller is now gone.
+	if errors.Is(err, ErrModelPricingUnavailable) {
+		if s != nil && c != nil && c.Request != nil && r != nil && r.owner != "" && account != nil {
+			s.finishOpenAIRequestAttempt(c.Request.Context(), r, account.ID, false)
+		}
 		return
 	}
+	s.recordAccountStability(c, account, result, err)
+	if s == nil || c == nil || c.Request == nil || r == nil || r.key == "" || r.owner == "" || account == nil || !account.IsOpenAI() {
+		return
+	}
+	// A client disconnect alone says nothing about the upstream. Once the
+	// detached request has returned a definitive error, do not strand its
+	// reservation just because the downstream has gone away.
+	if c.Request.Context().Err() != nil {
+		var failure *UpstreamFailoverError
+		var image *OpenAIImagesUpstreamError
+		if errors.Is(err, ErrImageOutcomeUnknown) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		confirmed := errors.As(err, &failure) && failure.StatusCode >= 400 && !failure.transportOutcomeUnknown && !failure.ConnectionResetBeforeOutput && !openAIStreamTransportFailure(failure.ResponseBody)
+		if !confirmed && !(errors.As(err, &image) && image.StatusCode >= 400) {
+			return
+		}
+	}
 	if GetOpsCyberPolicy(c) != nil {
-		s.releaseOpenAIRequestAttempt(c.Request.Context(), key, account.ID)
+		s.finishOpenAIRequestAttempt(c.Request.Context(), r, account.ID, false)
 		return
 	}
 	var failover *UpstreamFailoverError
@@ -253,16 +321,11 @@ func (s *OpenAIGatewayService) RememberOpenAIRequestFailure(c *gin.Context, key 
 			}
 		}
 	}
-	if !upstreamFailure {
-		s.releaseOpenAIRequestAttempt(c.Request.Context(), key, account.ID)
-		return
-	}
-	s.rememberOpenAIRequestFailedAccount(c.Request.Context(), key, account.ID)
+	s.finishOpenAIRequestAttempt(c.Request.Context(), r, account.ID, upstreamFailure)
 }
 
-func (s *OpenAIGatewayService) rememberOpenAIRequestFailedAccount(ctx context.Context, key string, id int64) {
+func (s *OpenAIGatewayService) rememberOpenAIRequestFailedAccountLocked(key string, id int64) {
 	now := time.Now()
-	s.openaiRequestFailoverMu.Lock()
 	if s.openaiRequestFailovers == nil {
 		s.openaiRequestFailovers = make(map[string]openAIRequestFailoverEntry)
 	}
@@ -274,18 +337,9 @@ func (s *OpenAIGatewayService) rememberOpenAIRequestFailedAccount(ctx context.Co
 	entry.expiresAt = now.Add(openAIRequestFailoverTTL)
 	s.makeOpenAIRequestFailoverSpace(key, now)
 	s.openaiRequestFailovers[key] = entry
-	s.openaiRequestFailoverMu.Unlock()
-	if cache, ok := s.cache.(OpenAIRequestFailoverCache); ok {
-		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		if err := cache.AddOpenAIRequestFailedAccount(cacheCtx, key, id, openAIRequestFailoverTTL); err != nil {
-			logger.L().Warn("openai.request_failover_cache_write_failed", zap.Int64("account_id", id), zap.Error(err))
-		}
-	}
 }
 
-// Caller holds openaiRequestFailoverMu. Redis remains the shared authority;
-// this bound only limits the local fallback retained during cache outages.
+// Caller holds openaiRequestFailoverMu. Only evict preference history, never claims.
 func (s *OpenAIGatewayService) makeOpenAIRequestFailoverSpace(key string, now time.Time) {
 	if _, exists := s.openaiRequestFailovers[key]; !exists && len(s.openaiRequestFailovers) >= openAIRequestFailoverMaxEntries {
 		oldestKey := ""

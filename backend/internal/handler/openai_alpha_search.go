@@ -125,11 +125,12 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 	sessionHash := h.gatewayService.GenerateSessionHashWithFallback(c, nil, searchID)
 	profitVetoCount := 0
 	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, requestedModel, sessionHash, c.Request.URL.Path, body)
-	failedAccountIDs, journalErr := h.gatewayService.OpenAIRequestFailedAccounts(c.Request.Context(), requestFailoverKey)
+	rotation, journalErr := h.gatewayService.NewOpenAIRequestRotation(c.Request.Context(), requestFailoverKey)
 	if journalErr != nil {
 		h.errorResponse(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later")
 		return
 	}
+	failedAccountIDs := rotation.Excluded
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	switchCount := 0
@@ -156,6 +157,9 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			false,
 			service.PlatformOpenAI,
 		)
+		if rotation.RetrySelection(c.Request.Context(), selection, err) {
+			continue
+		}
 		if err != nil || selection == nil || selection.Account == nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai_alpha_search.account_select_aborted_client_disconnected", zap.Error(err))
@@ -194,7 +198,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
-		claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(c.Request.Context(), requestFailoverKey, account)
+		claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(c.Request.Context(), rotation, account)
 		if journalErr != nil || !claimed {
 			if accountRelease != nil {
 				accountRelease()
@@ -216,7 +220,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAlphaSearch(c.Request.Context(), c, account, forwardBody)
 		}()
-		h.gatewayService.RememberOpenAIRequestFailure(c, requestFailoverKey, account, err, result)
+		h.gatewayService.RememberOpenAIRequestFailure(c, rotation, account, err, result)
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {
@@ -278,7 +282,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 				continue
 			}
 		}
-		h.gatewayService.RecordOpenAIAccountSwitch()
+
 		failedAccountIDs[account.ID] = struct{}{}
 		lastFailoverErr = failoverErr
 		if switchCount >= h.maxAccountSwitches {
@@ -295,7 +299,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			zap.Int("upstream_status", failoverErr.StatusCode),
 			zap.Int("switch_count", switchCount),
 		}, failoverErr)
-		reqLog.Warn("openai_alpha_search.upstream_failover_switching", switchFields...)
+		reqLog.Warn("openai_alpha_search.upstream_failover_searching", switchFields...)
 	}
 }
 

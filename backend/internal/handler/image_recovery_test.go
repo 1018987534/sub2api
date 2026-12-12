@@ -105,6 +105,7 @@ func TestImageRecoveryConnectedTimeoutAndParameters(t *testing.T) {
 	h, usage := recoveryHandler(t, u)
 	for i, seed := range []string{"1", "1", "2"} {
 		c, rec := recoveryRequest(t, context.Background(), 0, "seed", seed)
+		c.Request.Header.Set("Idempotency-Key", "same-paid-operation")
 		h.Images(c)
 		require.Equal(t, 504, rec.Code, rec.Body.String())
 		require.Contains(t, rec.Body.String(), "image_upstream_timeout")
@@ -116,17 +117,12 @@ func TestImageRecoveryConnectedTimeoutAndParameters(t *testing.T) {
 func TestImageRecoveryExhaustedAccounts(t *testing.T) {
 	u := &recoveryUpstream{status: 500, body: `{"error":{"message":"failed"}}`}
 	h, usage := recoveryHandler(t, u)
-	h.maxAccountSwitches = 0
 	for i := range 4 {
 		c, rec := recoveryRequest(t, context.Background(), 0)
 		h.Images(c)
-		if i >= 2 {
-			require.Equal(t, 503, rec.Code, rec.Body.String())
-			require.Contains(t, rec.Body.String(), "image_previous_failure")
-			require.NotEmpty(t, rec.Header().Get("Retry-After"))
-		}
+		require.Equal(t, 502, rec.Code, rec.Body.String())
+		require.EqualValues(t, 2+i, u.calls.Load(), "first request tries each account once, fresh retries get one eligible route")
 	}
-	require.EqualValues(t, 2, u.calls.Load())
 	require.Empty(t, usage)
 }
 
@@ -172,6 +168,7 @@ func TestImageRecoveryDisconnectDuringGeneration(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			first, _ := recoveryRequest(t, ctx, 0)
+			first.Request.Header.Set("Idempotency-Key", "same-paid-operation")
 			done := make(chan int, 1)
 			go func() { h.Images(first); done <- first.Writer.Status() }()
 			select {
@@ -181,6 +178,7 @@ func TestImageRecoveryDisconnectDuringGeneration(t *testing.T) {
 			}
 			cancel()
 			dup, d := recoveryRequest(t, context.Background(), 0)
+			dup.Request.Header.Set("Idempotency-Key", "same-paid-operation")
 			h.Images(dup)
 			require.Equal(t, 409, d.Code)
 			require.Equal(t, "3", d.Header().Get("Retry-After"))
@@ -196,6 +194,7 @@ func TestImageRecoveryDisconnectDuringGeneration(t *testing.T) {
 			}
 			for range 2 {
 				retry, out := recoveryRequest(t, context.Background(), 0)
+				retry.Request.Header.Set("Idempotency-Key", "same-paid-operation")
 				h.Images(retry)
 				require.Equal(t, tc.replay, out.Code, out.Body.String())
 				if tc.code == "" {
@@ -293,4 +292,155 @@ func TestImageRecoveryAsyncRetryReusesTask(t *testing.T) {
 	stored, err := store.Get(context.Background(), id)
 	require.NoError(t, err)
 	require.Empty(t, stored.Result)
+}
+
+// Mirror the repository write so a network cooldown remains a hard gate,
+// independently of the previous request's account preference.
+func (r openAIImagesSizeRoutingAccountRepo) SetTempUnschedulable(_ context.Context, id int64, until time.Time, reason string) error {
+	for i := range r.accounts {
+		if r.accounts[i].ID == id {
+			r.accounts[i].TempUnschedulableUntil = &until
+			r.accounts[i].TempUnschedulableReason = reason
+			return nil
+		}
+	}
+	return service.ErrNoAvailableAccounts
+}
+
+func TestImageRecoveryLastEligibleAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		second bool
+		stream bool
+		mode   string
+		want   int64
+	}{
+		{"single", false, false, "500", 1}, {"connection refused", false, false, "connect", 1},
+		{"rate limited backup", true, false, "limited", 1}, {"paused backup", true, false, "paused", 1},
+		{"unsupported size", true, false, "size", 1}, {"blacklisted backup", true, false, "blocked", 1},
+		{"eligible backup", true, false, "500", 2}, {"stream", false, true, "500", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accounts := []service.Account{newPinnedCodexAccount(1, service.StatusActive, true, false)}
+			if tc.second {
+				accounts = append(accounts, newPinnedCodexAccount(2, service.StatusActive, tc.mode != "paused", tc.mode == "limited"))
+			}
+			for i := range accounts {
+				accounts[i].Concurrency = 0
+			}
+			if tc.mode == "size" {
+				accounts[1].Extra = map[string]any{service.AccountExtraOpenAIImageSizeTiers: []any{"1K"}}
+			}
+			u := &requestFailoverAuxiliaryUpstream{successAccount: 99, successBody: recoveryResult, failureMode: tc.mode}
+			h := newOpenAIImagesSizeRoutingTestHandler(t, accounts, u)
+			h.maxAccountSwitches = 0
+			ctx := context.Background()
+			if tc.mode == "blocked" {
+				ctx = service.WithUserAccountBlacklist(ctx, []int64{2})
+			}
+			invoke := func(ctx context.Context) *httptest.ResponseRecorder {
+				fields := []string{"size", "3840x2160"}
+				if tc.stream {
+					fields = append(fields, "stream", "true")
+				}
+				c, out := recoveryRequest(t, ctx, 0, fields...)
+				h.Images(c)
+				return out
+			}
+			first := invoke(ctx)
+			require.Equal(t, http.StatusBadGateway, first.Code, first.Body.String())
+			require.Equal(t, []int64{1}, u.calls)
+			u.successAccount = tc.want
+			if tc.mode == "connect" {
+				require.NotNil(t, accounts[0].TempUnschedulableUntil)
+				require.True(t, time.Now().Before(*accounts[0].TempUnschedulableUntil))
+				duringCooldown := invoke(ctx)
+				require.GreaterOrEqual(t, duringCooldown.Code, 400)
+				require.NotContains(t, duringCooldown.Body.String(), "image_outcome_unknown")
+				require.Equal(t, []int64{1}, u.calls)
+				accounts[0].TempUnschedulableUntil = nil
+				accounts[0].TempUnschedulableReason = ""
+			}
+			if tc.mode == "blocked" {
+				out := invoke(service.WithUserAccountBlacklist(ctx, []int64{1, 2}))
+				require.GreaterOrEqual(t, out.Code, 400)
+				require.Len(t, u.calls, 1)
+			}
+			out := invoke(ctx)
+			require.Equal(t, 200, out.Code, out.Body.String())
+			require.Equal(t, []int64{1, tc.want}, u.calls)
+		})
+	}
+}
+
+func TestImageRecoveryUnkeyedRetryAfterTerminal504(t *testing.T) {
+	for _, backup := range []bool{false, true} {
+		a := newPinnedCodexAccount(1, service.StatusActive, true, false)
+		a.Concurrency = 0
+		accounts := []service.Account{a}
+		if backup {
+			b := a
+			b.ID = 2
+			b.Priority = 2
+			accounts = append(accounts, b)
+		}
+		u := &recoveryUpstream{status: 504, body: `{"error":{"message":"gateway timeout"}}`}
+		h := newOpenAIImagesSizeRoutingTestHandler(t, accounts, u)
+		c, out := recoveryRequest(t, context.Background(), 0)
+		h.Images(c)
+		require.Equal(t, 504, out.Code)
+		require.EqualValues(t, 1, u.calls.Load(), "no automatic paid replay")
+		u.status = 200
+		u.body = recoveryResult
+		c, out = recoveryRequest(t, context.Background(), 0)
+		h.Images(c)
+		require.Equal(t, 200, out.Code, out.Body.String())
+		require.EqualValues(t, 2, u.calls.Load())
+	}
+}
+
+func TestImageRecoveryAsyncNewAttemptAfterDefinitiveFailure(t *testing.T) {
+	a := newPinnedCodexAccount(1, service.StatusActive, true, false)
+	a.Concurrency = 0
+	u := &recoveryUpstream{status: 500, body: `{"error":{"message":"failed"}}`}
+	h := newOpenAIImagesSizeRoutingTestHandler(t, []service.Account{a}, u)
+	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+	tasks := service.NewImageTaskServiceBrowserMemory(store, time.Hour, time.Minute)
+	async := NewAsyncImageHandler(tasks, h)
+	ctx := context.Background()
+	owner := service.ImageTaskOwner{UserID: 100, APIKeyID: 99}
+	submit := func() string {
+		c, out := recoveryRequest(t, ctx, 0)
+		c.Request.URL.Path += "/async"
+		async.Submit(c)
+		require.Equal(t, 202, out.Code, out.Body.String())
+		id := gjson.GetBytes(out.Body.Bytes(), "task_id").String()
+		require.NotEmpty(t, id)
+		return id
+	}
+	wait := func(id, status string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			task, err := tasks.GetMetadata(ctx, owner, id)
+			return err == nil && task.Status == status
+		}, 2*time.Second, 10*time.Millisecond)
+	}
+	first := submit()
+	wait(first, service.ImageTaskStatusFailed)
+	require.EqualValues(t, 1, u.calls.Load())
+	u.status, u.body = 200, recoveryResult
+	var second string
+	// The old task becomes pollable just before its owner releases the lease.
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		second = submit()
+		if second != first {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.NotEqual(t, first, second)
+	wait(second, service.ImageTaskStatusCompleted)
+	wait(first, service.ImageTaskStatusFailed)
+	require.Equal(t, second, submit())
+	require.EqualValues(t, 2, u.calls.Load())
 }

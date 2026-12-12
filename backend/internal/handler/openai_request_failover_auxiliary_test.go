@@ -123,3 +123,26 @@ func TestOpenAIRequestFailoverAuxiliaryEntrypoints(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAIRequestFailoverSingleAlphaSearch(t *testing.T) {
+	a := newPinnedCodexAccount(1, service.StatusActive, true, false)
+	a.Concurrency = 0
+	u := &requestFailoverAuxiliaryUpstream{successAccount: 99, successBody: alphaSearchSuccess}
+	h := newOpenAIImagesSizeRoutingTestHandler(t, []service.Account{a}, u)
+	for i := range 2 {
+		c, out, _ := newOpenAIPassthroughKeepaliveContext(t)
+		c.Request.URL.Path = "/v1/alpha/search"
+		c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-5.6-sol","commands":{"search_query":[{"q":"news"}]}}`))
+		if i == 1 {
+			u.successAccount = 1
+		}
+		h.AlphaSearch(c)
+		if i == 0 {
+			require.GreaterOrEqual(t, out.Code, 400)
+			require.Len(t, u.calls, 1)
+		} else {
+			require.Equal(t, 200, out.Code, out.Body.String())
+		}
+	}
+	require.Equal(t, []int64{1, 1}, u.calls)
+}

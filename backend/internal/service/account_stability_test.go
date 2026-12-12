@@ -93,7 +93,7 @@ func TestAccountStabilityForwardOutcomes(t *testing.T) {
 			cache := &stabilityMemoryCache{}
 			svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{firstTokenLatencyStatsCache: cache}}
 			c, _ := newNonStreamingFailoverContext(t)
-			svc.RememberOpenAIRequestFailure(c, "round", &Account{ID: 1, Platform: PlatformOpenAI}, tc.err, tc.result)
+			svc.RememberOpenAIRequestFailure(c, nil, &Account{ID: 1, Platform: PlatformOpenAI}, tc.err, tc.result)
 			require.Equal(t, []AccountStabilityOutcome{tc.want}, cache.records)
 		})
 	}
@@ -115,7 +115,7 @@ func TestAccountStabilityInBandFailureCannotBecomeSuccess(t *testing.T) {
 			c, _ := newNonStreamingFailoverContext(t)
 			tc.signal.AccountID = 1
 			c.Set(OpsStreamErrorKey, tc.signal)
-			svc.RememberOpenAIRequestFailure(c, "round", &Account{ID: 1, Platform: PlatformOpenAI}, nil, &OpenAIForwardResult{})
+			svc.RememberOpenAIRequestFailure(c, nil, &Account{ID: 1, Platform: PlatformOpenAI}, nil, &OpenAIForwardResult{})
 			require.Equal(t, []AccountStabilityOutcome{tc.want}, cache.records)
 		})
 	}
@@ -179,10 +179,10 @@ func TestAccountStabilityWSErrorBeforeDownstreamWrite(t *testing.T) {
 			account := &Account{ID: 1, Platform: PlatformOpenAI}
 			BeginAccountStabilityTurn(c, 1)
 			rememberAccountStabilityWSError(c, account, []byte(`{"type":"response.failed","response":{"error":{"code":"`+tc.code+`","message":"rejected"}}}`))
-			svc.RememberOpenAIRequestFailure(c, "round", account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.failed"})
+			svc.RememberOpenAIRequestFailure(c, nil, account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.failed"})
 			require.Equal(t, tc.want, cache.records[0])
 			BeginAccountStabilityTurn(c, 2)
-			svc.RememberOpenAIRequestFailure(c, "round", account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"})
+			svc.RememberOpenAIRequestFailure(c, nil, account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"})
 			require.Equal(t, AccountStabilitySuccess, cache.records[1])
 		})
 	}
@@ -194,14 +194,14 @@ func TestAccountStabilityFailureAfterOutputAndWSTurnIsolation(t *testing.T) {
 	c, _ := newNonStreamingFailoverContext(t)
 	BeginAccountStabilityTurn(c, 1)
 	c.Set(OpsUpstreamErrorsKey, []*OpsUpstreamErrorEvent{{AccountID: 1, Kind: openAIStreamFailedAfterOutputKind, UpstreamStatusCode: 200, Message: "Upstream temporarily unavailable"}})
-	svc.RememberOpenAIRequestFailure(c, "round", account, errors.New("upstream response failed"), &OpenAIForwardResult{})
+	svc.RememberOpenAIRequestFailure(c, nil, account, errors.New("upstream response failed"), &OpenAIForwardResult{})
 	require.Equal(t, AccountStabilityFailure, cache.records[0])
 	BeginAccountStabilityTurn(c, 2)
-	svc.RememberOpenAIRequestFailure(c, "round", account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"})
+	svc.RememberOpenAIRequestFailure(c, nil, account, nil, &OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"})
 	require.Equal(t, AccountStabilitySuccess, cache.records[1])
 	require.Len(t, cache.outcomes, 2)
 	FinishAccountStabilityTurn(c, 3)
-	svc.RememberOpenAIRequestFailure(c, "round", account, wrapOpenAIWSIngressTurnError("idle_timeout", errors.New("client websocket idle timeout"), false))
+	svc.RememberOpenAIRequestFailure(c, nil, account, wrapOpenAIWSIngressTurnError("idle_timeout", errors.New("client websocket idle timeout"), false))
 	require.Equal(t, AccountStabilityExcluded, cache.records[2])
 	require.Len(t, cache.outcomes, 3, "idle close must not correct the preceding success")
 }
