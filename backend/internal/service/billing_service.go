@@ -617,8 +617,8 @@ func (s *BillingService) initFallbackPricing() {
 		LongContextOutputMultiplier:        1.5,
 	}
 
-	// GPT-6.2 official prices; keep fallback-only and remote-catalog paths identical.
-	for model, card := range map[string]*LiteLLMModelPricing{"gpt-6.2-sol": openAIGPT62SolFallbackPricing, "gpt-6.2-astra": openAIGPT62AstraFallbackPricing} {
+	// GPT-6.2 reference cards and GPT-6.3 retail fallback share both lookup paths.
+	for model, card := range map[string]*LiteLLMModelPricing{"gpt-6.3-astra": openAIGPT63AstraFallbackPricing, "gpt-6.2-sol": openAIGPT62SolFallbackPricing, "gpt-6.2-astra": openAIGPT62AstraFallbackPricing} {
 		s.fallbackPrices[model] = &ModelPricing{
 			InputPricePerToken: card.InputCostPerToken, InputPricePerTokenPriority: card.InputCostPerTokenPriority,
 			OutputPricePerToken: card.OutputCostPerToken, OutputPricePerTokenPriority: card.OutputCostPerTokenPriority,
@@ -1504,7 +1504,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// OpenAI（GPT-5 / Codex 族）：仅匹配已知型号，避免未知 OpenAI 型号误计价。
 	if normalized := normalizeKnownOpenAICodexModel(modelLower); normalized != "" {
 		switch normalized {
-		case "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
+		case "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
 			return s.fallbackPrices[normalized]
 		case "gpt-6-astra":
 			return s.fallbackPrices["gpt-6-astra"]
@@ -2411,7 +2411,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 // 档的模型（如 gpt-5.5-pro、gpt-5.4-mini/nano）返回 0。
 func openAIModelFastPricingRatio(normalized string) float64 {
 	switch normalized {
-	case "gpt-5.4", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
+	case "gpt-5.4", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna":
 		return 2.0
 	case "gpt-5.5":
 		return 2.5

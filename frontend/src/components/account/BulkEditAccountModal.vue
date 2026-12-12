@@ -179,6 +179,10 @@
       </div>
 
       <!-- OpenAI API long-context billing -->
+      <div v-if="allOpenAIPassthroughCapable" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <label class="flex items-center gap-2"><input v-model="enableOpenAIUpstreamLongContextBilling" type="checkbox" data-testid="bulk-apply-upstream-long-context" />{{ t('admin.accounts.openai.upstreamLongContextBilling') }}</label>
+        <label class="mt-2 flex items-center gap-2"><input v-model="openAIUpstreamLongContextBillingEnabled" :disabled="!enableOpenAIUpstreamLongContextBilling" type="checkbox" data-testid="openai-upstream-long-context-billing-checkbox" />{{ t('admin.accounts.openai.upstreamLongContextBillingDesc') }}</label>
+      </div>
       <div
         v-if="allOpenAIPassthroughCapable"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
@@ -1758,6 +1762,8 @@ const enableOpenAIPassthrough = ref(false)
 const enableOpenAIPassthroughModelFilter = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
+const enableOpenAIUpstreamLongContextBilling = ref(false)
+const openAIUpstreamLongContextBillingEnabled = ref(true)
 const enableOpenAIImageSizeTiers = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
 const enableOpenAIResponsesMode = ref(false)
@@ -2106,6 +2112,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.openai_responses_flatten_namespaces = openaiFlattenNamespacesEnabled.value
   }
 
+  if (enableOpenAIUpstreamLongContextBilling.value && allOpenAIPassthroughCapable.value) {
+    ensureExtra().openai_upstream_long_context_billing_enabled = openAIUpstreamLongContextBillingEnabled.value
+  }
+
   if (applyOpenAILongContextBilling) {
     const extra = ensureExtra()
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
@@ -2330,6 +2340,7 @@ const handleSubmit = async () => {
     (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
     enableOpenAIFlattenNamespaces.value ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
+    (enableOpenAIUpstreamLongContextBilling.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value) ||
     (enableOpenAIResponsesMode.value && allOpenAIAPIKey.value) ||
@@ -2496,6 +2507,8 @@ watch(
       enableOpenAIPassthroughModelFilter.value = false
       enableOpenAIFlattenNamespaces.value = false
       enableOpenAILongContextBilling.value = false
+      enableOpenAIUpstreamLongContextBilling.value = false
+      openAIUpstreamLongContextBillingEnabled.value = true
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIEndpointCapabilities.value = false
       enableOpenAIResponsesMode.value = false

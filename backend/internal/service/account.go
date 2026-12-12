@@ -94,6 +94,7 @@ type Account struct {
 type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
+const openAIUpstreamLongContextBillingEnabledKey = "openai_upstream_long_context_billing_enabled"
 
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
@@ -1581,6 +1582,23 @@ func (a *Account) SupportsAccountQuota() bool {
 
 func (a *Account) IsOpenAI() bool {
 	return a.Platform == PlatformOpenAI
+}
+
+// IsOpenAIUpstreamLongContextBillingEnabled is independent of customer pricing.
+// Missing/invalid values default to charged; preserve the old explicit API-key opt-out.
+func (a *Account) IsOpenAIUpstreamLongContextBillingEnabled() bool {
+	if a == nil || !a.IsOpenAI() {
+		return true
+	}
+	if enabled, ok := a.Extra[openAIUpstreamLongContextBillingEnabledKey].(bool); ok {
+		return enabled
+	}
+	if a.IsOpenAIApiKey() {
+		if exempt, ok := a.Extra["openai_gpt61_sol_long_context_exempt"].(bool); ok && exempt {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Account) IsOpenAILongContextBillingEnabled() bool {

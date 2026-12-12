@@ -75,6 +75,12 @@ var (
 		Mode:                                "chat",
 		SupportsPromptCaching:               true,
 	}
+	openAIGPT63AstraFallbackPricing = &LiteLLMModelPricing{
+		InputCostPerToken: 8e-6, OutputCostPerToken: 40e-6,
+		InputCostPerTokenPriority: 16e-6, OutputCostPerTokenPriority: 80e-6,
+		CacheCreationInputTokenCostExplicit: true, SupportsPromptCaching: true,
+		SupportsServiceTier: true, LiteLLMProvider: "openai", Mode: "chat",
+	}
 	openAIGPT62SolFallbackPricing   = newOpenAIGPT62FallbackPricing(2e-6, 10e-6, 0.1e-6)
 	openAIGPT62AstraFallbackPricing = newOpenAIGPT62FallbackPricing(8e-6, 40e-6, 0.4e-6)
 	openAIGPT61TerraFallbackPricing = &LiteLLMModelPricing{
@@ -1691,6 +1697,12 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 // 5. gpt-5.4* -> 业务静态兜底价
 // 6. 最终回退到 DefaultTestModel (gpt-5.1-codex)
 func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
+	if base := openai.GPT63ModelID(model); base != "" {
+		if pricing, ok := s.pricingData[base]; ok {
+			return pricing
+		}
+		return openAIGPT63AstraFallbackPricing
+	}
 	if base := openai.GPT62ModelID(model); base != "" {
 		if pricing, ok := s.pricingData[base]; ok {
 			return pricing

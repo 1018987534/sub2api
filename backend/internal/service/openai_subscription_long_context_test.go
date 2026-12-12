@@ -98,7 +98,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolSubscriptionLongContext(t *test
 								APIKey: apiKey, User: &User{ID: 2}, Account: account,
 							})
 							require.NoError(t, err)
-							wantLong := accountType == AccountTypeAPIKey && (accountEnabled || groupMode == "分组开启")
+							wantLong := accountEnabled || groupMode == "分组开启"
 							inputFactor, outputFactor, tierFactor := 1.0, 1.0, 1.0
 							if wantLong {
 								inputFactor, outputFactor = 2, 1.5
@@ -120,7 +120,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolSubscriptionLongContext(t *test
 							require.InDelta(t, wantTotal*1.1, userRepo.lastAmount, 1e-12)
 							if groupMode != "无分组" {
 								wantStats := 0.478 * tierFactor
-								if accountType == AccountTypeAPIKey && accountEnabled {
+								if accountEnabled {
 									wantStats = (0.458*2 + 0.02*1.5) * tierFactor
 								}
 								require.NotNil(t, log.AccountStatsCost)
@@ -143,10 +143,10 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolUsesCredentialAndUpstreamModel(
 		wantTotal  float64
 		wantLong   bool
 	}{
-		{name: "客户别名映射到目标", model: "custom", upstream: "gpt-6.1-sol", parentType: AccountTypeOAuth, wantTotal: 0.62},
+		{name: "客户别名映射到目标", model: "custom", upstream: "gpt-6.1-sol", parentType: AccountTypeOAuth, wantTotal: 1.23, wantLong: true},
 		{name: "请求目标映射到旧模型", model: "gpt-6.1-sol", upstream: "gpt-6-sol", parentType: AccountTypeOAuth, wantTotal: 1.23, wantLong: true},
 		{name: "其他订阅模型", model: "gpt-6-sol", parentType: AccountTypeOAuth, wantTotal: 1.23, wantLong: true},
-		{name: "订阅母账号", model: "gpt-6.1-sol", parentType: AccountTypeOAuth, wantTotal: 0.62},
+		{name: "订阅母账号", model: "gpt-6.1-sol", parentType: AccountTypeOAuth, wantTotal: 1.23, wantLong: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -209,7 +209,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolLongContextBoundary(t *testing.
 						Extra: map[string]any{openAILongContextBillingEnabledKey: true, "openai_gpt61_sol_long_context_exempt": false}},
 				})
 				require.NoError(t, err)
-				wantLong := accountType == AccountTypeAPIKey && totalInput > 272000
+				wantLong := totalInput > 272000
 				wantInput, wantOutput := float64(totalInput)*2e-6, 0.01
 				if wantLong {
 					wantInput *= 2
@@ -252,7 +252,7 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolAPIKeyExemption(t *testing.T) {
 							Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: extra},
 						})
 						require.NoError(t, err)
-						wantLong := exempt != true && (accountEnabled || groupEnabled)
+						wantLong := accountEnabled || groupEnabled
 						wantTotal := 0.478
 						if wantLong {
 							wantTotal = 0.946
@@ -290,14 +290,14 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolExemptionSurvivesRepricing(t *t
 		ChannelUsageFields: ChannelUsageFields{BillingModelSource: BillingModelSourceResponse},
 	})
 	require.NoError(t, err)
-	// 响应模型改用较低的缓存价；免费 Fast 再按标准档扣款，两次重算均须保留豁免。
-	const standardCost = 220000*2e-6 + 80000*0.1e-6 + 2000*10e-6
-	require.InDelta(t, standardCost*2, usageRepo.lastLog.TotalCost, 1e-12)
+	// Free Fast retains customer long-context prices; account cost follows its own switch.
+	const standardCost = 220000*2e-6*2 + 80000*0.2e-6*2 + 2000*10e-6*1.5
+	require.InDelta(t, standardCost, usageRepo.lastLog.TotalCost, 1e-12)
 	require.InDelta(t, standardCost*1.1, usageRepo.lastLog.ActualCost, 1e-12)
 	require.InDelta(t, standardCost*1.1, userRepo.lastAmount, 1e-12)
-	require.False(t, usageRepo.lastLog.LongContextBillingApplied)
+	require.True(t, usageRepo.lastLog.LongContextBillingApplied)
 	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-	require.InDelta(t, standardCost*2, *usageRepo.lastLog.AccountStatsCost, 1e-12)
+	require.InDelta(t, 220000*2e-6*2+80000*0.1e-6*2+2000*10e-6*1.5, *usageRepo.lastLog.AccountStatsCost, 1e-12)
 }
 
 func TestOpenAIGatewayServiceRecordUsage_GPT61TerraLongContextBoundary(t *testing.T) {

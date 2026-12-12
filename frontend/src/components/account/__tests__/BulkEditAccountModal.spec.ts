@@ -462,6 +462,18 @@ describe('BulkEditAccountModal', () => {
     expect(oauth.find('#bulk-edit-openai-responses-mode-enabled').exists()).toBe(false)
   })
 
+  it('上游长上下文默认勾选，只有显式启用批改才提交且不改客户开关', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
+    const checkbox = wrapper.get('[data-testid="openai-upstream-long-context-billing-checkbox"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+    expect((checkbox.element as HTMLInputElement).disabled).toBe(true)
+    await wrapper.get('[data-testid="bulk-apply-upstream-long-context"]').setValue(true)
+    await checkbox.setValue(false)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenLastCalledWith([1, 2], { extra: { openai_upstream_long_context_billing_enabled: false } })
+  })
+
   it('长上下文设置独立启用并提交布尔值', async () => {
     const enabledWrapper = mountModal({
       selectedPlatforms: ['openai'],

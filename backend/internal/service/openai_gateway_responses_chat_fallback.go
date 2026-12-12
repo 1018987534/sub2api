@@ -24,6 +24,25 @@ import (
 
 const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
 
+func gpt63ResponsesHasAudioInput(body []byte) bool {
+	found := false
+	gjson.GetBytes(body, "input").ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").String() == "input_audio" {
+			found = true
+			return false
+		}
+		item.Get("content").ForEach(func(_, part gjson.Result) bool {
+			if part.Get("type").String() == "input_audio" {
+				found = true
+				return false
+			}
+			return true
+		})
+		return !found
+	})
+	return found
+}
+
 // An upstream gateway may return the same account-local capability error that
 // our local conversion guard emits. Read only its error envelope, not echoes.
 func openAIUpstreamResponsesToolsUnsupportedMessage(body []byte) string {
@@ -85,6 +104,14 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if openai.GPT63ModelID(upstreamModel) != "" && (gjson.GetBytes(body, "reasoning.experimental.persistent").Exists() || gpt63ResponsesHasAudioInput(body)) {
+		message := "gpt-6.3-astra requires native Responses for persistent reasoning and audio input; this account only supports Chat Completions"
+		if s.accountRepo != nil {
+			return nil, newOpenAIResponsesToolsUnsupportedFailover(message, nil, nil)
+		}
+		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", message)
+		return nil, errors.New(message)
+	}
 	if openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0 {
 		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
 		// A managed gateway can select another account. Do not commit an error or
@@ -125,7 +152,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	// 国产模型默认 effort 补充：需要 mappedModel 判定，推迟到 billingModel 算出之后。
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, billingModel)
 	chatReq.Model = upstreamModel
-	if openai.GPT62ModelID(upstreamModel) != "" {
+	if openai.IsGPT62Or63ModelSpelling(upstreamModel) {
 		chatReq.Temperature = nil
 		chatReq.TopP = nil
 	}

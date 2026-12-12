@@ -67,7 +67,7 @@ var customPlazaSeeds = []struct {
 	family string
 	models []customPlazaCatalogEntry
 }{
-	{"gpt", append(append(plazaModels("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra"),
+	{"gpt", append(append(plazaModels("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra"),
 		customPlazaCatalogEntry{id: "gpt-6", priceModel: "gpt-6-astra"}),
 		plazaModels("gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "codex-auto-review")...)},
 	{"claude", plazaModels("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",

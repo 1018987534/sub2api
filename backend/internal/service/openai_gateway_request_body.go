@@ -1807,7 +1807,7 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 }
 
 func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, error) {
-	if (!openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && openai.GPT62ModelID(model) == "") || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
+	if (!openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT62Or63ModelSpelling(model)) || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
 		return body, false, nil
 	}
 	out := body
@@ -1851,6 +1851,9 @@ func normalizeOpenAIResponsesReasoningMode(body []byte, model string) ([]byte, b
 		model = gjson.GetBytes(body, "model").String()
 	}
 	if isOpenAIGPT6Model(model) {
+		if err := validateGPT61CompatRequest(body, model); err != nil {
+			return body, false, err
+		}
 		return normalizeGPT6ResponsesSampling(body, model)
 	}
 	mode := gjson.GetBytes(body, "reasoning.mode")
@@ -3404,7 +3407,23 @@ func validateGPT61CompatRequest(body []byte, model string) error {
 }
 
 func validateGPT61RawEffort(body []byte, model string) error {
-	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" {
+	if openai.GPT63ModelID(model) != "" {
+		tier := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "service_tier").String()))
+		if tier == "ultrafast" || tier == "flex" {
+			return fmt.Errorf("gpt-6.3-astra does not support service_tier %q; use default or priority", tier)
+		}
+		if persistent := gjson.GetBytes(body, "reasoning.experimental.persistent"); persistent.Exists() {
+			if !persistent.IsObject() || persistent.Get("deadline").String() != "24h" {
+				return fmt.Errorf("gpt-6.3-astra persistent reasoning requires deadline 24h")
+			}
+			for _, key := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
+				if gjson.GetBytes(body, key).Exists() {
+					return fmt.Errorf("gpt-6.3-astra persistent reasoning requires reasoning effort to be omitted")
+				}
+			}
+		}
+	}
+	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && !openai.IsGPT62Or63ModelSpelling(model) {
 		return nil
 	}
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {

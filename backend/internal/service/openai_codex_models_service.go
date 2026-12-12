@@ -588,6 +588,9 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 	case "gpt-6.2-astra":
 		metadata = openai.CodexGPT62AstraMetadata
 	}
+	if openai.GPT63ModelID(modelID) != "" {
+		metadata = openai.CodexGPT63AstraMetadata
+	}
 	if len(metadata) > 0 {
 		if err := json.Unmarshal(metadata, &descriptor); err != nil {
 			panic(err)
@@ -2225,6 +2228,7 @@ func CodexModelsManifestETag(body []byte) string {
 }
 
 var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
+	"gpt-6.3-astra": {},
 	"gpt-6.2-sol":   {},
 	"gpt-6.2-astra": {},
 	"gpt-6.1-terra": {},

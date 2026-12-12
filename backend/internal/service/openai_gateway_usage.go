@@ -341,6 +341,17 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	serviceTier := optionalStringValue(usageTier)
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
+	solCostModel := openAIUpstreamSolLongContextModel(result)
+	// These two Sol models keep the customer schedule, regardless of upstream cost.
+	if solCostModel {
+		modelLongContextExempt = false
+	}
+	accountCostLongContextExempt := modelLongContextExempt || (solCostModel && !billingAccount.IsOpenAIUpstreamLongContextBillingEnabled())
+	accountCostLongContextGate := longContextBillingGate
+	if solCostModel && accountCostLongContextExempt {
+		enabled := false
+		accountCostLongContextGate = &enabled
+	}
 	calculateCost := func(models []string, tier string) (*CostBreakdown, error) {
 		return s.calculateOpenAIRecordUsageCost(ctx, result, apiKey, models, multiplier,
 			imageMultiplier, videoMultiplier, baseMultiplier, tokens, tier, longContextBillingGate,
@@ -399,6 +410,24 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// An upstream response tier must not independently reprice this request;
 	// account rate multipliers and explicit account-stat pricing still apply below.
 	accountBaseCost := cost.TotalCost
+	if solCostModel && accountCostLongContextExempt {
+		// Reprice the final chosen customer SKU with only the model surcharge removed.
+		// Customer debit, displayed cost, chosen tier and multipliers remain untouched.
+		accountCostKey := apiKey
+		if apiKey != nil && apiKey.Group != nil {
+			keyCopy, groupCopy := *apiKey, *apiKey.Group
+			groupCopy.LongContextPricingEnabled = false
+			keyCopy.Group = &groupCopy
+			accountCostKey = &keyCopy
+		}
+		accountCostModels := append([]string{baselineBillingModel}, billingModels...)
+		accountCost, accountErr := s.calculateOpenAIRecordUsageCost(ctx, result, accountCostKey, accountCostModels, 1,
+			imageMultiplier, videoMultiplier, 1, tokens, customerTier, accountCostLongContextGate, accountCostLongContextExempt, pricingAt)
+		if accountErr != nil {
+			return fmt.Errorf("calculate upstream long-context cost: %w", accountErr)
+		}
+		accountBaseCost = accountCost.TotalCost
+	}
 	if billingAccount != nil && billingAccount.IsOpenAI() && (accountTier.Observed != "" || serviceTier != "") {
 		logServiceTierBillingResolution(ctx, billingAccount, result, accountTier, customerTier)
 	}
@@ -566,8 +595,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			tokens, accountBaseCost, customerTier, pricingAt,
-			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1,
+			accountStatsLongContextPricingEnabled(accountCostLongContextGate) && !accountCostLongContextExempt, 1,
 		)
+	}
+	if solCostModel && accountCostLongContextExempt && usageLog.AccountStatsCost == nil {
+		// Persist the upstream quote even when no account-stat channel is configured.
+		usageLog.AccountStatsCost = &accountBaseCost
 	}
 	if applyAccountImageCost(usageLog, account, result.ImageEndpoint, cost) {
 		accountBaseCost = *usageLog.AccountStatsCost
@@ -639,9 +672,17 @@ func openAILongContextBillingGate(account *Account) *bool {
 	return &enabled
 }
 
-// openAISubscriptionLongContextExempt 按实际凭据和最终发送模型判断订阅豁免。
-// GPT-6.1 Sol / Terra 的订阅请求不再收取模型长上下文附加费；API Key 仍使用 API 价卡。 API Key 可由账号显式开启豁免。
-// 使用发送模型，避免客户别名、渠道计费模型或响应模型计费切换改变上游订阅规则。
+// Match the actual sent Sol model for the account-only upstream cost option.
+func openAIUpstreamSolLongContextModel(result *OpenAIForwardResult) bool {
+	if result == nil {
+		return false
+	}
+	model := firstNonEmpty(result.UpstreamModel, result.Model)
+	return openai.IsGPT61SolModelSpelling(model) || openai.GPT62ModelID(model) == "gpt-6.2-sol"
+}
+
+// Other subscription models retain their existing exemption. RecordUsage applies
+// the independent customer/account policy above for GPT-6.1 Sol and GPT-6.2 Sol.
 func openAISubscriptionLongContextExempt(account *Account, result *OpenAIForwardResult) bool {
 	if account == nil || result == nil {
 		return false
@@ -657,7 +698,7 @@ func openAISubscriptionLongContextExempt(account *Account, result *OpenAIForward
 	if model == "" {
 		model = result.Model
 	}
-	return openai.GPT62ModelID(model) != "" || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model)
+	return openai.IsGPT62Or63ModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model)
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
