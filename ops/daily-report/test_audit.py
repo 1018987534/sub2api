@@ -11,6 +11,15 @@ spec.loader.exec_module(audit)
 
 
 class AuditTests(unittest.TestCase):
+    def test_default_retry_only_for_incomplete_cache_of_exact_window_and_config(self):
+        bills = {"cache_key": "same", "start": "START", "end": "END",
+                 "providers": [{"status": "collected"}, {"status": "unverified"}]}
+        self.assertTrue(audit.billing_cache_has_gaps(bills, "same", "START", "END"))
+        for key, start, end in [("other", "START", "END"), ("same", "OLD", "END"), ("same", "START", "OLD")]:
+            self.assertFalse(audit.billing_cache_has_gaps(bills, key, start, end))
+        bills["providers"][1]["status"] = "collected"
+        self.assertFalse(audit.billing_cache_has_gaps(bills, "same", "START", "END"))
+
     def fixture(self):
         local = {"id": 10, "user_id": 1, "group_id": 103, "account_id": 3, "request_id": "client:request-1", "created_at": "2026-12-10T08:00:00+08:00",
                  "model": "gpt-case", "input_tokens": 100, "output_tokens": 20, "actual_cost": "0.02"}

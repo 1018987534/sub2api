@@ -323,7 +323,7 @@ def reconcile(snapshots, bills, config):
     matches, findings, summaries = [], [], []
     matched_local = set()
     for p in bills["providers"]:
-        summary = {k: p.get(k) for k in ("name", "origin", "supplier_id", "account_ref", "adapter", "status", "reason", "session_action", "currency")}
+        summary = {k: p.get(k) for k in ("name", "origin", "supplier_id", "account_ref", "adapter", "status", "reason", "session_action", "auth_state", "currency")}
         summary.update(bills=len(p.get("rows", [])), matched=0, ambiguous=0, unmatched=0,
                        actual_cost=sum((daily.dec(r.get("actual_cost")) for r in p.get("rows", [])), ZERO),
                        balance_ledger_verified=False)
@@ -395,7 +395,7 @@ def reconcile(snapshots, bills, config):
     totals["aligned_api_key_usage_rows"] = len(aligned_api_usage)
     totals["skipped_no_log_accounts"] = sum(p["alignment_status"] == "skipped_no_logs" for p in summaries)
     totals["matched_api_request_percent"] = Decimal(len(matched_local)) * 100 / len(aligned_api_usage) if aligned_api_usage else ZERO
-    totals["time_alignment_policy"] = "昨天日界内，按各上游可查账单首末时间对齐本站；日志空则跳过、不报警；不跨日补凑"
+    totals["time_alignment_policy"] = "本次固定核查时段内，按各上游可查账单首末时间对齐本站；日志空则跳过、不报警；不跨日补凑"
     totals["account_overview"] = {"all_observed_accounts": len(account_analysis), "retained_api_key_accounts": len(scoped_accounts),
                                    "used_api_key_accounts": sum(a["usage_rows"] > 0 for a in scoped_accounts),
                                    "idle_api_key_accounts": sum(a["usage_rows"] == 0 for a in scoped_accounts),
@@ -468,7 +468,7 @@ def reconcile(snapshots, bills, config):
     for p in coverage:
         if set(p["reasons"]) & human_reasons:
             blockers.append({"id": "auth-" + str(p["supplier_id"]), "kind": "identity", "name": p["name"],
-                             "action": "在该上游完成本人验证，或确认精确登录账号与有效凭据", "evidence": "、".join(p["reasons"]),
+                             "action": "先用精确凭据恢复登录；实际遇到认证门时只处理受阻账号", "evidence": "、".join(p["reasons"]),
                              "resume": "身份验证通过后加密保存会话，仅补采该来源缺失账单"})
     if totals["historical_request_id_gap"]:
         blockers.append({"id": "confirm-request-id", "kind": "authorization", "name": "未来逐笔关联",
@@ -640,6 +640,11 @@ def report_html(result, dates, business):
     return body
 
 
+def billing_cache_has_gaps(bills, cache_key, start, end):
+    return bool(bills and bills.get("cache_key") == cache_key and bills.get("start") == start and bills.get("end") == end
+                and any(p.get("status") != "collected" for p in bills.get("providers", [])))
+
+
 def execute(args):
     project = Path(args.project_root).expanduser().resolve()
     output = project / "验证产物/Sub2API-每日调度与扣费报告/上游对账"
@@ -677,15 +682,17 @@ def execute(args):
         cache = output / (day + window_suffix + "-上游账单.json")
         cache_key = hashlib.sha256(daily.dump({"providers": providers, "start": start, "end": end, "config": config}).encode()).hexdigest()
         source_bills = daily.load(args.bills_input) if args.bills_input else daily.load(cache) if cache.is_file() else None
-        if args.bills_input and not args.retry_unverified:
+        retry_unverified = args.retry_unverified or (not args.bills_input and not args.refresh
+            and billing_cache_has_gaps(source_bills, cache_key, start, end))
+        if args.bills_input and not retry_unverified:
             bills = daily.load(args.bills_input)
-        elif cache.is_file() and not args.refresh and not args.retry_unverified and daily.load(cache).get("cache_key") == cache_key:
+        elif cache.is_file() and not args.refresh and not retry_unverified and daily.load(cache).get("cache_key") == cache_key:
             bills = daily.load(cache)
         else:
             pending = output / ".upstream-pending.json"
             checkpoint = output / (day + window_suffix + "-采集检查点.jsonl")
             resume = []
-            if args.retry_unverified and source_bills and source_bills.get("start") == start and source_bills.get("end") == end:
+            if retry_unverified and source_bills and source_bills.get("start") == start and source_bills.get("end") == end:
                 resume.extend([p for p in source_bills["providers"] if p["status"] == "collected"])
             if checkpoint.is_file():
                 lines = checkpoint.read_text().splitlines()
@@ -747,7 +754,7 @@ def execute(args):
                   "stability": {key: value for key, value in errors["stability"].items() if key != "causes"},
                   "image_specialist": {**{key: value for key, value in errors["image_specialist"].items() if key not in ("causes", "by_owner")},
                                        "by_owner": {key: value[:6] for key, value in errors["image_specialist"]["by_owner"].items()}},
-                  "unverified": [{k: p.get(k) for k in ("name", "origin", "reason")} for p in result["providers"] if p["status"] != "collected"]}
+                  "unverified": [{k: p.get(k) for k in ("name", "origin", "account_ref", "reason", "auth_state")} for p in result["providers"] if p["status"] != "collected"]}
         atomic_json(dest / "analysis.json", digest)
         manifest["analysis.json"] = hashlib.sha256((dest / "analysis.json").read_bytes()).hexdigest()
         atomic_json(dest / "manifest.json", manifest)

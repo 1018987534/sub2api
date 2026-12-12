@@ -101,8 +101,10 @@ async function exactVaultLogin(vault,origin,account,callback){
     await callback({username:account,password:values[0]});return{usable:true,matches:rows.length};
   },{scope:{kind:'login',origin,account}});
 }
-export async function getSession({origin,account,adapter,store,vault,httpCall=http,interactiveRequired=false}){
+export async function getSession({origin,account,adapter,store,vault,httpCall=http,interactiveRequired=false,loginHints={}}){
   const id=store.identity(origin,account,adapter),release=store.lock(id);
+  const state={cache:'missing',access:'missing',refresh:'not_attempted',login:'not_attempted',
+    captcha_configured:Boolean(loginHints.captcha_configured),agreement_configured:Boolean(loginHints.agreement_configured)};
   try{
     let saved=store.read(id);
     const verify=s=>{
@@ -110,18 +112,28 @@ export async function getSession({origin,account,adapter,store,vault,httpCall=ht
       if(!identityMatches(me,account))throw new SafeError('IDENTITY_MISMATCH');return me;
     };
     if(saved){
-      try{verify(saved);return{session:saved,action:'reused'};}catch(e){if(e.message!=='AUTH_EXPIRED')throw e;}
+      state.cache='present';
+      try{verify(saved);state.access='valid';return{session:saved,action:'reused',auth_state:state};}
+      catch(e){state.access=e.message==='AUTH_EXPIRED'?'expired':'verification_failed';if(e.message!=='AUTH_EXPIRED')throw e;}
       if(adapter==='sub2api'&&saved.refresh_token){
+        state.refresh='attempted';
         try{
           const f=payload(httpCall(origin,'/api/v1/auth/refresh',{method:'POST',body:{refresh_token:saved.refresh_token}}));
-          saved={...saved,...pick(f,['access_token','refresh_token','expires_in'])};verify(saved);store.write(id,saved);
-          return{session:saved,action:'refreshed'};
-        }catch(e){if(!['AUTH_EXPIRED','HTTP_400','HTTP_404'].includes(e.message))throw e;}
-      }
+          if(!f?.access_token)throw new SafeError('INVALID_REFRESH_RESPONSE');
+          saved={...saved,...pick(f,['access_token','refresh_token','expires_in'])};verify(saved);
+          saved.verified_at=new Date().toISOString();
+          if(Number(f.expires_in)>0)saved.expires_at=new Date(Date.now()+Number(f.expires_in)*1000).toISOString();
+          else delete saved.expires_at;
+          store.write(id,saved);state.refresh='succeeded';state.access='valid';
+          return{session:saved,action:'refreshed',auth_state:state};
+        }catch(e){state.refresh=['AUTH_EXPIRED','HTTP_400','HTTP_404'].includes(e.message)?'rejected':'failed';
+          if(!['AUTH_EXPIRED','HTTP_400','HTTP_404'].includes(e.message))throw e;}
+      }else state.refresh='unavailable';
     }
-    if(interactiveRequired)throw new SafeError('HUMAN_AUTH_REQUIRED');
+    if(interactiveRequired){state.login='interactive_required';throw new SafeError('HUMAN_AUTH_REQUIRED');}
     let result;
     const found=await exactVaultLogin(vault,origin,account,async({username,password})=>{
+      state.login='attempted';
       const reply=httpCall(origin,adapter==='sub2api'?'/api/v1/auth/login':'/api/user/login',{
         method:'POST',body:adapter==='sub2api'?{email:username,password}:{username,password}}),data=payload(reply);
       if(data?.require_2fa||data?.two_factor_required||data?.requires_2fa)throw new SafeError('HUMAN_AUTH_REQUIRED');
@@ -129,10 +141,14 @@ export async function getSession({origin,account,adapter,store,vault,httpCall=ht
       if(adapter==='sub2api'?!s.access_token:!s.cookie||!s.user_id)throw new SafeError('LOGIN_REJECTED_OR_HUMAN_AUTH');
       verify(s);s.verified_at=new Date().toISOString();
       if(s.expires_in)s.expires_at=new Date(Date.now()+Number(s.expires_in)*1000).toISOString();
-      store.write(id,s);result={session:s,action:'logged_in'};
+      store.write(id,s);state.login='succeeded';state.access='valid';result={session:s,action:'logged_in',auth_state:state};
     });
     if(!found.usable||!result)throw new SafeError(found.matches>1?'CREDENTIAL_AMBIGUOUS':'CREDENTIAL_MISSING');
     return result;
+  }catch(e){
+    if(state.login==='attempted')state.login=['HUMAN_AUTH_REQUIRED','HUMAN_AUTH_OR_FORBIDDEN','LOGIN_REJECTED_OR_HUMAN_AUTH'].includes(e.message)?'challenge_or_refusal':'rejected';
+    if(e instanceof SafeError)e.auth_state={...state};
+    throw e;
   }finally{release();}
 }
 export function readSub2(origin,session,start,end,call=http){
@@ -188,13 +204,15 @@ async function accountsFor(vault,origin){
   },{scope:{kind:'login',origin}});
 }
 export async function collectProviders(input,{vault,store=new SessionStore(),call=http,progress=()=>{},checkpoint=()=>{}}){
-  const results=[];
+  const results=[],plans=[];
+  // Finish session recovery for every source before downloading any missing bills.
   for(const provider of input.providers){
-    let origin,adapter,status,interactiveRequired=false;
+    let origin,adapter,status,loginHints={};
     try{
       origin=originOf(provider.origin);
       try{const b=call(origin,'/api/v1/settings/public').data;if(b.code===0&&b.data){adapter='sub2api';
-        interactiveRequired=Boolean(b.data.turnstile_enabled||b.data.tencent_captcha_enabled||b.data.aliyun_captcha_enabled||b.data.login_agreement_enabled);}}
+        loginHints={captcha_configured:Boolean(b.data.turnstile_enabled||b.data.tencent_captcha_enabled||b.data.aliyun_captcha_enabled),
+          agreement_configured:Boolean(b.data.login_agreement_enabled)};}}
       catch(e){if(e.message==='NETWORK_UNAVAILABLE')throw e;}
       if(!adapter){const b=call(origin,'/api/status').data;if(b.success===true&&b.data){adapter='newapi';status=b.data;}}
       if(!adapter)throw new SafeError('UNSUPPORTED_BILLING_API');
@@ -207,14 +225,27 @@ export async function collectProviders(input,{vault,store=new SessionStore(),cal
         const cached=input.resume?.find(x=>x.origin===origin&&x.account_ref===ref&&x.status==='collected');
         if(cached){results.push({...cached,session_action:'cached_bills'});continue;}
         try{
-          const{session,action}=await getSession({origin,account,adapter,store,vault,httpCall:call,interactiveRequired});
-          const bill=adapter==='sub2api'?readSub2(origin,session,input.start,input.end,call):readNewApi(origin,session,input.start,input.end,status,call);
-          results.push({...provider,adapter,account_ref:ref,status:'collected',session_action:action,...bill});
-        }catch(e){results.push({...provider,adapter,account_ref:ref,status:'unverified',reason:e instanceof SafeError?e.message:'CREDENTIAL_FLOW_FAILED',rows:[]});}
+          // Public configuration is a hint, not evidence of an actual challenge.
+          // A normal login is attempted once; an actual challenge/refusal stops it.
+          const{session,action,auth_state}=await getSession({origin,account,adapter,store,vault,httpCall:call,loginHints});
+          const index=results.length;
+          results.push({...provider,adapter,account_ref:ref,status:'session_ready',session_action:action,auth_state,rows:[]});
+          plans.push({index,origin,adapter,session,status});
+        }catch(e){results.push({...provider,adapter,account_ref:ref,status:'unverified',reason:e instanceof SafeError?e.message:'CREDENTIAL_FLOW_FAILED',auth_state:e.auth_state??null,rows:[]});}
       }
     }catch(e){results.push({...provider,status:'unverified',reason:e instanceof SafeError?e.message:'CREDENTIAL_FLOW_FAILED',rows:[]});}
+    progress({origin:provider.origin,phase:'sessions',status:results.filter(x=>x.origin===provider.origin).map(x=>x.status)});
+  }
+  for(const provider of input.providers){
+    for(const plan of plans.filter(x=>x.origin===provider.origin)){
+      const {index,origin,adapter,session,status}=plan;
+      try{
+        const bill=adapter==='sub2api'?readSub2(origin,session,input.start,input.end,call):readNewApi(origin,session,input.start,input.end,status,call);
+        results[index]={...results[index],status:'collected',...bill};
+      }catch(e){results[index]={...results[index],status:'unverified',reason:e instanceof SafeError?e.message:'BILLING_COLLECTION_FAILED',rows:[]};}
+    }
     checkpoint(results.filter(x=>x.origin===provider.origin));
-    progress({origin:provider.origin,status:results.filter(x=>x.origin===provider.origin).map(x=>x.status),bill_rows:results.filter(x=>x.origin===provider.origin).reduce((n,x)=>n+x.rows.length,0)});
+    progress({origin:provider.origin,phase:'bills',status:results.filter(x=>x.origin===provider.origin).map(x=>x.status),bill_rows:results.filter(x=>x.origin===provider.origin).reduce((n,x)=>n+x.rows.length,0)});
   }
   return{version:1,start:input.start,end:input.end,collected_at:new Date().toISOString(),providers:results};
 }
