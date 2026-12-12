@@ -131,6 +131,8 @@ func rejectGeminiAccountOnAnthropicChain(account *Account) error {
 }
 
 func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, parsed *ParsedRequest) (result *ForwardResult, err error) {
+	ctx, observeSchedule := s.rateLimitService.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(result, err) }()
 	startTime := time.Now()
 	if parsed == nil {
 		return nil, fmt.Errorf("parse request: empty request")

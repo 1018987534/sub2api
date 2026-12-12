@@ -28,7 +28,9 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	c *gin.Context,
 	account *Account,
 	body []byte,
-) (*ForwardResult, error) {
+) (forwardResult *ForwardResult, forwardErr error) {
+	ctx, observeSchedule := s.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(forwardResult, forwardErr) }()
 	startTime := time.Now()
 
 	var ccReq apicompat.ChatCompletionsRequest

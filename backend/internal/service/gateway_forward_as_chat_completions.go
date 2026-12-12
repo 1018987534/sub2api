@@ -32,7 +32,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	account *Account,
 	body []byte,
 	parsed *ParsedRequest,
-) (*ForwardResult, error) {
+) (forwardResult *ForwardResult, forwardErr error) {
+	ctx, observeSchedule := s.rateLimitService.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(forwardResult, forwardErr) }()
 	startTime := time.Now()
 	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
 		return nil, err

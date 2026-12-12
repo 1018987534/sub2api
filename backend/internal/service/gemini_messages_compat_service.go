@@ -358,6 +358,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 	useMixedScheduling bool,
 ) *Account {
 	var selected *Account
+	var candidates []*Account
 	precheckResult := s.buildPreCheckUsageResultMap(ctx, accounts, requestedModel)
 
 	for i := range accounts {
@@ -373,6 +374,8 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 			continue
 		}
 
+		candidates = append(candidates, acc)
+
 		// 选择最佳账号
 		if selected == nil {
 			selected = acc
@@ -384,6 +387,9 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 		}
 	}
 
+	if ordered := s.rateLimitService.nonGPTAccountOrder(ctx, platform, candidates, nil); len(ordered) > 0 {
+		selected = ordered[0]
+	}
 	return selected
 }
 
@@ -533,7 +539,9 @@ func (s *GeminiMessagesCompatService) HasAntigravityAccounts(ctx context.Context
 	return len(accounts) > 0, nil
 }
 
-func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*ForwardResult, error) {
+func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwardResult *ForwardResult, forwardErr error) {
+	ctx, observeSchedule := s.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(forwardResult, forwardErr) }()
 	beginUpstreamResponseModelObservation(c)
 	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()
@@ -1121,7 +1129,9 @@ func isGeminiSignatureRelatedError(respBody []byte) bool {
 	return strings.Contains(msg, "thought_signature") || strings.Contains(msg, "signature")
 }
 
-func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (*ForwardResult, error) {
+func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (forwardResult *ForwardResult, forwardErr error) {
+	ctx, observeSchedule := s.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(forwardResult, forwardErr) }()
 	beginUpstreamResponseModelObservation(c)
 	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()

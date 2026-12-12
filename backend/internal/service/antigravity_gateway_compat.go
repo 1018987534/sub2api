@@ -60,7 +60,9 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 	account *Account,
 	body []byte,
 	_ *ParsedRequest,
-) (*ForwardResult, error) {
+) (forwardResult *ForwardResult, forwardErr error) {
+	ctx, observeSchedule := s.rateLimitService.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(forwardResult, forwardErr) }()
 	if err := s.validateAntigravityCompatAccount(c, account); err != nil {
 		return nil, err
 	}
@@ -107,7 +109,9 @@ func (s *AntigravityGatewayService) ForwardAsResponses(
 	account *Account,
 	body []byte,
 	_ *ParsedRequest,
-) (*ForwardResult, error) {
+) (forwardResult *ForwardResult, forwardErr error) {
+	ctx, observeSchedule := s.rateLimitService.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(forwardResult, forwardErr) }()
 	if err := s.validateAntigravityCompatAccount(c, account); err != nil {
 		return nil, err
 	}

@@ -39,7 +39,9 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 	c *gin.Context,
 	account *Account,
 	body []byte,
-) (*ForwardResult, error) {
+) (forwardResult *ForwardResult, forwardErr error) {
+	ctx, observeSchedule := s.trackNonGPTForward(ctx, c, account)
+	defer func() { observeSchedule(forwardResult, forwardErr) }()
 	startTime := time.Now()
 
 	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)

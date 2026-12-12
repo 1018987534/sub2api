@@ -1099,7 +1099,11 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	}
 	plan.loadSkew = calcLoadSkewByMoments(loadRateSum, loadRateSumSquares, len(candidates))
 
-	weights := s.service.openAIWSSchedulerWeightsForRequest(ctx)
+	nonGPT := nonGPTSchedulingPlatform(req.Platform)
+	weights := nonGPTSchedulerWeights()
+	if !nonGPT {
+		weights = s.service.openAIWSSchedulerWeightsForRequest(ctx)
+	}
 	now := time.Now()
 	upstreamCostFactors := map[int64]float64(nil)
 	if req.UseUpstreamTokenCost && weights.UpstreamCost > 0 {
@@ -1107,7 +1111,13 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		for _, candidate := range candidates {
 			accounts = append(accounts, candidate.account)
 		}
-		upstreamCostFactors = openAIUpstreamCostFactors(accounts, now, s.service.openAIOAuthSchedulingRateMultiplier(ctx))
+		if nonGPT {
+			upstreamCostFactors = accountUpstreamCostFactors(accounts, func(account *Account) bool {
+				return nonGPTSchedulingPlatform(account.Platform)
+			}, func(account *Account) (float64, bool) { return nonGPTSchedulingRate(account, now) })
+		} else {
+			upstreamCostFactors = openAIUpstreamCostFactors(accounts, now, s.service.openAIOAuthSchedulingRateMultiplier(ctx))
+		}
 		for _, factor := range upstreamCostFactors {
 			if factor != openAIUpstreamCostNeutralFactor {
 				plan.includeOverflowFallback = true
@@ -1194,8 +1204,16 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	}
 	plan.candidates = candidates
 
-	plan.topK = s.service.openAIWSLBTopKForRequest(ctx)
-	if s.service.isFirstTokenPriorityEnabled(ctx) {
+	// Prefer the best continuous score, retaining every overflow candidate for
+	// a full slot or a failed final eligibility check. GPT keeps its own Top-K.
+	if nonGPT {
+		plan.topK = 1
+		plan.includeOverflowFallback = true
+	} else {
+		plan.topK = s.service.openAIWSLBTopKForRequest(ctx)
+	}
+	firstTokenPriority := !nonGPT && s.service.isFirstTokenPriorityEnabled(ctx)
+	if firstTokenPriority {
 		plan.topK = len(candidates)
 	}
 	if plan.topK > len(candidates) {
@@ -1206,7 +1224,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	}
 
 	plan.selectionOrder = s.buildOpenAISelectionOrder(req, plan)
-	if s.service.isFirstTokenPriorityEnabled(ctx) && s.service.rateLimitService != nil {
+	if firstTokenPriority && s.service.rateLimitService != nil {
 		plan.selectionOrder = applyOpenAIFirstTokenPriorityOrder(
 			ctx,
 			req,
@@ -1287,6 +1305,11 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 	req OpenAIAccountScheduleRequest,
 	plan openAIAccountLoadPlan,
 ) []openAIAccountCandidateScore {
+	if nonGPTSchedulingPlatform(req.Platform) {
+		ordered := append([]openAIAccountCandidateScore(nil), plan.candidates...)
+		sort.SliceStable(ordered, func(i, j int) bool { return nonGPTCandidateBetter(ordered[i], ordered[j]) })
+		return ordered
+	}
 	buildSelectionOrder := func(pool []openAIAccountCandidateScore) []openAIAccountCandidateScore {
 		if len(pool) == 0 || plan.topK <= 0 {
 			return nil
@@ -2749,7 +2772,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	if strings.TrimSpace(previousResponseID) == "" {
 		guardianParentAccountID = s.resolveOpenAIGuardianParentAccountID(ctx, groupID)
 	}
-	scheduler := s.getOpenAIAccountScheduler(ctx)
+	scheduler := s.accountSchedulerForPlatform(ctx, platform)
 	if scheduler == nil {
 		decision.Layer = openAIAccountScheduleLayerLoadBalance
 		if selection, hit, err := s.selectLegacyAccountByPreviousResponse(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove); err != nil {
@@ -2889,8 +2912,9 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 			stickyAccountID = accountID
 		}
 	}
-	stickyWeighted := s.isOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx)
-	firstTokenPriority := s.isFirstTokenPriorityEnabled(ctx)
+	nonGPT := nonGPTSchedulingPlatform(platform)
+	stickyWeighted := !nonGPT && s.isOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx)
+	firstTokenPriority := !nonGPT && s.isFirstTokenPriorityEnabled(ctx)
 	minCacheRate := 0.0
 	if firstTokenPriority {
 		minCacheRate = s.loadOpenAIGroupMinCacheRate(ctx, groupID)
@@ -2901,7 +2925,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		// lower-rate account, while equal-rate fast accounts keep cache locality.
 		stickyWeighted = true
 	}
-	subscriptionPriority := s.isOpenAIAdvancedSchedulerSubscriptionPriorityEnabled(ctx)
+	subscriptionPriority := !nonGPT && s.isOpenAIAdvancedSchedulerSubscriptionPriorityEnabled(ctx)
 	stickyPreviousAccountID := int64(0)
 	if stickyWeighted && previousResponseCanMove && strings.TrimSpace(previousResponseID) != "" && platform == PlatformOpenAI {
 		stickyPreviousAccountID = s.ResolveAccountIDByPreviousResponseIDForScheduler(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact)
@@ -2923,7 +2947,8 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
 		PreviousResponseID:      previousResponseID,
 		PreviousResponseCanMove: previousResponseCanMove,
-		UseUpstreamTokenCost:    useUpstreamTokenCost,
+		UseUpstreamTokenCost:    useUpstreamTokenCost || nonGPT,
+		DisableStickyEscape:     nonGPT,
 		RequestedModel:          requestedModel,
 		ReasoningEffort:         requestedReasoningEffortForScheduling(ctx),
 		RequiredTransport:       requiredTransport,
@@ -2982,6 +3007,13 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	if account == nil {
 		return false
 	}
+	if nonGPTSchedulingPlatform(account.Platform) {
+		if !success && len(observedErr) > 0 && !nonGPTUpstreamFailure(observedErr[0]) {
+			return false
+		}
+		s.accountSchedulerForPlatform(context.Background(), account.Platform).ReportResult(account.ID, success, firstTokenMs)
+		return false
+	}
 	if !success && account.IsOpenAI() && len(observedErr) > 0 {
 		var failure *UpstreamFailoverError
 		if errors.As(observedErr[0], &failure) && isOpenAIUpstreamModelCapabilityFailure(failure.StatusCode, failure.ResponseBody) {
@@ -3026,11 +3058,17 @@ func (s *OpenAIGatewayService) RecordOpenAIAccountSwitch() {
 }
 
 func (s *OpenAIGatewayService) SnapshotOpenAIAccountSchedulerMetrics() OpenAIAccountSchedulerMetricsSnapshot {
+	var snapshot OpenAIAccountSchedulerMetricsSnapshot
 	scheduler := s.getOpenAIAccountScheduler(context.Background())
-	if scheduler == nil {
-		return OpenAIAccountSchedulerMetricsSnapshot{}
+	if scheduler != nil {
+		snapshot = scheduler.SnapshotMetrics()
 	}
-	return scheduler.SnapshotMetrics()
+	// This legacy gateway metric has always included non-GPT traffic. Preserve
+	// that aggregate without mixing the runtime samples used for selection.
+	if s != nil {
+		snapshot = mergeAccountSchedulerMetrics(snapshot, s.getNonGPTAccountScheduler().SnapshotMetrics())
+	}
+	return snapshot
 }
 
 func (s *OpenAIGatewayService) openAIWSSessionStickyTTL() time.Duration {
@@ -3357,6 +3395,15 @@ func buildOpenAIAccountSchedulerScoreSnapshot(
 }
 
 func openAIUpstreamCostFactors(accounts []*Account, now time.Time, oauthSchedulingRateMultiplier *float64) map[int64]float64 {
+	return accountUpstreamCostFactors(accounts, func(account *Account) bool {
+		return account.IsOpenAIApiKey() || account.IsOpenAIOAuthLike()
+	}, func(account *Account) (float64, bool) {
+		return openAISchedulingRate(account, now, oauthSchedulingRateMultiplier)
+	})
+}
+
+// Share the official cost normalization while preserving each platform's gate.
+func accountUpstreamCostFactors(accounts []*Account, eligible func(*Account) bool, schedulingRate func(*Account) (float64, bool)) map[int64]float64 {
 	type rateSample struct {
 		accountID int64
 		rate      float64
@@ -3370,11 +3417,11 @@ func openAIUpstreamCostFactors(accounts []*Account, now time.Time, oauthScheduli
 			continue
 		}
 		factors[account.ID] = openAIUpstreamCostNeutralFactor
-		if !account.IsOpenAIApiKey() && !account.IsOpenAIOAuthLike() {
+		if !eligible(account) {
 			continue
 		}
 		eligibleCount++
-		if rate, ok := openAISchedulingRate(account, now, oauthSchedulingRateMultiplier); ok {
+		if rate, ok := schedulingRate(account); ok {
 			samples = append(samples, rateSample{accountID: account.ID, rate: rate})
 		}
 	}

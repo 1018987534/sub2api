@@ -40,6 +40,8 @@ type RateLimitService struct {
 	usageCacheMu          sync.RWMutex
 	usageCache            map[int64]*geminiUsageCacheEntry
 	accountCacheStats     sync.Map // accountID -> cachedAccountCacheStats
+	nonGPTStatsOnce       sync.Once
+	nonGPTStats           *openAIAccountRuntimeStats
 
 	// OpenAI Team 联动熔断的进程内去重：teamID → 去重窗口截止时间
 	openaiTeamLinkedMu     sync.Mutex

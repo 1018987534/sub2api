@@ -525,6 +525,7 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 					}
 				})
 				shuffleWithinSortGroups(routingAvailable)
+				s.rateLimitService.sortNonGPTAccountLoads(ctx, platform, routingAvailable)
 
 				// 4. 尝试获取槽位
 				for _, item := range routingAvailable {
@@ -763,7 +764,7 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
 	if err != nil {
-		if result, ok, legacyErr := s.tryAcquireByLegacyOrder(ctx, candidates, groupID, sessionHash, preferOAuth); legacyErr != nil {
+		if result, ok, legacyErr := s.tryAcquireByLegacyOrder(ctx, candidates, groupID, sessionHash, preferOAuth, platform); legacyErr != nil {
 			return nil, legacyErr
 		} else if ok {
 			return result, nil
@@ -782,7 +783,8 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 				})
 			}
 		}
-		firstTokenPriority := s.rateLimitService != nil && s.rateLimitService.FirstTokenPriorityEnabled(ctx)
+		speedCostPriority := s.rateLimitService.sortNonGPTAccountLoads(ctx, platform, available)
+		firstTokenPriority := !speedCostPriority && s.rateLimitService != nil && s.rateLimitService.FirstTokenPriorityEnabled(ctx)
 		if firstTokenPriority && len(available) > 1 {
 			// Build the old layered order first, then make upstream billing rate
 			// the baseline inside the total-duration fast pool.
@@ -835,7 +837,7 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 		// 分层过滤选择：优先级 →（可选）最早重置 → 负载率 → LRU
 		for len(available) > 0 {
 			var selected *accountWithLoad
-			if firstTokenPriority {
+			if firstTokenPriority || speedCostPriority {
 				selected = &available[0]
 			} else {
 				// 1. 取优先级最小的集合
@@ -874,6 +876,9 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 
 	// ============ Layer 3: 兜底排队 ============
 	s.sortCandidatesForFallback(candidates, preferOAuth, cfg.FallbackSelectionMode)
+	if ordered := s.rateLimitService.nonGPTAccountOrder(ctx, platform, candidates, loadMap); len(ordered) > 0 {
+		candidates = ordered
+	}
 	for _, acc := range candidates {
 		// 会话数量限制检查（等待计划也需要占用会话配额）
 		if !s.checkAndRegisterSession(ctx, acc, sessionHash) {
@@ -899,9 +904,12 @@ func removeAccountWithLoad(accounts []accountWithLoad, accountID int64) []accoun
 	return result
 }
 
-func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates []*Account, groupID *int64, sessionHash string, preferOAuth bool) (*AccountSelectionResult, bool, error) {
+func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates []*Account, groupID *int64, sessionHash string, preferOAuth bool, platform string) (*AccountSelectionResult, bool, error) {
 	ordered := append([]*Account(nil), candidates...)
 	sortAccountsByPriorityAndLastUsed(ordered, preferOAuth)
+	if ranked := s.rateLimitService.nonGPTAccountOrder(ctx, platform, ordered, nil); len(ranked) > 0 {
+		ordered = ranked
+	}
 
 	for _, acc := range ordered {
 		result, err := s.tryAcquireAccountSlot(ctx, acc.ID, acc.Concurrency)
@@ -2198,6 +2206,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 		}
 
 		var selected *Account
+		var speedCostCandidates []*Account
 		for i := range accounts {
 			acc := &accounts[i]
 			if _, ok := routingSet[acc.ID]; !ok {
@@ -2235,6 +2244,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 			if !s.isAccountSchedulableForRPM(ctx, acc, false) {
 				continue
 			}
+			speedCostCandidates = append(speedCostCandidates, acc)
 			if selected == nil {
 				selected = acc
 				continue
@@ -2257,6 +2267,10 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 					}
 				}
 			}
+		}
+
+		if ordered := s.rateLimitService.nonGPTAccountOrder(ctx, platform, speedCostCandidates, nil); len(ordered) > 0 {
+			selected = ordered[0]
 		}
 
 		if selected != nil {
@@ -2315,6 +2329,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	// 因为粘性会话优先保持连接一致性，且 upstream 计费基准极少使用。
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
 	var selected *Account
+	var speedCostCandidates []*Account
 	for i := range accounts {
 		acc := &accounts[i]
 		if _, excluded := excludedIDs[acc.ID]; excluded {
@@ -2352,6 +2367,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 		if !s.isAccountSchedulableForRPM(ctx, acc, false) {
 			continue
 		}
+		speedCostCandidates = append(speedCostCandidates, acc)
 		if selected == nil {
 			selected = acc
 			continue
@@ -2374,6 +2390,10 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 				}
 			}
 		}
+	}
+
+	if ordered := s.rateLimitService.nonGPTAccountOrder(ctx, platform, speedCostCandidates, nil); len(ordered) > 0 {
+		selected = ordered[0]
 	}
 
 	if selected == nil {
@@ -2460,6 +2480,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 		}
 
 		var selected *Account
+		var speedCostCandidates []*Account
 		for i := range accounts {
 			acc := &accounts[i]
 			if _, ok := routingSet[acc.ID]; !ok {
@@ -2501,6 +2522,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 			if !s.isAccountSchedulableForRPM(ctx, acc, false) {
 				continue
 			}
+			speedCostCandidates = append(speedCostCandidates, acc)
 			if selected == nil {
 				selected = acc
 				continue
@@ -2523,6 +2545,10 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 					}
 				}
 			}
+		}
+
+		if ordered := s.rateLimitService.nonGPTAccountOrder(ctx, nativePlatform, speedCostCandidates, nil); len(ordered) > 0 {
+			selected = ordered[0]
 		}
 
 		if selected != nil {
@@ -2578,6 +2604,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 	// needsUpstreamCheck 仅在主选择循环中使用；粘性会话命中时跳过此检查。
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
 	var selected *Account
+	var speedCostCandidates []*Account
 	for i := range accounts {
 		acc := &accounts[i]
 		if _, excluded := excludedIDs[acc.ID]; excluded {
@@ -2619,6 +2646,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 		if !s.isAccountSchedulableForRPM(ctx, acc, false) {
 			continue
 		}
+		speedCostCandidates = append(speedCostCandidates, acc)
 		if selected == nil {
 			selected = acc
 			continue
@@ -2641,6 +2669,10 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 				}
 			}
 		}
+	}
+
+	if ordered := s.rateLimitService.nonGPTAccountOrder(ctx, nativePlatform, speedCostCandidates, nil); len(ordered) > 0 {
+		selected = ordered[0]
 	}
 
 	if selected == nil {
