@@ -35,7 +35,7 @@ func NewAsyncImageHandler(tasks *service.ImageTaskService, openAI *OpenAIGateway
 
 // enabled reports whether the async image task feature is available. Generated
 // results are held in process memory, so object-storage configuration is not a
-// prerequisite for one-time browser delivery.
+// prerequisite for short-lived browser delivery.
 func (h *AsyncImageHandler) enabled() bool {
 	return h != nil && h.tasks != nil && h.tasks.Enabled()
 }
@@ -104,32 +104,79 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "streaming image requests cannot be submitted as asynchronous tasks")
 		return
 	}
-	if err := h.validateRequest(c, platform, body); err != nil {
+	parsed, err := h.validateRequest(c, platform, body)
+	if err != nil {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	if !h.checkSecurityAuditBeforeSubmit(c, apiKey, platform, body) {
+	if !h.checkSecurityAuditBeforeSubmit(c, apiKey, platform, body, parsed) {
 		return
 	}
 
+	owner := service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}
+	meta := h.taskMetadata(c, parsed, body)
+	var execution *imageExecution
+	if parsed != nil {
+		model := parsed.Model
+		if resolved, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok {
+			model = resolved
+		}
+		session := h.openAI.gatewayService.GenerateExplicitSessionHash(c, body)
+		var replay *service.ImageRequestReplay
+		execution, replay = h.openAI.beginImage(c, apiKey, apiKey.UserID, parsed, model, session, meta.ReserveID())
+		if execution == nil {
+			if replay != nil && replay.TaskID != "" {
+				task, err := h.tasks.GetMetadata(c.Request.Context(), owner, replay.TaskID)
+				if err == nil {
+					acceptedImageTask(c, task)
+					return
+				}
+				if !errors.Is(err, service.ErrImageTaskNotFound) {
+					imageTaskError(c, err)
+					return
+				}
+				replay.TaskID = ""
+				if replay.State == service.ImageDelivered {
+					replay.State = service.ImageUnavailable
+				}
+			}
+			if replay != nil && len(replay.Body) > 0 {
+				// A completed synchronous request has no poll ID. Never send raw
+				// image JSON in place of the task envelope expected by async clients.
+				imageTaskJSONError(c, http.StatusConflict, "image_sync_result_exists", "Retrieve the existing result using the original synchronous endpoint")
+				return
+			}
+			writeImageReplay(c, replay)
+			return
+		}
+	}
 	taskCtx, recorder, cancel, err := newAsyncImageContext(c, body, h.tasks.ExecutionTimeout())
 	if err != nil {
+		if execution != nil {
+			execution.finish(c.Request.Context())
+		}
 		if !middleware2.RejectRequestBodyMemoryOverload(c, err) {
 			imageTaskError(c, service.ErrImageTaskUnavailable)
 		}
 		return
 	}
-	task, err := h.tasks.Create(
-		c.Request.Context(),
-		service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID},
-		h.taskMetadata(c, platform, body),
-	)
+	task, err := h.tasks.Create(c.Request.Context(), owner, meta)
 	if err != nil {
 		cancel()
+		if execution != nil {
+			execution.finish(c.Request.Context())
+		}
 		imageTaskError(c, err)
 		return
 	}
+	if execution != nil {
+		taskCtx.Set(asyncImageExecutionKey, execution)
+	}
+	go h.run(task.ID, platform, taskCtx, recorder, cancel)
+	acceptedImageTask(c, task)
+}
 
+func acceptedImageTask(c *gin.Context, task *service.ImageTask) {
 	pollURL := imageTaskPollURL(c.Request.URL.Path, task.ID)
 	c.Header("Cache-Control", "no-store")
 	c.Header("Location", pollURL)
@@ -138,17 +185,15 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		"id":         task.ID,
 		"task_id":    task.TaskID,
 		"object":     task.Object,
-		"status":     task.Status,
+		"status":     service.ImageTaskStatusProcessing,
 		"n":          task.N,
 		"created_at": task.CreatedAt,
 		"expires_at": task.ExpiresAt,
 		"poll_url":   pollURL,
 	})
-
-	go h.run(task.ID, platform, taskCtx, recorder, cancel)
 }
 
-func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte) bool {
+func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte, parsed *service.OpenAIImagesRequest) bool {
 	if h == nil || h.openAI == nil {
 		return true
 	}
@@ -162,12 +207,7 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 	if platform == service.PlatformGrok {
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
 		model, moderationBody = parsed.Model, parsed.ModerationBody()
-	} else if h.openAI.gatewayService != nil {
-		parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body)
-		if err != nil {
-			imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
-			return false
-		}
+	} else if parsed != nil {
 		model, moderationBody = parsed.Model, parsed.ModerationBody()
 	}
 	if len(moderationBody) == 0 {
@@ -186,7 +226,7 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 
 func (h *AsyncImageHandler) Get(c *gin.Context) {
 	// Polling only needs the task store and the in-process result buffer. A
-	// completed result is consumed by the first successful poll.
+	// completed result remains briefly retryable if the response is lost.
 	if !h.pollable() {
 		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "async image tasks are not enabled")
 		return
@@ -245,20 +285,18 @@ func (h *AsyncImageHandler) Delete(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (h *AsyncImageHandler) taskMetadata(c *gin.Context, platform string, body []byte) service.ImageTaskMetadata {
+func (h *AsyncImageHandler) taskMetadata(c *gin.Context, parsed *service.OpenAIImagesRequest, body []byte) service.ImageTaskMetadata {
 	metadata := service.ImageTaskMetadata{Mode: "generate"}
 	if strings.Contains(c.Request.URL.Path, "/images/edits") {
 		metadata.Mode = "edit"
 	}
-	if platform == service.PlatformOpenAI && h.openAI != nil && h.openAI.gatewayService != nil {
-		if parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body); err == nil {
-			metadata.Prompt = parsed.Prompt
-			metadata.Size = parsed.Size
-			metadata.Quality = parsed.Quality
-			metadata.OutputFormat = parsed.OutputFormat
-			metadata.N = parsed.N
-			return metadata
-		}
+	if parsed != nil {
+		metadata.Prompt = parsed.Prompt
+		metadata.Size = parsed.Size
+		metadata.Quality = parsed.Quality
+		metadata.OutputFormat = parsed.OutputFormat
+		metadata.N = parsed.N
+		return metadata
 	}
 	var payload struct {
 		Prompt       string `json:"prompt"`
@@ -277,25 +315,25 @@ func (h *AsyncImageHandler) taskMetadata(c *gin.Context, platform string, body [
 	return metadata
 }
 
-func (h *AsyncImageHandler) validateRequest(c *gin.Context, platform string, body []byte) error {
+func (h *AsyncImageHandler) validateRequest(c *gin.Context, platform string, body []byte) (*service.OpenAIImagesRequest, error) {
 	if h.openAI == nil || h.openAI.gatewayService == nil {
-		return nil
+		return nil, nil
 	}
 	if platform == service.PlatformGrok {
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
 		if strings.TrimSpace(parsed.Model) == "" {
-			return errors.New("model is required")
+			return nil, errors.New("model is required")
 		}
-		return nil
+		return nil, nil
 	}
 	parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if parsed.Stream {
-		return errors.New("streaming image requests cannot be submitted as asynchronous tasks")
+		return nil, errors.New("streaming image requests cannot be submitted as asynchronous tasks")
 	}
-	return nil
+	return parsed, nil
 }
 
 func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) {
@@ -312,6 +350,10 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 
 func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
 	defer cancel()
+	execution := asyncImageExecution(taskCtx)
+	if execution != nil {
+		defer execution.finish(taskCtx.Request.Context())
+	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			logger.L().Error("image_task.execution_panicked", zap.String("task_id", taskID), zap.Any("panic", recovered))
@@ -330,12 +372,19 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 		statusCode = http.StatusOK
 	}
 	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
-		if len(body) == 0 || !json.Valid(body) {
+		if !service.ValidImageResponse(body) {
+			if execution != nil {
+				execution.state = service.ImageUncertain
+			}
 			h.failTask(taskID, http.StatusBadGateway, imageTaskErrorPayload("api_error", "upstream returned an invalid image response"))
 			return
 		}
+		if execution != nil {
+			execution.state = service.ImageDelivered
+		}
 		if err := h.tasks.Complete(context.Background(), taskID, statusCode, json.RawMessage(body)); err != nil {
 			logger.L().Error("image_task.complete_store_failed", zap.String("task_id", taskID), zap.Error(err))
+			h.failTask(taskID, http.StatusServiceUnavailable, imageTaskErrorPayload("image_result_unavailable", "Image was generated but delivery failed; do not automatically resubmit"))
 		}
 		return
 	}

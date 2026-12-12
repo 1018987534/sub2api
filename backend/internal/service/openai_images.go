@@ -123,6 +123,7 @@ type OpenAIImagesRequest struct {
 	MarkupUpload       *OpenAIImagesUpload
 	Body               []byte
 	bodyHash           string
+	partDigest         string
 }
 
 // Keep SVG author options separate from the image model and its complexity.
@@ -465,6 +466,9 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 	}
 
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	// Provider extensions such as seed can affect a paid result even if this
+	// gateway does not parse them. Include all parts, not the random boundary.
+	parts := sha256.New()
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -491,6 +495,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		}
 
 		fileName := strings.TrimSpace(part.FileName())
+		fmt.Fprintf(parts, "%q:%q:%q:%x;", name, fileName, part.Header.Get("Content-Type"), sha256.Sum256(data))
 		if fileName != "" {
 			partContentType := strings.TrimSpace(part.Header.Get("Content-Type"))
 			if (name == "mask" || name == "markup") && len(data) > 0 {
@@ -610,8 +615,11 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 	if len(req.Uploads) == 0 && (req.IsEdits() || req.MaskUpload != nil || req.MarkupUpload != nil) {
 		return fmt.Errorf("image file is required")
 	}
+	req.partDigest = hex.EncodeToString(parts.Sum(nil))
 	return nil
 }
+
+func (r *OpenAIImagesRequest) MultipartDigest() string { return r.partDigest }
 
 func parseOpenAIImageDimensions(_ textproto.MIMEHeader) (int, int) {
 	return 0, 0
@@ -1020,8 +1028,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKeyWithFallback(
 		result, fallbackErr := s.forwardOpenAIImagesOnce(ctx, fallbackCtx, account, independentBody, &independent, channelMappedModel)
 		fallbackBody := bytes.TrimSpace(fallbackRecorder.Body.Bytes())
 		if fallbackErr != nil {
-			copyOpenAIImagesCapturedError(c, fallbackRecorder, fallbackBody)
-			return nil, fallbackErr
+			markPartialImageBatch(combinedTop, len(combinedData), parsed.N)
+			break
 		}
 		if result == nil {
 			return nil, fmt.Errorf("fallback image output %d returned no forwarding result", outputIndex+1)
@@ -1113,6 +1121,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesIndependently(
 		result, forwardErr := s.forwardOpenAIImagesOnce(ctx, captureCtx, account, independentBody, &independent, channelMappedModel)
 		capturedBody := bytes.TrimSpace(recorder.Body.Bytes())
 		if forwardErr != nil {
+			if len(combinedData) > 0 {
+				markPartialImageBatch(combinedTop, len(combinedData), parsed.N)
+				break
+			}
 			copyOpenAIImagesCapturedError(c, recorder, capturedBody)
 			return nil, forwardErr
 		}
@@ -1167,6 +1179,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesIndependently(
 	}
 	c.Data(responseStatus, "application/json; charset=utf-8", responseBody)
 	return combinedResult, nil
+}
+
+// Once any images exist, returning a failover error would discard them and
+// rerun the entire batch. Only include usage from the successful responses.
+func markPartialImageBatch(top map[string]json.RawMessage, completed, requested int) {
+	top["partial_error"] = json.RawMessage(`{"code":"image_partial_result","message":"Some image outputs could not be delivered; do not resubmit the entire batch"}`)
+	logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images partial delivery completed=%d requested=%d", completed, requested)
 }
 
 func newOpenAIImagesForwardCaptureContext(c *gin.Context, ctx context.Context, body []byte, contentType string) (*gin.Context, *httptest.ResponseRecorder) {
@@ -1331,7 +1350,11 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
 		if account.IsOpenAI() {
-			return nil, s.handleOpenAIUpstreamTransportError(upstreamCtx, c, account, err, true)
+			transportErr := s.handleOpenAIUpstreamTransportError(upstreamCtx, c, account, err, true)
+			if !parsed.Stream && classifyUpstreamTransportError(err) == upstreamTransportTransient {
+				return nil, fmt.Errorf("%w: %w", ErrImageOutcomeUnknown, transportErr)
+			}
+			return nil, transportErr
 		}
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
@@ -1346,6 +1369,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
+		if !parsed.Stream && classifyUpstreamTransportError(err) == upstreamTransportTransient {
+			return nil, fmt.Errorf("%w: upstream request failed: %s", ErrImageOutcomeUnknown, safeErr)
+		}
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}
 	if resp.StatusCode >= 400 {
@@ -1667,6 +1693,35 @@ func cloneMultipartHeader(src textproto.MIMEHeader) textproto.MIMEHeader {
 	return dst
 }
 
+var ErrImageOutcomeUnknown = errors.New("image delivery outcome is unknown")
+
+// An error envelope can arrive with status 200 (e.g. after a JSON heartbeat).
+// Never count a requested n as proof that a result was generated.
+func ValidImageResponse(body []byte) bool {
+	if !json.Valid(body) {
+		return false
+	}
+	if problem := gjson.GetBytes(body, "error"); problem.Exists() && problem.Type != gjson.Null {
+		return false
+	}
+	data := gjson.GetBytes(body, "data")
+	if !data.IsArray() {
+		return false
+	}
+	valid := false
+	data.ForEach(func(_, item gjson.Result) bool {
+		for _, field := range []string{"url", "b64_json"} {
+			v := item.Get(field)
+			if v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+				valid = true
+				return false
+			}
+		}
+		return true
+	})
+	return valid
+}
+
 func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	ctx context.Context,
 	resp *http.Response,
@@ -1676,7 +1731,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 ) (OpenAIUsage, int, []string, error) {
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
-		return OpenAIUsage{}, 0, nil, s.newOpenAIBufferedReadFailoverError(ctx, c, account, resp, err)
+		return OpenAIUsage{}, 0, nil, fmt.Errorf("%w: %w", ErrImageOutcomeUnknown, s.newOpenAIBufferedReadFailoverError(ctx, c, account, resp, err))
+	}
+	if !parsed.Stream && !ValidImageResponse(body) {
+		return OpenAIUsage{}, 0, nil, fmt.Errorf("%w: upstream returned no valid image", ErrImageOutcomeUnknown)
 	}
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
