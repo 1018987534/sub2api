@@ -166,28 +166,38 @@ func TestPlazaBillingGPTZeroCache(t *testing.T) {
 	require.Zero(t, cost.CacheCreationCost)
 }
 
-func TestPlazaBillingIgnoresLongContextAndMissingCacheEvidence(t *testing.T) {
-	b, p, _, c := pinnedPlazaFixture(t, "pilot-flat-free-cache")
+func TestPlazaBillingMissingCacheFollowsOfficialQuote(t *testing.T) {
+	b, p, _, c := pinnedPlazaFixture(t, "gpt-official-cache-fixture")
 	c.ContextLimits = nil
-	c.Tiers[0].CacheRead = nil
-	c.Tiers[0].CacheWrite = nil
-	c.Tiers[0].CacheWrite1h = nil
-	c.Tiers[0].CacheWrite12h = nil
+	b.pricingService = newStubPricingServiceFromJSON(t, `{"gpt-official-cache-fixture":{"input_cost_per_token":0.000002,"output_cost_per_token":0.000008,"cache_read_input_token_cost":0.0000004,"cache_creation_input_token_cost":0,"cache_creation_input_token_cost_above_1hr":0}}`)
+	for _, field := range c.Tiers[0].CustomPlazaRates.fields()[2:] {
+		*field = nil
+	}
+	// 12h is not quoted for this fixture. Explicit zero is ordinary price data.
+	zero := 0.0
+	c.Tiers[0].CacheWrite12h = &zero
+	c.Tiers[0].CacheWrite1h = &zero
 	_, err := p.Configure(context.Background(), c, false)
 	require.NoError(t, err)
 	for _, tokens := range []int{100, 101, 200_001, 1_000_000} {
-		cost, err := b.CalculateCost(c.ID, UsageTokens{InputTokens: tokens, OutputTokens: 10, CacheReadTokens: 9999, CacheCreationTokens: 8888}, 1)
+		cost, err := b.CalculateCost(c.ID, UsageTokens{InputTokens: tokens, OutputTokens: 10, CacheReadTokens: 1000, CacheCreationTokens: 1000}, 1)
 		require.NoError(t, err)
-		require.InDelta(t, float64(tokens)*2e-6+10*8e-6, cost.TotalCost, 1e-12)
-		require.Zero(t, cost.CacheReadCost)
+		require.InDelta(t, float64(tokens)*2e-6+10*8e-6+1000*.4e-6, cost.TotalCost, 1e-12)
+		require.InDelta(t, .0004, cost.CacheReadCost, 1e-12)
 		require.Zero(t, cost.CacheCreationCost)
 	}
 	quoted, err := p.GetAdminModel(context.Background(), c.ID)
 	require.NoError(t, err)
 	require.Len(t, quoted.DefaultTiers, 1)
 	require.Equal(t, 0, quoted.DefaultTiers[0].MaxTokens)
-	require.Zero(t, *quoted.DefaultTiers[0].CacheRead)
-	require.Zero(t, b.CacheStoragePricePerTokenHour(c.ID))
+	require.Equal(t, .4, *quoted.DefaultTiers[0].CacheRead)
+}
+
+func TestPlazaBillingUnknownCacheIsNotSilentlyFree(t *testing.T) {
+	_, p, _, c := pinnedPlazaFixture(t, "unknown-cache-fixture")
+	c.Tiers[0].CacheRead = nil
+	_, err := p.Configure(context.Background(), c, false)
+	require.Error(t, err)
 }
 
 func TestPlazaBillingExplicitContextAndCacheRead(t *testing.T) {
@@ -241,7 +251,7 @@ func TestPlazaBillingExplicitContextAndCacheRead(t *testing.T) {
 	require.Len(t, got.DefaultTiers, 2)
 	require.Equal(t, .9, *got.DefaultTiers[1].CacheRead)
 	before := settings.values[plazaRecordKey(c.ID)]
-	for _, bad := range []string{"gap", "missing", "negative", "cache-write"} {
+	for _, bad := range []string{"gap", "missing", "negative"} {
 		t.Run(bad, func(t *testing.T) {
 			candidate := c
 			candidate.Tiers = append([]CustomPlazaTier(nil), c.Tiers...)
@@ -252,8 +262,6 @@ func TestPlazaBillingExplicitContextAndCacheRead(t *testing.T) {
 				candidate.Tiers = candidate.Tiers[:1]
 			case "negative":
 				candidate.Tiers[1].CacheRead = plazaExplicitRate(-1)
-			case "cache-write":
-				candidate.Tiers[1].CacheWrite = plazaExplicitRate(1)
 			}
 			_, err := p.Configure(ctx, candidate, false)
 			require.Error(t, err)

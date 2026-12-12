@@ -107,13 +107,12 @@
           <fieldset v-for="tier in effectiveTiers" :key="tierKey(tier)" class="rounded-lg border border-gray-200 p-4 dark:border-dark-700">
             <legend class="px-1 text-sm font-semibold">{{ tierLabel(tier) || tr('standard') }} · {{ tr('unit') }}</legend>
             <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <label v-for="field in visibleFields" :key="field" class="text-sm font-medium">
+              <label v-for="field in plazaRateKeys" :key="field" class="text-sm font-medium">
                 {{ tr(`fields.${field}`) }}
                 <input :value="prices[tierKey(tier)]?.[field] ?? ''" type="number" class="input mt-1" min="0" max="1000000" step="any" :placeholder="displayPrice(tier[field])" @input="setRate(tier, field, $event)" />
               </label>
             </div>
           </fieldset>
-          <p v-if="isGPT" class="text-sm text-gray-500 dark:text-dark-300">{{ tr('gptCacheWrite') }}</p>
           <p v-if="editorError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ editorError }}</p>
         </fieldset>
       </form>
@@ -194,8 +193,6 @@ const defaultsFailed = ref(false)
 let quoteRequest = 0
 let quoteIdentity = ''
 const prices = ref<Record<string, Partial<Record<PlazaRateKey, number>>>>({})
-const isGPT = computed(() => draft.value.family.toLowerCase() === 'gpt' || /^(gpt|codex)-/i.test(draft.value.id.split('/').pop() ?? ''))
-const visibleFields = computed(() => isGPT.value ? plazaRateKeys.slice(0, 3) : plazaRateKeys)
 const resolvedLimits = computed(() => {
   const values: number[] = []
   for (const limit of limits.value) {
@@ -288,7 +285,7 @@ async function save() {
   const tiers = effectiveTiers.value.map(({ min_tokens, max_tokens }): CustomPlazaTier => {
     const tier = { min_tokens, max_tokens } as CustomPlazaTier
     const prior = prices.value[tierKey(tier)]
-    for (const field of visibleFields.value) if (prior?.[field] !== undefined) tier[field] = prior[field]
+    for (const field of plazaRateKeys) if (prior?.[field] !== undefined) tier[field] = prior[field]
     return tier
   })
   saving.value = true

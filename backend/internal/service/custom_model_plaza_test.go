@@ -87,10 +87,10 @@ func TestCustomModelPlazaOverridesDoNotChangeBilling(t *testing.T) {
 	require.Equal(t, 16.0, *gpt[1].Input)
 	require.Equal(t, 0.8, *gpt[1].CacheRead)
 	for _, tier := range gpt {
-		require.Zero(t, *tier.CacheWrite)
-		require.Zero(t, *tier.CacheWrite1h)
-		require.Zero(t, *tier.CacheWrite12h)
+		require.NotNil(t, tier.CacheWrite)
+		require.Positive(t, *tier.CacheWrite)
 	}
+	require.Equal(t, *plazaPerMillion(&native.CacheCreationPricePerToken), *gpt[0].CacheWrite)
 	claude := defaults["claude-opus-5-5"].Tiers[0]
 	require.Equal(t, 4.0, *claude.Input)
 	require.Equal(t, 5.0, *claude.CacheWrite)
@@ -118,7 +118,7 @@ func TestCustomModelPlazaOverridesDoNotChangeBilling(t *testing.T) {
 func TestCustomModelPlazaRejectsInvalidOverrides(t *testing.T) {
 	settings := customPlazaSettingsStub{values: map[string]string{}}
 	plaza := NewCustomModelPlazaService(settings, newTestBillingService())
-	negative, zero := -1.0, 0.0
+	negative := -1.0
 	cases := []struct {
 		id    string
 		tiers []CustomPlazaTier
@@ -127,7 +127,7 @@ func TestCustomModelPlazaRejectsInvalidOverrides(t *testing.T) {
 		{"claude-opus-5-5", []CustomPlazaTier{{MaxTokens: 17}}},
 		{"claude-opus-5-5", []CustomPlazaTier{{}, {}}},
 		{"claude-opus-5-5", []CustomPlazaTier{{CustomPlazaRates: CustomPlazaRates{Input: &negative}}}},
-		{"gpt-6.2-astra", []CustomPlazaTier{{MinTokens: 272_000, CustomPlazaRates: CustomPlazaRates{CacheWrite: &zero}}}},
+		{"gpt-6.2-astra", []CustomPlazaTier{{MinTokens: 272_000, CustomPlazaRates: CustomPlazaRates{CacheRead: &negative}}}},
 	}
 	for _, tc := range cases {
 		_, err := plaza.SetOverrides(context.Background(), tc.id, tc.tiers)
@@ -215,8 +215,11 @@ func TestCustomModelPlazaCatalogCRUD(t *testing.T) {
 	patch.Rates = map[string]*float64{"billing_multiplier": &input}
 	_, err = plaza.PatchPrices(ctx, patch)
 	require.Equal(t, "CUSTOM_PLAZA_INVALID_PRICE", infraerrors.Reason(err))
-	_, err = plaza.PatchPrices(ctx, CustomPlazaPricePatch{ID: "gpt-6.2-astra", MaxTokens: 272000, Rates: map[string]*float64{"cache_write": &input}})
-	require.Equal(t, "CUSTOM_PLAZA_GPT_CACHE_WRITE", infraerrors.Reason(err))
+	cacheUpdated, err := plaza.PatchPrices(ctx, CustomPlazaPricePatch{ID: "gpt-6.2-astra", MaxTokens: 272000, Rates: map[string]*float64{"cache_write": &input}})
+	require.NoError(t, err)
+	require.Equal(t, input, *cacheUpdated.Overrides[0].CacheWrite, "GPT uses the same price fields without a brand-specific rejection")
+	_, err = plaza.PatchPrices(ctx, CustomPlazaPricePatch{ID: "gpt-6.2-astra", MaxTokens: 272000, Rates: map[string]*float64{"cache_write": nil}})
+	require.NoError(t, err)
 
 	config.ContextLimits, config.Tiers = []int{42000, 40000}, nil
 	_, err = plaza.Configure(ctx, config, false)

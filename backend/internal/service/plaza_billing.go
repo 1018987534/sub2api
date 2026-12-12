@@ -12,18 +12,25 @@ import (
 
 func plazaBillingOn(c CustomPlazaConfig) bool { return c.BillingEnabled != nil && *c.BillingEnabled }
 
-// Preserve explicitly quoted tiers and cache rates. Missing cache rates retain
-// the legacy free-cache default; saving a card must never erase an explicit price.
-func completePlazaBillingConfig(c CustomPlazaConfig) CustomPlazaConfig {
+// Missing cache fields inherit the exact official quote. An unknown quote stays
+// unknown and fails validation instead of silently becoming a free-cache policy.
+func (s *CustomModelPlazaService) completePlazaBillingConfig(ctx context.Context, c CustomPlazaConfig) CustomPlazaConfig {
 	if c.ContextLimits == nil && len(c.Tiers) == 1 && c.Tiers[0].bounds() == [2]int{0, 0} {
 		c.ContextLimits = []int{}
 	}
+	reference := s.quote(ctx, CustomPlazaConfig{ID: c.ID, Family: c.Family, ContextLimits: c.ContextLimits})
 	for i := range c.Tiers {
-		for _, field := range c.Tiers[i].CustomPlazaRates.fields()[2:] {
-			if *field == nil {
-				zero := 0.0
-				*field = &zero
+		for _, tier := range reference.DefaultTiers {
+			if tier.bounds() != c.Tiers[i].bounds() {
+				continue
 			}
+			fields, defaults := c.Tiers[i].CustomPlazaRates.fields(), tier.CustomPlazaRates.fields()
+			for j := 2; j < len(fields); j++ {
+				if *fields[j] == nil {
+					*fields[j] = *defaults[j]
+				}
+			}
+			break
 		}
 	}
 	return c

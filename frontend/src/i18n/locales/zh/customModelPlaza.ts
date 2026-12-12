@@ -18,7 +18,6 @@ export default {
   read: '读',
   adminNote: '以下配置仅用于模型广场展示，不参与实际扣费。',
   preview: '查看广场',
-  gptCacheWrite: 'GPT 缓存写入、1h 和 12h 写入固定展示为 0.00 coins。',
   customized: '自定义展示价',
   defaults: '默认展示价',
   family: '模型系列',

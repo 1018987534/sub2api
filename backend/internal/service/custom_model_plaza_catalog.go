@@ -97,10 +97,8 @@ func validatePlazaLimits(limits []int) error {
 }
 
 func (s *CustomModelPlazaService) quote(ctx context.Context, config CustomPlazaConfig) *CustomPlazaAdminModel {
-	entry, seedFamily, seeded := plazaSeed(config.ID)
-	name := strings.ToLower(lastSegment(config.ID))
-	gpt := seedFamily == "gpt" || strings.EqualFold(config.Family, "gpt") || strings.HasPrefix(name, "gpt-") || strings.HasPrefix(name, "codex-")
-	official := s.defaultTiers(ctx, gpt, seeded, entry)
+	entry, _, seeded := plazaSeed(config.ID)
+	official := s.defaultTiers(ctx, seeded, entry)
 	tiers := official
 	if config.ContextLimits != nil {
 		tiers = make([]CustomPlazaTier, 0, len(config.ContextLimits)+1)
@@ -122,7 +120,7 @@ func (s *CustomModelPlazaService) quote(ctx context.Context, config CustomPlazaC
 		overrides = []CustomPlazaTier{}
 	}
 	return &CustomPlazaAdminModel{
-		ID: config.ID, Family: config.Family, Hidden: config.Hidden, GPTCacheFree: gpt,
+		ID: config.ID, Family: config.Family, Hidden: config.Hidden,
 		ContextLimits: config.ContextLimits, OfficialTiers: official, DefaultTiers: tiers, Overrides: overrides,
 		BillingEnabled: plazaBillingOn(config), FastMultiplier: config.FastMultiplier,
 		FlexMultiplier: config.FlexMultiplier, UltrafastMultiplier: config.UltrafastMultiplier,
@@ -320,7 +318,7 @@ func (s *CustomModelPlazaService) DeleteModel(ctx context.Context, id string) er
 
 func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config CustomPlazaConfig, before *string) (*CustomPlazaAdminModel, error) {
 	if plazaBillingOn(config) {
-		config = completePlazaBillingConfig(config)
+		config = s.completePlazaBillingConfig(ctx, config)
 	}
 	if err := validatePlazaLimits(config.ContextLimits); err != nil {
 		return nil, err
@@ -337,10 +335,6 @@ func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config Cu
 			return nil, infraerrors.BadRequest("CUSTOM_PLAZA_INVALID_TIER", "unknown or duplicate context tier")
 		}
 		seen[bounds] = true
-		pinnedFreeWrites := plazaBillingOn(config) && tier.CacheWrite != nil && *tier.CacheWrite == 0 && tier.CacheWrite1h != nil && *tier.CacheWrite1h == 0 && tier.CacheWrite12h != nil && *tier.CacheWrite12h == 0
-		if result.GPTCacheFree && !pinnedFreeWrites && (tier.CacheWrite != nil || tier.CacheWrite1h != nil || tier.CacheWrite12h != nil) {
-			return nil, infraerrors.BadRequest("CUSTOM_PLAZA_GPT_CACHE_WRITE", "GPT cache write display prices are fixed at zero")
-		}
 		hasPrice := false
 		for _, field := range tier.CustomPlazaRates.fields() {
 			if *field != nil {

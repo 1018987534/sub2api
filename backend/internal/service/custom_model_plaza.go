@@ -36,7 +36,6 @@ type CustomPlazaAdminModel struct {
 	ID                  string            `json:"id"`
 	Family              string            `json:"family"`
 	Hidden              bool              `json:"hidden"`
-	GPTCacheFree        bool              `json:"gpt_cache_free"`
 	ContextLimits       []int             `json:"context_limits"` // null follows the official schedule; [] is a single manual tier
 	OfficialTiers       []CustomPlazaTier `json:"official_tiers"`
 	DefaultTiers        []CustomPlazaTier `json:"default_tiers"`
@@ -117,16 +116,13 @@ func (s *CustomModelPlazaService) List(ctx context.Context) ([]CustomPlazaModel,
 					break
 				}
 			}
-			if m.GPTCacheFree {
-				m.DefaultTiers[i].CustomPlazaRates = freeGPTPlazaCacheWrites(m.DefaultTiers[i].CustomPlazaRates)
-			}
 		}
 		models = append(models, CustomPlazaModel{ID: m.ID, Family: m.Family, Tiers: m.DefaultTiers})
 	}
 	return models, nil
 }
 
-func (s *CustomModelPlazaService) defaultTiers(ctx context.Context, gpt, seeded bool, model customPlazaCatalogEntry) []CustomPlazaTier {
+func (s *CustomModelPlazaService) defaultTiers(ctx context.Context, seeded bool, model customPlazaCatalogEntry) []CustomPlazaTier {
 	// Reference prices must not recursively resolve their own pinned retail price.
 	// Construct a reference service, rather than copying mutexes/sync.Map.
 	ref := NewBillingService(s.billing.cfg, s.billing.pricingService)
@@ -137,9 +133,6 @@ func (s *CustomModelPlazaService) defaultTiers(ctx context.Context, gpt, seeded 
 	hasOfficialTokenPrice := official != nil && !official.TokenPricingAbsent
 	if !seeded && !hasOfficialTokenPrice {
 		// Billing's family-level fallback is not a quote for a newly entered ID.
-		if gpt {
-			base = freeGPTPlazaCacheWrites(base)
-		}
 		return []CustomPlazaTier{{CustomPlazaRates: base}}
 	}
 	price, err := s.billing.GetModelPricing(model.priceModel)
@@ -184,16 +177,10 @@ func (s *CustomModelPlazaService) defaultTiers(ctx context.Context, gpt, seeded 
 				if source.MaxTokens != nil {
 					tier.MaxTokens = *source.MaxTokens
 				}
-				if gpt {
-					tier.CustomPlazaRates = freeGPTPlazaCacheWrites(tier.CustomPlazaRates)
-				}
 				tiers = append(tiers, tier)
 			}
 			return tiers
 		}
-	}
-	if gpt {
-		base = freeGPTPlazaCacheWrites(base)
 	}
 	return []CustomPlazaTier{{CustomPlazaRates: base}}
 }
@@ -204,12 +191,6 @@ func plazaPerMillion(perToken *float64) *float64 {
 	}
 	value := roundContextPrice(*perToken * 1_000_000)
 	return &value
-}
-
-func freeGPTPlazaCacheWrites(rates CustomPlazaRates) CustomPlazaRates {
-	zero := 0.0
-	rates.CacheWrite, rates.CacheWrite1h, rates.CacheWrite12h = &zero, &zero, &zero
-	return rates
 }
 
 func (p *CustomPlazaRates) fields() []**float64 {

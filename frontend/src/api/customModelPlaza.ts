@@ -25,12 +25,11 @@ export interface CustomPlazaAdminModel {
   id: string
   family: string
   hidden: boolean
-  gpt_cache_free: boolean
   context_limits: number[] | null
   official_tiers: CustomPlazaTier[]
   default_tiers: CustomPlazaTier[]
   overrides: CustomPlazaTier[]
-  /** Opt-in exact SKU: one flat price, free cache, no long-context surcharge. */
+  /** Exact SKU billing reads the same configured tiers and rates as this card. */
   billing_enabled?: boolean
   fast_multiplier?: number
   flex_multiplier?: number

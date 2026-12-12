@@ -55,7 +55,8 @@ def evidence(probe):
             'balance_change_minus_test_bills': None if balance_difference is None else str(balance_difference - total_actual),
             'usage_sources': source_names, 'underlying_model_identity_verified': False,
             'complete_required_price_matrix': all(rates[key] for key in BILLABLE_KEYS),
-            'acceptance_policy': {'long_context': 'ignored_no_surcharge', 'cache': 'free', 'cache_usage_without_evidence': 0},
+            'acceptance_policy': {'comparison_basis': 'base_per_million', 'multipliers': 'user_managed_not_compared',
+                                  'long_context': 'ignored_no_surcharge', 'cache': 'official_quote', 'cache_price_without_evidence': None},
             'ready_for_user_review': (len(probe['results']) == len(probe['inventory']['models'])
                                       and all(r.get('status') == 'passed' for r in probe['results'])
                                       and all(rates[key] for key in BILLABLE_KEYS)
@@ -82,23 +83,28 @@ def price_diff(before, after):
             continue
         def tiers(row):
             values = row.get('tiers', row.get('default_tiers', []))
-            tier = values[0] if values else {}
-            return [{k: format(decimal(tier[k]).normalize(), 'f') if tier.get(k) is not None else None for k in BILLABLE_KEYS}]
+            return [{**{k: tier.get(k, 0) for k in ('min_tokens', 'max_tokens')},
+                     **{k: format(decimal(tier[k]).normalize(), 'f') if tier.get(k) is not None else None for k in RATE_KEYS}}
+                    for tier in values]
         if tiers(a) != tiers(b):
             changes.append({'model': model, 'kind': 'billable_price_changed', 'before': tiers(a), 'after': tiers(b)})
     return {'status': 'requires_user_confirmation' if changes else 'unchanged',
             'overwrite_performed': False, 'changes': changes}
 
 
-def validate_alignment(upstream_rates, plaza_rates, multiplier):
-    missing = [key for key in BILLABLE_KEYS if upstream_rates.get(key) is None or plaza_rates.get(key) is None]
+def validate_alignment(upstream_rates, plaza_rates, multiplier=None):
+    """Compare base prices only; legacy multiplier input is intentionally unused."""
+    compared = (*BILLABLE_KEYS, *(key for key in RATE_KEYS if key not in BILLABLE_KEYS and upstream_rates.get(key) is not None))
+    missing = [key for key in compared if upstream_rates.get(key) is None or plaza_rates.get(key) is None]
     differences = {} if missing else {
-        key: str(decimal(plaza_rates[key]) * decimal(multiplier) - decimal(upstream_rates[key])) for key in BILLABLE_KEYS
+        key: str(decimal(plaza_rates[key]) - decimal(upstream_rates[key])) for key in compared
     }
     return {'aligned': not missing and all(decimal(v) == 0 for v in differences.values()),
             'missing_fields': missing, 'differences': differences,
-            'site_cache_prices': {key: '0' for key in RATE_KEYS if key not in BILLABLE_KEYS},
-            'long_context_surcharge': '0', 'missing_cache_usage_assumed': 0}
+            'comparison_basis': 'base_per_million', 'multipliers': 'user_managed_not_compared',
+            'site_cache_prices': {key: None if plaza_rates.get(key) is None else str(decimal(plaza_rates[key]))
+                                  for key in RATE_KEYS if key not in BILLABLE_KEYS},
+            'cache_price_source': 'official_quote_or_user_confirmed', 'long_context_surcharge': '0'}
 
 
 def main():
@@ -106,13 +112,13 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     report = sub.add_parser('evidence'); report.add_argument('probe')
     diff = sub.add_parser('diff'); diff.add_argument('before'); diff.add_argument('after')
-    align = sub.add_parser('align'); align.add_argument('input', help='JSON with upstream/plaza/multiplier')
+    align = sub.add_parser('align'); align.add_argument('input', help='JSON with upstream/plaza base prices; optional legacy multiplier is ignored')
     parser.add_argument('--output')
     args = parser.parse_args()
     if args.command == 'evidence': result = evidence(load(args.probe))
     elif args.command == 'diff': result = price_diff(load(args.before), load(args.after))
     else:
-        data = load(args.input); result = validate_alignment(data['upstream'], data['plaza'], data['multiplier'])
+        data = load(args.input); result = validate_alignment(data['upstream'], data['plaza'], data.get('multiplier'))
     output = json.dumps(result, ensure_ascii=False, indent=2) + '\n'
     if args.output: Path(args.output).write_text(output, encoding='utf-8')
     print(output, end='')

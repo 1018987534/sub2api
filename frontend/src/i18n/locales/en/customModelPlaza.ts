@@ -18,7 +18,6 @@ export default {
   read: 'Read',
   adminNote: 'These settings only affect the Model Plaza display. They do not change billing.',
   preview: 'View Plaza',
-  gptCacheWrite: 'GPT cache writes, including 1h and 12h, always show 0.00 coins.',
   customized: 'Custom prices',
   defaults: 'Default prices',
   family: 'Model family',

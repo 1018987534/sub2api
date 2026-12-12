@@ -23,12 +23,12 @@ const defaults = [
   { min_tokens: 272000, max_tokens: 0, input: 16, output: 60, cache_read: 0.8 },
 ]
 const seed: CustomPlazaAdminModel = {
-  id: 'gpt-6.2-astra', family: 'gpt', hidden: false, gpt_cache_free: true, context_limits: null,
+  id: 'gpt-6.2-astra', family: 'gpt', hidden: false, context_limits: null,
   official_tiers: defaults, default_tiers: defaults, overrides: [],
 }
 const base = { min_tokens: 0, max_tokens: 0 }
 const newModel: CustomPlazaAdminModel = {
-  ...seed, id: 'vendor/new-model', family: 'Lab Models', gpt_cache_free: false, official_tiers: [base], default_tiers: [base],
+  ...seed, id: 'vendor/new-model', family: 'Lab Models', official_tiers: [base], default_tiers: [base],
 }
 const stubs = { RouterLink: RouterLinkStub, teleport: true }
 const buttons = (wrapper: ReturnType<typeof mount>, title: string) =>
@@ -43,7 +43,7 @@ describe('model plaza admin', () => {
     expect(messages.adminNote).not.toContain('定制')
   })
 
-  it('searches, edits an existing model and preserves zero without exposing GPT cache writes', async () => {
+  it('searches, edits an existing model and preserves zero and exposes the same official cache fields for GPT', async () => {
     vi.mocked(getCustomModelPlazaAdmin).mockResolvedValue([seed, newModel])
     const override = { min_tokens: 272000, max_tokens: 0, cache_read: 0 }
     vi.mocked(saveCustomModelPlazaConfig).mockResolvedValue({ ...seed, overrides: [override] })
@@ -53,7 +53,7 @@ describe('model plaza admin', () => {
     expect(wrapper.text()).not.toContain(newModel.id)
     await wrapper.get(`[aria-label="customModelPlaza.edit: ${seed.id}"]`).trigger('click')
     const tiers = wrapper.findAll('fieldset').filter(el => el.find('legend').exists()).slice(1)
-    expect(tiers.map(tier => tier.findAll('input').length)).toEqual([3, 3])
+    expect(tiers.map(tier => tier.findAll('input').length)).toEqual([6, 6])
     expect(tiers[1].findAll('input')[0].attributes('placeholder')).toBe('16.00 coins')
     await tiers[1].findAll('input')[2].setValue('0')
     await wrapper.get('#plaza-model-form').trigger('submit')
