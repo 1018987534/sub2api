@@ -178,11 +178,11 @@ func (l *ImageRequestLease) Renew(ctx context.Context) bool {
 	return true
 }
 
-func (l *ImageRequestLease) ExcludedAccounts() map[int64]struct{} { return maps.Clone(l.failed) }
+func (l *ImageRequestLease) PreviousFailures() map[int64]struct{} { return maps.Clone(l.failed) }
 
-func (l *ImageRequestLease) ExcludeAccount(id int64) { l.failed[id] = struct{}{} }
+func (l *ImageRequestLease) PreferAlternativeTo(id int64) { l.failed[id] = struct{}{} }
 
-func (l *ImageRequestLease) ExclusionRemaining() time.Duration {
+func (l *ImageRequestLease) preferenceRemaining() time.Duration {
 	return time.Until(l.previous.expires)
 }
 
@@ -201,14 +201,14 @@ func (l *ImageRequestLease) Finish(ctx context.Context, state string, response [
 		}
 	}
 	next := ""
-	if state == ImageFailed && len(l.failed) > 0 && !strings.HasPrefix(l.id, "imgtask_") {
+	if state == ImageFailed && len(l.failed) > 0 {
 		accounts, _ := json.Marshal(l.failed)
 		next = imageRetryPrefix + string(accounts)
 	} else if state != "" {
 		next = state + ":" + l.id
-	} else if left := l.ExclusionRemaining(); left >= time.Millisecond {
-		// No dispatch (e.g. the only account was excluded). Restore just the
-		// unspent cooldown, not another full window on every retry.
+	} else if left := l.preferenceRemaining(); left >= time.Millisecond {
+		// No dispatch (e.g. the remaining route is rate-limited). Preserve
+		// the original preference deadline.
 		next, ttl = l.previous.value, left
 	}
 	if !l.transition(ctx, next, ttl) {

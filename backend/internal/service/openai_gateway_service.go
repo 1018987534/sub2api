@@ -506,6 +506,7 @@ type OpenAIGatewayService struct {
 	openaiOAuth429RetryStartedAt        sync.Map // key: int64(accountID), value: time.Time
 	openaiRequestFailoverMu             sync.Mutex
 	openaiRequestFailovers              map[string]openAIRequestFailoverEntry
+	openaiRequestClaims                 map[openAIRequestClaimKey]openAIRequestClaim
 	imageRequests                       imageRequestJournal
 	grokCredentialMutationLocks         sync.Map // key: int64(accountID), value: *sync.Mutex
 	openaiOAuth429WindowStartUnixNano   atomic.Int64

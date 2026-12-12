@@ -133,7 +133,8 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		return err
 	}
 
-	switch classifyUpstreamTransportError(err) {
+	class := classifyUpstreamTransportError(err)
+	switch class {
 	case upstreamTransportReachability:
 		// A pool-mode upstream (e.g. a self-hosted cluster restarting) is expected
 		// to come back on its own, so reachability failures only fail the attempt
@@ -147,8 +148,9 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	}
 
 	return &UpstreamFailoverError{
-		StatusCode:   http.StatusBadGateway,
-		ResponseBody: openAITransportFailoverBody,
+		StatusCode:              http.StatusBadGateway,
+		ResponseBody:            openAITransportFailoverBody,
+		transportOutcomeUnknown: class == upstreamTransportTransient,
 	}
 }
 

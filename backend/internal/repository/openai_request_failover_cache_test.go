@@ -23,7 +23,12 @@ func TestOpenAIRequestFailoverCacheAtomicMergeAndExpiry(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errors <- cache.AddOpenAIRequestFailedAccount(ctx, "request-a", id, 30*time.Minute)
+			ok, err := cache.ClaimOpenAIRequestAccount(ctx, "request-a", id, "first", 30*time.Minute)
+			if err != nil || !ok {
+				t.Errorf("claim %d: %t %v", id, ok, err)
+				return
+			}
+			errors <- cache.FinishOpenAIRequestAccount(ctx, "request-a", id, "first", true, 30*time.Minute)
 		}()
 	}
 	wg.Wait()
@@ -42,7 +47,10 @@ func TestOpenAIRequestFailoverCacheAtomicMergeAndExpiry(t *testing.T) {
 	ids, err = other.GetOpenAIRequestFailedAccounts(ctx, "request-a")
 	require.NoError(t, err)
 	require.Empty(t, ids)
-	require.NoError(t, cache.AddOpenAIRequestFailedAccount(ctx, "request-a", 1, time.Minute))
+	ok, err := cache.ClaimOpenAIRequestAccount(ctx, "request-a", 1, "another", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, cache.FinishOpenAIRequestAccount(ctx, "request-a", 1, "another", true, time.Minute))
 	require.NoError(t, other.ClearOpenAIRequestFailedAccounts(ctx, "request-a"))
 	ids, err = cache.GetOpenAIRequestFailedAccounts(ctx, "request-a")
 	require.NoError(t, err)
@@ -60,7 +68,7 @@ func TestOpenAIRequestFailoverCacheConcurrentReservation(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			claimed, err := cache.ClaimOpenAIRequestAccount(context.Background(), "request-a", 1, time.Minute)
+			claimed, err := cache.ClaimOpenAIRequestAccount(context.Background(), "request-a", 1, "owner", time.Minute)
 			require.NoError(t, err)
 			results <- claimed
 		}()
@@ -74,29 +82,45 @@ func TestOpenAIRequestFailoverCacheConcurrentReservation(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, winners)
-	require.NoError(t, cache.ReleaseOpenAIRequestAccount(context.Background(), "request-a", 1))
-	claimed, err := cache.ClaimOpenAIRequestAccount(context.Background(), "request-a", 1, time.Minute)
+	require.NoError(t, cache.FinishOpenAIRequestAccount(context.Background(), "request-a", 1, "owner", false, time.Minute))
+	claimed, err := cache.ClaimOpenAIRequestAccount(context.Background(), "request-a", 1, "owner", time.Minute)
 	require.NoError(t, err)
 	require.True(t, claimed)
 }
 
-func TestOpenAIRequestFailoverCacheActivityExtendsExpiry(t *testing.T) {
+func TestOpenAIRequestFailoverCacheIndependentOwnersAndReadDoesNotRenew(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
 	cache := &gatewayCache{rdb: client}
 	ctx := context.Background()
-	claimed, err := cache.ClaimOpenAIRequestAccount(ctx, "active", 1, 30*time.Minute)
-	require.NoError(t, err)
-	require.True(t, claimed)
-	for range 3 {
-		server.FastForward(20 * time.Minute)
-		ids, err := cache.GetOpenAIRequestFailedAccounts(ctx, "active")
+	claim := func(id int64, owner string, want bool) {
+		t.Helper()
+		ok, err := cache.ClaimOpenAIRequestAccount(ctx, "active", id, owner, 30*time.Minute)
 		require.NoError(t, err)
-		require.Equal(t, []int64{1}, ids)
+		require.Equal(t, want, ok)
 	}
-	server.FastForward(31 * time.Minute)
+	claim(1, "first", true)
+	require.NoError(t, cache.FinishOpenAIRequestAccount(ctx, "active", 1, "first", true, 30*time.Minute))
+	claim(1, "second", true)
+	server.FastForward(20 * time.Minute)
 	ids, err := cache.GetOpenAIRequestFailedAccounts(ctx, "active")
 	require.NoError(t, err)
+	require.Equal(t, []int64{1}, ids)
+	claim(1, "blocked", false)
+	claim(2, "other", true)
+	server.FastForward(11 * time.Minute)
+	ids, err = cache.GetOpenAIRequestFailedAccounts(ctx, "active")
+	require.NoError(t, err)
 	require.Empty(t, ids)
+	claim(1, "third", true)
+	require.NoError(t, cache.FinishOpenAIRequestAccount(ctx, "active", 1, "second", true, time.Minute))
+	require.NoError(t, cache.ClearOpenAIRequestFailedAccounts(ctx, "active"))
+	claim(1, "blocked", false)
+	claim(2, "blocked", false)
+	require.NoError(t, client.SAdd(ctx, openAIRequestFailoverPrefix+"active", 3).Err())
+	require.NoError(t, client.Expire(ctx, openAIRequestFailoverPrefix+"active", time.Minute).Err())
+	claim(3, "legacy", false)
+	server.FastForward(61 * time.Second)
+	claim(3, "after-expiry", true)
 }

@@ -1922,8 +1922,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
-		if !parsed.Stream && classifyUpstreamTransportError(err) == upstreamTransportTransient {
+		var plugin *PluginTransportError
+		if (errors.As(err, &plugin) && plugin.RequestSent) || (!parsed.Stream && classifyUpstreamTransportError(err) == upstreamTransportTransient) {
 			return nil, fmt.Errorf("%w: upstream request failed: %s", ErrImageOutcomeUnknown, safeErr)
+		}
+		if account.IsOpenAI() && classifyUpstreamTransportError(err) != upstreamTransportTransient {
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: openAITransportFailoverBody}
 		}
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}

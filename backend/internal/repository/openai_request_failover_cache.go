@@ -9,24 +9,24 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const openAIRequestFailoverPrefix = "openai_request_failover:"
+const (
+	// Older instances mixed reservations and failures. Treat their entries as
+	// outstanding until they expire, without extending them on a read.
+	openAIRequestFailoverPrefix = "openai_request_failover:"
+	openAIRequestHistoryPrefix  = "openai_request_history:"
+	openAIRequestClaimPrefix    = "openai_request_claim:"
+)
 
 var _ service.OpenAIRequestFailoverCache = (*gatewayCache)(nil)
 
 func (c *gatewayCache) GetOpenAIRequestFailedAccounts(ctx context.Context, key string) ([]int64, error) {
-	var members *redis.StringSliceCmd
-	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		members = pipe.SMembers(ctx, openAIRequestFailoverPrefix+key)
-		pipe.PExpire(ctx, openAIRequestFailoverPrefix+key, 30*time.Minute)
-		return nil
-	})
+	values, err := c.rdb.SMembers(ctx, openAIRequestHistoryPrefix+key).Result()
 	if err != nil {
 		return nil, err
 	}
-	values := members.Val()
 	ids := make([]int64, 0, len(values))
-	for _, value := range values {
-		id, err := strconv.ParseInt(value, 10, 64)
+	for _, v := range values {
+		id, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return nil, err
 		}
@@ -37,28 +37,34 @@ func (c *gatewayCache) GetOpenAIRequestFailedAccounts(ctx context.Context, key s
 	return ids, nil
 }
 
-func (c *gatewayCache) AddOpenAIRequestFailedAccount(ctx context.Context, key string, accountID int64, ttl time.Duration) error {
-	_, err := c.ClaimOpenAIRequestAccount(ctx, key, accountID, ttl)
-	return err
+var claimOpenAIRequest = redis.NewScript(`
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 0 end
+if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'PX', ARGV[3]) then return 1 end
+return 0
+`)
+
+func openAIClaimKey(key string, id int64) string {
+	return openAIRequestClaimPrefix + key + ":" + strconv.FormatInt(id, 10)
 }
 
-func (c *gatewayCache) ClaimOpenAIRequestAccount(ctx context.Context, key string, accountID int64, ttl time.Duration) (bool, error) {
-	var added *redis.IntCmd
-	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		added = pipe.SAdd(ctx, openAIRequestFailoverPrefix+key, accountID)
-		pipe.PExpire(ctx, openAIRequestFailoverPrefix+key, ttl)
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	return added.Val() == 1, nil
+func (c *gatewayCache) ClaimOpenAIRequestAccount(ctx context.Context, key string, id int64, owner string, ttl time.Duration) (bool, error) {
+	return claimOpenAIRequest.Run(ctx, c.rdb, []string{openAIRequestFailoverPrefix + key, openAIClaimKey(key, id)}, id, owner, ttl.Milliseconds()).Bool()
 }
 
-func (c *gatewayCache) ReleaseOpenAIRequestAccount(ctx context.Context, key string, accountID int64) error {
-	return c.rdb.SRem(ctx, openAIRequestFailoverPrefix+key, accountID).Err()
+var finishOpenAIRequest = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[2] == '1' then
+  redis.call('SADD', KEYS[2], ARGV[3])
+  redis.call('PEXPIRE', KEYS[2], ARGV[4])
+end
+return redis.call('DEL', KEYS[1])
+`)
+
+func (c *gatewayCache) FinishOpenAIRequestAccount(ctx context.Context, key string, id int64, owner string, failed bool, ttl time.Duration) error {
+	return finishOpenAIRequest.Run(ctx, c.rdb, []string{openAIClaimKey(key, id), openAIRequestHistoryPrefix + key}, owner, failed, id, ttl.Milliseconds()).Err()
 }
 
 func (c *gatewayCache) ClearOpenAIRequestFailedAccounts(ctx context.Context, key string) error {
-	return c.rdb.Del(ctx, openAIRequestFailoverPrefix+key).Err()
+	// Success must not clear an unrelated concurrent owner's claim.
+	return c.rdb.Del(ctx, openAIRequestHistoryPrefix+key).Err()
 }

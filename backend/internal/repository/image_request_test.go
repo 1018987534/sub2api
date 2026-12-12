@@ -32,12 +32,12 @@ func TestImageRequestRedisRetryOwnershipAndDeadline(t *testing.T) {
 	}
 	l := begin(a)
 	require.True(t, l.Renew(ctx))
-	l.ExcludeAccount(11)
+	l.PreferAlternativeTo(11)
 	l.Finish(ctx, service.ImageFailed, nil)
 	for i := range 2 {
 		server.FastForward(10 * time.Second)
 		l = begin(b)
-		require.Contains(t, l.ExcludedAccounts(), int64(11))
+		require.Contains(t, l.PreviousFailures(), int64(11))
 		other, replay, err := a.BeginImageRequest(ctx, "test", "legacy", "", 1)
 		require.NoError(t, err)
 		require.Nil(t, other)
@@ -49,7 +49,7 @@ func TestImageRequestRedisRetryOwnershipAndDeadline(t *testing.T) {
 	}
 	server.FastForward(11 * time.Second)
 	l = begin(a)
-	require.Empty(t, l.ExcludedAccounts())
+	require.Empty(t, l.PreviousFailures())
 	require.True(t, l.Renew(ctx))
 	l.Finish(ctx, service.ImageDelivered, []byte(`{"data":[{"url":"test"}]}`))
 	for _, tc := range []struct {
@@ -113,7 +113,8 @@ func TestImageRequestRedisSingleOwnerFixedExpiryAndLegacy(t *testing.T) {
 	require.Empty(t, value)
 	require.False(t, transition("processing:a", ""))
 	require.True(t, transition("processing:b", ""))
-	require.NoError(t, cache.AddOpenAIRequestFailedAccount(ctx, "old", 8, time.Minute))
+	require.NoError(t, client.SAdd(ctx, openAIRequestFailoverPrefix+"old", 8).Err())
+	require.NoError(t, client.Expire(ctx, openAIRequestFailoverPrefix+"old", time.Minute).Err())
 	server.FastForward(30 * time.Second)
 	value, left, err := cache.ClaimImageRequest(ctx, "image", "old", "processing:c", time.Hour)
 	require.NoError(t, err)

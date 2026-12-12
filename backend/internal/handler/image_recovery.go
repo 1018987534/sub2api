@@ -18,9 +18,10 @@ import (
 const asyncImageExecutionKey = "async_image_execution"
 
 type imageExecution struct {
-	lease *service.ImageRequestLease
-	state string
-	body  []byte
+	keepTimeout bool
+	lease       *service.ImageRequestLease
+	state       string
+	body        []byte
 }
 
 func (e *imageExecution) finish(ctx context.Context) { e.lease.Finish(ctx, e.state, e.body) }
@@ -56,7 +57,7 @@ func (h *OpenAIGatewayHandler) beginImage(c *gin.Context, apiKey *service.APIKey
 	if replay != nil {
 		return nil, replay
 	}
-	return &imageExecution{lease: lease}, nil
+	return &imageExecution{lease: lease, keepTimeout: taskID != "" || imageOperationID(c) != ""}, nil
 }
 
 func writeImageReplay(c *gin.Context, replay *service.ImageRequestReplay) {
@@ -123,8 +124,9 @@ func (e *imageExecution) observe(c *gin.Context, accountID int64, err error, del
 	}
 	var failover *service.UpstreamFailoverError
 	var imageErr *service.OpenAIImagesUpstreamError
+	var plugin *service.PluginTransportError
 	switch {
-	case errors.Is(err, service.ErrImageOutcomeUnknown), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+	case errors.As(err, &plugin) && plugin.RequestSent, errors.Is(err, service.ErrImageOutcomeUnknown), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		e.state = service.ImageUncertain
 	case errors.As(err, &failover):
 		if failover.Reason == service.OpenAIImagesInsufficientBalanceReason {
@@ -132,9 +134,10 @@ func (e *imageExecution) observe(c *gin.Context, accountID int64, err error, del
 			return false
 		}
 		if failover.StatusCode != http.StatusGatewayTimeout {
-			e.state = service.ImageFailed
+			e.state = ""
 			if failover.ShouldRetryNextAccount() {
-				e.lease.ExcludeAccount(accountID)
+				e.state = service.ImageFailed
+				e.lease.PreferAlternativeTo(accountID)
 			}
 			return false
 		}
@@ -147,11 +150,13 @@ func (e *imageExecution) observe(c *gin.Context, accountID int64, err error, del
 		e.state = ""
 		if service.IsOpenAIImagesRetryableUpstreamError(imageErr) {
 			e.state = service.ImageFailed
-			e.lease.ExcludeAccount(accountID)
+			e.lease.PreferAlternativeTo(accountID)
 		}
 		return false
 	default:
-		e.state = service.ImageFailed
+		// No account failure was established. A local rejection must not
+		// create a blanket retry cooldown. Ambiguous sends are handled above.
+		e.state = ""
 		return false
 	}
 	if !failoverClientGone(c) && service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) < 0 {
@@ -160,6 +165,13 @@ func (e *imageExecution) observe(c *gin.Context, accountID int64, err error, del
 		} else {
 			imageTaskJSONError(c, http.StatusBadGateway, "image_outcome_unknown", "No complete image response was received; do not automatically resubmit")
 		}
+	}
+	// A terminal upstream 504 ends this attempt. Never auto-rotate it. A
+	// fresh unkeyed POST may try again; an explicit operation ID or task
+	// keeps its timeout result so delivery retries cannot silently bill twice.
+	if e.state == service.ImageTimeout && !e.keepTimeout {
+		e.lease.PreferAlternativeTo(accountID)
+		e.state = service.ImageFailed
 	}
 	return true
 }

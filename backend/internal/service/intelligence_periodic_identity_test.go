@@ -54,12 +54,12 @@ func TestIntelligencePeriodicRequestsIsolateFailover(t *testing.T) {
 				require.Equal(t, key, OpenAIRequestFailoverKey(cfg.APIKeyID, &group, cfg.Model, svc.GenerateSessionHash(gc, body), path, body))
 				failed, readErr := svc.OpenAIRequestFailedAccounts(req.Context(), key)
 				require.NoError(t, readErr)
-				ok, claimErr := svc.BeginOpenAIRequestAttempt(req.Context(), key, account)
+				ok, claimErr := svc.BeginOpenAIRequestAttempt(req.Context(), NewOpenAIRequestPreference(key, failed), account)
 				require.NoError(t, claimErr)
 				keys, sessions = append(keys, key), append(sessions, req.Header.Get("session-id"))
 				inherited, claimed = append(inherited, len(failed)), append(claimed, ok)
 				// A retry of this SAME request must still exclude its attempted account.
-				retryOK, claimErr := svc.BeginOpenAIRequestAttempt(req.Context(), key, account)
+				retryOK, claimErr := svc.BeginOpenAIRequestAttempt(req.Context(), NewOpenAIRequestPreference(key, failed), account)
 				require.NoError(t, claimErr)
 				require.False(t, retryOK)
 				code, payload := http.StatusBadGateway, "{\"error\":\"fixture upstream failure\"}"
