@@ -105,6 +105,21 @@ def validate_release_mounts(c):
  required={"/app/sub2api","/app/resources","/app/data","/run/secrets/sub2-ingress"}
  actual={m["Destination"] for m in c["Mounts"]}
  require(required<=actual and actual<=required|{"/app/release-data"},"unreviewed application mounts")
+def copy_runtime_sidecars(pricing_source,data,destination):
+ # These are read on every request from Pricing.DataDir, alongside the catalog.
+ # Prefer the current release, with the original shared data as recovery source.
+ for name in ("qq-bot-rates.token","qq-bot-monitor.json","qq-activity-bridge.token","pages"):
+  source=next((base/name for base in (pricing_source,data) if (base/name).exists()),None)
+  if source is None:continue
+  require(not source.is_symlink(),"runtime sidecar cannot be a symlink")
+  target=destination/name
+  if source.is_dir():
+   require(all(not p.is_symlink() for p in source.rglob("*")),"runtime sidecar tree cannot contain symlinks")
+   shutil.copytree(source,target)
+   for p in (target,*target.rglob("*")):os.chown(p,1000,1000)
+  else:
+   require(source.is_file(),"runtime sidecar must be a regular file")
+   shutil.copy2(source,target);os.chmod(target,0o600);os.chown(target,1000,1000)
 def stage(commit,expected_sha,expected_pricing_sha):
  require(re.fullmatch(r"[a-f0-9]{40}",commit) and re.fullmatch(r"[a-f0-9]{64}",expected_sha),"invalid artifact identity")
  s=preflight();require(re.fullmatch(r"[a-f0-9]{64}",expected_pricing_sha),"invalid pricing identity");root=BASE/commit;require(not root.exists(),"release already staged; inspect state instead of replaying stage");BASE.mkdir(mode=0o755,exist_ok=True);root.mkdir(mode=0o755)
@@ -133,6 +148,7 @@ def stage(commit,expected_sha,expected_pricing_sha):
  pricing_source=release_source_path(c,env.get("PRICING_DATA_DIR","/app/data"))
  for filename in ("model_pricing.json","model_pricing.sha256"):
   if (pricing_source/filename).is_file():shutil.copy2(pricing_source/filename,pricing/filename);os.chown(pricing/filename,1000,1000)
+ copy_runtime_sidecars(pricing_source,data,pricing)
  shutil.copytree(mount(c,"/app/resources"),root/"resources")
  shutil.copy2(root/"model_prices_and_context_window.json",root/"resources/model-pricing/model_prices_and_context_window.json")
  s["pricing_sha"]=expected_pricing_sha
