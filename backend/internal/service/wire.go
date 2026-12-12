@@ -765,7 +765,7 @@ func ProvideImageStorageSettingService(
 }
 
 // ProvideImageTaskService 构造一次性图片任务服务。任务元数据可短暂写入
-// Redis 供浏览器轮询，生成结果只保存在当前进程内并在首次轮询时消费，
+// Redis 供浏览器轮询，生成结果只保存在当前进程内，首次取回后短时允许重取，
 // 不写入 Redis 或对象存储。
 func ProvideImageTaskService(store ImageTaskStore, settings *ImageStorageSettingService) *ImageTaskService {
 	return NewImageTaskServiceBrowserMemory(store, defaultImageTaskTTL, defaultImageTaskExecutionTimeout)

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   generateSync: vi.fn(),
   showError: vi.fn(),
   showSuccess: vi.fn(),
+  showWarning: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -40,6 +41,7 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError: mocks.showError,
     showSuccess: mocks.showSuccess,
+    showWarning: mocks.showWarning,
   }),
 }))
 
@@ -218,6 +220,69 @@ describe('ImageStudioView', () => {
 
     wrapper.unmount()
     vi.useRealTimers()
+  })
+
+  it.each([1, 6])('recovers after %i failed polls without a new generation', async (failures) => {
+    vi.useFakeTimers()
+    const wrapper = mount(ImageStudioView, { global: globalOptions })
+    try {
+      await flushPromises()
+      for (let i = 0; i < failures; i++) mocks.getTask.mockRejectedValueOnce(new TypeError('Disconnected'))
+      await wrapper.get('[data-test="prompt-input"]').setValue('recover')
+      await wrapper.get('[data-test="generate-button"]').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(wrapper.text()).toContain('imageStudio.reconnecting')
+      if (failures === 6) {
+        await vi.advanceTimersByTimeAsync(70000)
+        expect(mocks.getTask).toHaveBeenCalledTimes(6)
+        await wrapper.get('[data-test="resume-image"]').trigger('click')
+      }
+      await vi.advanceTimersByTimeAsync(6000)
+      await flushPromises()
+      expect(mocks.showSuccess).toHaveBeenCalledTimes(1)
+      expect(mocks.getTask).toHaveBeenCalledTimes(failures + 1)
+      for (const args of mocks.getTask.mock.calls) expect(args.slice(0, 2)).toEqual(['sk-key-1', 'imgtask_1'])
+      expect(mocks.submitTask).toHaveBeenCalledTimes(1)
+      expect(mocks.generateSync).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps partial outputs and warns instead of starting a second batch', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(ImageStudioView, { global: globalOptions })
+    try {
+      await flushPromises()
+      mocks.getTask.mockResolvedValueOnce({ status: 'completed', result: { data: [{ b64_json: 'YQ==' }] } })
+      await wrapper.get('[data-test="count-increase"]').trigger('click')
+      await wrapper.get('[data-test="prompt-input"]').setValue('partial batch')
+      await wrapper.get('[data-test="generate-button"]').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(mocks.showWarning).toHaveBeenCalledWith('imageStudio.partialResult:1')
+      expect(mocks.showSuccess).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('1/2')
+      expect(mocks.submitTask).toHaveBeenCalledTimes(1)
+      expect(mocks.generateSync).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry a lost submission response as a paid sync request', async () => {
+    mocks.submitTask.mockRejectedValueOnce(new TypeError('Disconnected'))
+    const wrapper = mount(ImageStudioView, { global: globalOptions })
+    await flushPromises()
+    await wrapper.get('[data-test="prompt-input"]').setValue('ambiguous')
+    await wrapper.get('[data-test="generate-button"]').trigger('click')
+    await flushPromises()
+    expect(mocks.submitTask).toHaveBeenCalledTimes(1)
+    expect(mocks.generateSync).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('submits the selected image model when editing an image', async () => {

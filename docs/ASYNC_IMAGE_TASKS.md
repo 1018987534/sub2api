@@ -16,60 +16,23 @@ The aliases are `/images/generations/async`, `/images/edits/async`, and `/images
 
 Only OpenAI and Grok groups are supported. Requests use the same JSON or multipart payload as the corresponding synchronous endpoint. Streaming image requests are rejected because a polled task returns one final JSON result.
 
-## Enabling the feature (object storage)
+## Delivery and retries in this build
 
-Asynchronous image tasks are **disabled by default** and gated on object storage. When the switch is off — or the S3 credentials are incomplete — the async endpoints return `404` and never create a task or write to Redis. This is deliberate: without offloading, large `b64_json` results (several MB each, e.g. `gpt-image-1`) would accumulate in Redis and exhaust its memory.
+The default wiring (ProvideImageTaskService) uses Redis for task metadata and a bounded, process-local buffer for generated results. It does not require object storage. Do not store generated images in Redis. The alternative uploader and resolver constructors are not the default delivery contract.
 
-### From the admin UI (recommended)
+- After a 202, keep the task ID and poll with the original API key. Retry transient GET errors with backoff, not a fresh generation. The studio pauses after six consecutive transient poll failures and allows manual resumption. A network error on submission is not evidence that a job was rejected. Only the explicit disabled-feature 404 allows synchronous fallback.
+- Task metadata lasts one hour after the last state change. A result can be fetched for at most two minutes after the first authenticated GET, never beyond the original expiry. Reads do not renew it. Listing tasks does not fetch images. DELETE /v1/images/tasks/{task_id} removes a terminal task and its local result. A running task cannot be deleted.
+- Route task lookups to the generating instance. A restart or instance switch can leave metadata without the corresponding bytes: expect 410 IMAGE_RESULT_UNAVAILABLE, not an empty success. The asynchronous buffer is capped at 256 MiB per process. A full buffer reports a delivery error, not a reason to regenerate automatically.
 
-**Admin → Backup → Async image object storage.** Saving the form takes effect immediately — the object-storage client is rebuilt on the next request, so there is no container restart.
+### Non-streaming OpenAI image requests
 
-Because the async image storage and the database backup share one S3 client, the form defaults to **reusing the backup S3 configuration**: it borrows the endpoint, region and credentials already configured above and keeps only its own bucket and prefix, so backups stay under `backups/` while images go to `images/`. Leave the bucket empty to use the backup bucket as well. Untick the box to point images at a completely separate account.
+Send a unique Idempotency-Key per intended operation and keep it stable for retries. The identity also includes authenticated user, API key, group, model, session, normalized endpoint and request content. Multipart boundaries do not affect it. Use the same fields, upload order and files. Omit the header for legacy clients: identical concurrent requests still share protection, but repeating an ordinarily delivered synchronous success starts a new generation.
 
-Saving requires step-up 2FA when that gate is enabled, for the same reason the backup S3 form does: changing the target redirects generated content to another account.
-
-Turning the switch off stops new submissions but keeps already-accepted tasks pollable, so nothing in flight is stranded.
-
-### From the config file
-
-The admin setting takes precedence. When nothing has ever been saved there, the `image_storage` block in `config.yaml` is used instead, so deployments that enabled the feature before the admin UI existed keep working untouched.
-
-Configure an S3-compatible object store (AWS S3, Cloudflare R2, Aliyun OSS, MinIO, …) in `config.yaml` (all keys also accept the `IMAGE_STORAGE_*` environment overrides):
-
-```yaml
-image_storage:
-  enabled: true
-  endpoint: "https://<account_id>.r2.cloudflarestorage.com"  # AWS 官方可留空
-  region: "auto"
-  bucket: "my-images"
-  access_key_id: "..."
-  secret_access_key: "..."
-  prefix: "images/"
-  force_path_style: false          # MinIO/path-style buckets set true
-  public_base_url: ""              # set to return public_base_url/key直链; empty → presigned URL
-  presign_expiry_hours: 24         # presigned link TTL when public_base_url is empty
-  max_download_bytes: 33554432     # cap when re-hosting an upstream image URL (32MB)
-```
-
-When a task completes, each generated image is uploaded to the bucket and the result is rewritten to a compact form: `data[].url` points at the stored object (a permanent `public_base_url/key` link, or a time-limited presigned URL) and `b64_json` is removed. Only this small JSON is stored in Redis. If an upload fails, the task is marked `failed` rather than persisting the raw base64.
-
-To support a different vendor beyond the S3-compatible client, implement the `service.ImageStorage` interface (`Save(ctx, key, contentType, data) (url, error)`) and provide it in place of the S3 implementation.
-
-### Troubleshooting: the endpoints return 404 after enabling
-
-`404 async image tasks are not enabled` means `image_storage` did not resolve to a complete configuration, so the feature stayed off. The route exists either way — the 404 comes from the handler, not from an unregistered path, which makes it easy to mistake for a missing build.
-
-Check the startup log for:
-
-```text
-WARN image_storage.enabled is true but object storage is not fully configured; async image tasks are disabled  missing_keys=[...]
-```
-
-`missing_keys` names exactly which credentials were empty when the config was loaded.
-
-Note that releases **before v0.1.161 silently dropped `IMAGE_STORAGE_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` and `_PUBLIC_BASE_URL`** when they were supplied only through the environment: those keys had no registered default, and viper cannot see an environment variable for a key it does not already know about. Deployments driven purely by `environment:` — which is what `deploy/docker-compose.yml` does by default — therefore reported `enabled: true` with empty credentials and 404'd on every async call. On an affected release the workaround is to also place the `image_storage` block in `/app/data/config.yaml` (copy it from `deploy/config.example.yaml`); once the keys exist in the file, the environment overrides apply normally.
-
-Two further causes of a 404 that are unrelated to storage: the API key's group must be on the **OpenAI or Grok** platform (any other platform, or a key with no group at all, yields `Images API is not supported for this platform`), and a task may only be polled with the **same API key that submitted it** — polling with a different key of the same user returns `image task not found` by design.
+- The original request owns a shared reservation across accounts. Another asynchronous submission receives the existing task ID when available. A synchronous retry of an asynchronous operation receives 409 image_task_exists and Location. A synchronous request still running returns 409 image_in_progress and Retry-After: 3 to duplicates.
+- A synchronous result with an operation ID, or a detected cancellation or broken response write, may be retrieved by repeating the original POST on the same instance for five minutes. A replay returns the original JSON with X-Image-Replayed: true and skips dispatch and usage recording. This buffer is capped at 128 MiB. Missing results return 410. A successful socket write alone cannot prove end-user receipt.
+- An upstream 504 stops automatic rotation. For five minutes, equivalent synchronous requests receive 504 image_upstream_timeout. Ambiguous transport and incomplete responses block new execution for 30 minutes (409 image_outcome_unknown on retry). Confirm the outcome before starting a new operation. Explicit retryable failures such as HTTP 500 or a refused connection allow rotation. A synchronous retry skips failed accounts for 30 seconds; if none remain it gets 503 and Retry-After. Repeated lookups do not extend these windows. After expiry a POST can incur a fresh charge.
+- Only a complete response containing image data is a success. A 200 error envelope or empty data array is not an image. No heartbeat is needed for background execution. Existing streaming contracts are unchanged.
+- If a later generation in a split batch fails after at least one success, the response preserves available images, `requested_count`, `completed_count` and `partial_error.code=image_partial_result`. Usage includes only completed outputs. Do not retry the entire batch. Partial synchronous results are eligible for five-minute recovery even without an operation ID.
 
 ## Submit a task
 
@@ -93,7 +56,7 @@ The server stores the initial task in Redis and responds with `202 Accepted`:
   "object": "image.generation.task",
   "status": "processing",
   "created_at": 1784092800,
-  "expires_at": 1784179200,
+  "expires_at": 1784096400,
   "poll_url": "/v1/images/tasks/imgtask_0123456789abcdef"
 }
 ```
@@ -118,11 +81,11 @@ While work is in progress:
   "object": "image.generation.task",
   "status": "processing",
   "created_at": 1784092800,
-  "expires_at": 1784179200
+  "expires_at": 1784096400
 }
 ```
 
-On success, `result` mirrors the synchronous image API body, except each image has been offloaded to object storage: `data[].url` points at the stored object and `b64_json` is stripped (so both URL and base64 upstream formats end up as compact stored links):
+On success, `result` mirrors the synchronous image API body. Both `data[].url` and `data[].b64_json` are supported:
 
 ```json
 {
@@ -138,7 +101,7 @@ On success, `result` mirrors the synchronous image API body, except each image h
   },
   "created_at": 1784092800,
   "completed_at": 1784092923,
-  "expires_at": 1784179323
+  "expires_at": 1784096523
 }
 ```
 
@@ -157,10 +120,10 @@ For URL responses, `image_url` mirrors the first `data[].url` for simple clients
   },
   "created_at": 1784092800,
   "completed_at": 1784092923,
-  "expires_at": 1784179323
+  "expires_at": 1784096523
 }
 ```
 
-All submit and poll responses include `Cache-Control: no-store`, preventing a CDN from caching the `processing` state. Tasks and results expire 24 hours after their latest state update. A task executes for at most 30 minutes.
+Submit and poll responses include `Cache-Control: no-store`. The execution context defaults to 30 minutes. Already-dispatched image calls may finish under their own bounded drain timeout. `expires_at` refers to metadata, not guaranteed availability of image bytes.
 
 Task ownership is scoped to both user and API key. Unknown task IDs and IDs owned by another key both return `404`, avoiding task-existence disclosure. Polling remains available when the completed generation used the key's remaining balance; normal authentication, disabled-key, user, IP, and group checks still apply.

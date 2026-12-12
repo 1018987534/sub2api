@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -33,6 +34,9 @@ func (u *requestFailoverAuxiliaryUpstream) Do(_ *http.Request, _ string, account
 	u.calls = append(u.calls, accountID)
 	if accountID != u.successAccount {
 		if u.failureMode == "connect" {
+			return nil, syscall.ECONNREFUSED
+		}
+		if u.failureMode == "eof" {
 			return nil, io.ErrUnexpectedEOF
 		}
 		if u.failureMode == "read" {
@@ -49,13 +53,14 @@ func (u *requestFailoverAuxiliaryUpstream) Do(_ *http.Request, _ string, account
 
 func TestOpenAIRequestFailoverAuxiliaryEntrypoints(t *testing.T) {
 	for _, endpoint := range []string{"/v1/images/generations", "/v1/alpha/search"} {
-		for _, failureMode := range []string{"http500", "connect", "read"} {
+		for _, failureMode := range []string{"http500", "connect", "read", "eof"} {
 			for _, clientRetry := range []bool{false, true} {
 				name := endpoint + "/" + failureMode + "/server"
 				if clientRetry {
 					name = endpoint + "/" + failureMode + "/client"
 				}
 				t.Run(name, func(t *testing.T) {
+					unknown := endpoint == "/v1/images/generations" && (failureMode == "read" || failureMode == "eof")
 					success := alphaSearchSuccess
 					body := "{\"model\":\"gpt-5.6-sol\",\"commands\":{\"search_query\":[{\"q\":\"news\"}]}}"
 					if endpoint == "/v1/images/generations" {
@@ -95,10 +100,21 @@ func TestOpenAIRequestFailoverAuxiliaryEntrypoints(t *testing.T) {
 						} else {
 							h.AlphaSearch(c)
 						}
-						if i == attempts-1 {
+						if unknown {
+							want := http.StatusBadGateway
+							if i > 0 {
+								want = http.StatusConflict
+							}
+							require.Equal(t, want, rec.Code, rec.Body.String())
+							require.Contains(t, rec.Body.String(), "image_outcome_unknown")
+						} else if i == attempts-1 {
 							require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 							require.JSONEq(t, success, rec.Body.String())
 						}
+					}
+					if unknown {
+						require.Equal(t, []int64{1}, upstream.calls)
+						return
 					}
 					require.Equal(t, []int64{1, 2}, upstream.calls)
 					t.Logf("endpoint=%s client_retry=%t accounts=%v completed=true", endpoint, clientRetry, upstream.calls)

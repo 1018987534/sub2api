@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -26,19 +25,29 @@ const (
 )
 
 var (
-	ErrImageTaskNotFound    = infraerrors.New(http.StatusNotFound, "IMAGE_TASK_NOT_FOUND", "image task not found")
-	ErrImageTaskForbidden   = infraerrors.New(http.StatusForbidden, "IMAGE_TASK_FORBIDDEN", "image task does not belong to this API key")
-	ErrImageTaskProcessing  = infraerrors.New(http.StatusConflict, "IMAGE_TASK_PROCESSING", "processing image tasks cannot be deleted")
-	ErrImageTaskUnavailable = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_UNAVAILABLE", "image task storage is unavailable")
+	ErrImageTaskNotFound      = infraerrors.New(http.StatusNotFound, "IMAGE_TASK_NOT_FOUND", "image task not found")
+	ErrImageTaskForbidden     = infraerrors.New(http.StatusForbidden, "IMAGE_TASK_FORBIDDEN", "image task does not belong to this API key")
+	ErrImageTaskProcessing    = infraerrors.New(http.StatusConflict, "IMAGE_TASK_PROCESSING", "processing image tasks cannot be deleted")
+	ErrImageTaskUnavailable   = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_UNAVAILABLE", "image task storage is unavailable")
+	ErrImageResultUnavailable = infraerrors.New(http.StatusGone, "IMAGE_RESULT_UNAVAILABLE", "image completed but is no longer available on this instance; do not automatically resubmit")
 )
 
 type ImageTaskMetadata struct {
+	reservedID   string
 	Mode         string
 	Prompt       string
 	Size         string
 	Quality      string
 	OutputFormat string
 	N            int
+}
+
+// ReserveID lets the gateway publish an opaque poll target in the atomic claim.
+func (m *ImageTaskMetadata) ReserveID() string {
+	if m.reservedID == "" {
+		m.reservedID = "imgtask_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	}
+	return m.reservedID
 }
 
 // ImageTaskRecord is the private Redis representation of an asynchronous image
@@ -107,8 +116,7 @@ type ImageTaskService struct {
 	enabled          bool
 	resolve          ImageStorageResolver
 	ephemeral        bool
-	ephemeralMu      sync.Mutex
-	ephemeralResults map[string]json.RawMessage
+	ephemeralResults imageResultBuffer
 	ttl              time.Duration
 	executionTimeout time.Duration
 }
@@ -128,13 +136,12 @@ func NewImageTaskServiceWithOptions(store ImageTaskStore, ttl, executionTimeout 
 }
 
 // NewImageTaskServiceBrowserMemory stores generated image results only in the
-// process memory and consumes each result on its first successful poll. Redis
+// process memory with a short grace period after the first poll. Redis
 // keeps task status and metadata so the browser can continue polling, but never
 // receives image bytes.
 func NewImageTaskServiceBrowserMemory(store ImageTaskStore, ttl, executionTimeout time.Duration) *ImageTaskService {
 	s := NewImageTaskServiceWithOptions(store, ttl, executionTimeout)
 	s.ephemeral = true
-	s.ephemeralResults = make(map[string]json.RawMessage)
 	return s
 }
 
@@ -200,7 +207,7 @@ func (s *ImageTaskService) Create(ctx context.Context, owner ImageTaskOwner, met
 	meta := normalizeImageTaskMetadata(metadata)
 	now := time.Now().UTC()
 	task := &ImageTaskRecord{
-		ID:           "imgtask_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
+		ID:           meta.ReserveID(),
 		UserID:       owner.UserID,
 		APIKeyID:     owner.APIKeyID,
 		Mode:         meta.Mode,
@@ -248,6 +255,14 @@ func normalizeImageTaskMetadata(values []ImageTaskMetadata) ImageTaskMetadata {
 }
 
 func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id string) (*ImageTask, error) {
+	return s.get(ctx, owner, id, true)
+}
+
+func (s *ImageTaskService) GetMetadata(ctx context.Context, owner ImageTaskOwner, id string) (*ImageTask, error) {
+	return s.get(ctx, owner, id, false)
+}
+
+func (s *ImageTaskService) get(ctx context.Context, owner ImageTaskOwner, id string, includeResult bool) (*ImageTask, error) {
 	if s == nil || s.store == nil {
 		return nil, ErrImageTaskUnavailable
 	}
@@ -263,11 +278,13 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 		return nil, ErrImageTaskNotFound
 	}
 	public := imageTaskToPublic(task)
-	if s.ephemeral && task.Status == ImageTaskStatusCompleted {
-		s.ephemeralMu.Lock()
-		result := append(json.RawMessage(nil), s.ephemeralResults[task.ID]...)
-		delete(s.ephemeralResults, task.ID)
-		s.ephemeralMu.Unlock()
+	if !includeResult {
+		public.Result, public.ImageURL = nil, ""
+	} else if s.ephemeral && task.Status == ImageTaskStatusCompleted {
+		result := s.ephemeralResults.get(task.ID, 2*time.Minute)
+		if len(result) == 0 {
+			return nil, ErrImageResultUnavailable
+		}
 		public.Result = result
 		public.ImageURL = firstImageTaskURL(result)
 	}
@@ -324,9 +341,7 @@ func (s *ImageTaskService) Delete(ctx context.Context, owner ImageTaskOwner, id 
 		return ErrImageTaskUnavailable.WithCause(err)
 	}
 	if s.ephemeral {
-		s.ephemeralMu.Lock()
-		delete(s.ephemeralResults, record.ID)
-		s.ephemeralMu.Unlock()
+		s.ephemeralResults.remove(record.ID)
 	}
 	return nil
 }
@@ -334,6 +349,9 @@ func (s *ImageTaskService) Delete(ctx context.Context, owner ImageTaskOwner, id 
 func (s *ImageTaskService) Complete(ctx context.Context, id string, statusCode int, result json.RawMessage) error {
 	if !json.Valid(result) {
 		return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "upstream returned a non-JSON image response"))
+	}
+	if !ValidImageResponse(result) {
+		return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "upstream returned an invalid image response"))
 	}
 	if !s.ephemeral {
 		if uploader, _ := s.current(); uploader != nil {
@@ -380,24 +398,17 @@ func (s *ImageTaskService) finish(ctx context.Context, id, status string, status
 	task.CompletedAt = &completedAt
 	task.ExpiresAt = now.Add(s.ttl).Unix()
 	if s.ephemeral && status == ImageTaskStatusCompleted {
-		s.ephemeralMu.Lock()
-		s.ephemeralResults[task.ID] = append(json.RawMessage(nil), result...)
-		s.ephemeralMu.Unlock()
+		if !s.ephemeralResults.put(task.ID, result, s.ttl, 256<<20) {
+			task.Status, task.HTTPStatus = ImageTaskStatusFailed, http.StatusServiceUnavailable
+			task.Error = imageTaskErrorJSON("image_result_unavailable", "image completed but the delivery buffer is full; do not automatically resubmit")
+			logger.L().Warn("image_task.delivery_buffer_full", zap.String("task_id", task.ID))
+		}
 	}
 	if err := s.store.Save(ctx, task, s.ttl); err != nil {
-		if s.ephemeral && status == ImageTaskStatusCompleted {
-			s.ephemeralMu.Lock()
-			delete(s.ephemeralResults, task.ID)
-			s.ephemeralMu.Unlock()
+		if s.ephemeral && task.Status == ImageTaskStatusCompleted {
+			s.ephemeralResults.remove(task.ID)
 		}
 		return ErrImageTaskUnavailable.WithCause(err)
-	}
-	if s.ephemeral && status == ImageTaskStatusCompleted {
-		time.AfterFunc(s.ttl, func() {
-			s.ephemeralMu.Lock()
-			delete(s.ephemeralResults, task.ID)
-			s.ephemeralMu.Unlock()
-		})
 	}
 	return nil
 }
