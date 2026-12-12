@@ -92,6 +92,8 @@ export default {
       modeV1: 'V1 active probes',
       modeV2: 'V2 passive monitoring',
       enableTitle: 'Enable V2 aggregation',
+      showStabilityTitle: 'Show stability',
+      showStabilityHint: 'Show or hide stability metrics and their description on the channel status page. Account statistics, scheduling, and other monitor metrics are unchanged. Save to apply.',
       enableHint:
         'Applies when system mode is V2. Turning this off only stops this config’s aggregation; the system mode switch remains under Feature switches.',
       refreshTitle: 'Aggregation interval',

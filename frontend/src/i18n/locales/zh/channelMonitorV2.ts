@@ -92,6 +92,8 @@ export default {
       modeV1: 'V1 主动探测',
       modeV2: 'V2 被动监控',
       enableTitle: '启用 V2 汇总',
+      showStabilityTitle: '显示稳定性',
+      showStabilityHint: '控制渠道状态页的稳定性指标和说明；关闭后不影响账号统计、调度和其他监控指标，保存后生效',
       enableHint: '在系统模式为 V2 时生效；关闭后仅停止本配置的汇总，系统模式开关仍在「功能开关」',
       refreshTitle: '汇总频率',
       refreshHint: '影响矩阵时间粒度与刷新节奏',

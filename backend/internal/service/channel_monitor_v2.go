@@ -37,12 +37,14 @@ type ChannelMonitorV2PlatformConfig struct {
 }
 
 type ChannelMonitorV2Config struct {
-	Version                int                              `json:"version"`
-	Enabled                bool                             `json:"enabled"`
-	RefreshIntervalSeconds int                              `json:"refresh_interval_seconds"`
-	Platforms              []ChannelMonitorV2PlatformConfig `json:"platforms"`
-	GroupIDs               []int64                          `json:"group_ids"`
-	HealthThresholds       ChannelMonitorV2HealthThresholds `json:"health_thresholds"`
+	Version                int  `json:"version"`
+	Enabled                bool `json:"enabled"`
+	RefreshIntervalSeconds int  `json:"refresh_interval_seconds"`
+	// Nil preserves visible behavior for legacy clients; explicit false hides it.
+	ShowStability    *bool                            `json:"show_stability,omitempty"`
+	Platforms        []ChannelMonitorV2PlatformConfig `json:"platforms"`
+	GroupIDs         []int64                          `json:"group_ids"`
+	HealthThresholds ChannelMonitorV2HealthThresholds `json:"health_thresholds"`
 	// IgnoredErrorCategories are excluded from error_rate / health scoring.
 	// They still appear in the error breakdown with ignored=true (greyed in UI).
 	// Unknown categories always roll into "other" via the taxonomy classifier.
@@ -263,9 +265,10 @@ type ChannelMonitorV2MatrixRow struct {
 }
 
 type ChannelMonitorV2Matrix struct {
-	GroupBy  ChannelMonitorV2GroupBy     `json:"group_by"`
-	Coverage ChannelMonitorV2Coverage    `json:"coverage"`
-	Items    []ChannelMonitorV2MatrixRow `json:"items"`
+	ShowStability bool                        `json:"show_stability"`
+	GroupBy       ChannelMonitorV2GroupBy     `json:"group_by"`
+	Coverage      ChannelMonitorV2Coverage    `json:"coverage"`
+	Items         []ChannelMonitorV2MatrixRow `json:"items"`
 }
 
 type ChannelMonitorV2ErrorRow struct {
@@ -539,7 +542,16 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 	if err != nil {
 		return nil, err
 	}
-	s.enrichGroupStability(ctx, matrix)
+	if matrix != nil {
+		matrix.ShowStability = cfg.ShowStability == nil || *cfg.ShowStability
+		if matrix.ShowStability {
+			s.enrichGroupStability(ctx, matrix)
+		} else {
+			for i := range matrix.Items {
+				matrix.Items[i].Stability = nil
+			}
+		}
+	}
 	if !admin && matrix != nil {
 		hideTP := s.hideThroughputForViewer(ctx, admin)
 		for i := range matrix.Items {

@@ -102,6 +102,8 @@ export interface MonitorCoverage {
 }
 
 export interface MonitorConfig {
+  /** Missing on older servers; stability remains visible by default. */
+  show_stability?: boolean
   version: number
   enabled: boolean
   refresh_interval_seconds: 60 | 300
@@ -185,6 +187,8 @@ export interface MonitorMatrixRow {
 }
 
 export interface MonitorMatrixResponse {
+  /** Returned with the rows so independent snapshot reads cannot flash hidden data. */
+  show_stability?: boolean
   coverage: MonitorCoverage
   group_by: MonitorMatrixGroupBy
   items: MonitorMatrixRow[]
