@@ -11,7 +11,7 @@ const layout = computed(() => auth.isAuthenticated ? AppLayout : 'div')
 </script>
 <template>
   <component :is="layout" :class="{ 'beginner-public': !auth.isAuthenticated }">
-    <div v-if="!auth.isAuthenticated" class="beginner-public-bar"><a href="/home">← 返回{{ guideSiteName }}</a><nav aria-label="教程入口"><a href="/beginner" aria-current="page">小白教程</a><a href="/login">登录 / 开始使用 ↗</a></nav></div>
+    <div v-if="!auth.isAuthenticated" class="beginner-public-bar"><a href="/home">← 返回{{ guideSiteName }}</a><nav aria-label="教程入口"><a href="/tutorial/image-api/guide.html" data-testid="image-guide-entry">生图教程</a><a href="/beginner" aria-current="page">小白教程</a><a href="/login">登录 / 开始使用 ↗</a></nav></div>
     <BeginnerGuide :site-name="guideSiteName" :inherit-theme="auth.isAuthenticated" />
   </component>
 </template>

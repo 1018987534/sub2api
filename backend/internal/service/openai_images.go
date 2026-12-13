@@ -9,10 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/textproto"
 	"os"
 	"strconv"
@@ -26,6 +30,8 @@ import (
 	"github.com/imroc/req/v3"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -42,7 +48,16 @@ const (
 	openAIImageMaxUploadPartSize           = 50 << 20 // OpenAI's documented per-image limit for GPT image edits
 	openAIImagesResponsesMainModel         = "gpt-5.6-luna"
 	openAIImagesVerbatimPromptInstructions = "When invoking the image_generation tool, use the user's image prompt verbatim. Do not rewrite, expand, summarize, embellish, translate, normalize punctuation, or add or remove visual details or constraints. Preserve the original language, wording, capitalization, quotes, and punctuation exactly."
+	openAIImageCompressMaxEdge             = 2048
+	openAIImageCompressJPEGQuality         = 82
 )
+
+// OpenAIImagesMaxRequestBodyBytes limits the buffered request before parsing.
+// It leaves room for one source image and one mask plus multipart framing.
+const OpenAIImagesMaxRequestBodyBytes int64 = 24 << 20
+
+// OpenAIImagesMaxUploadPartBytes bounds each image before local compression.
+const OpenAIImagesMaxUploadPartBytes int64 = 10 << 20
 
 // openAIImagesResponsesMainModelValue selects the Responses driver independently
 // of the image_generation tool model. An environment override lets operators
@@ -108,6 +123,7 @@ type OpenAIImagesRequest struct {
 	MarkupUpload       *OpenAIImagesUpload
 	Body               []byte
 	bodyHash           string
+	partDigest         string
 }
 
 // Keep SVG author options separate from the image model and its complexity.
@@ -450,6 +466,9 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 	}
 
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	// Provider extensions such as seed can affect a paid result even if this
+	// gateway does not parse them. Include all parts, not the random boundary.
+	parts := sha256.New()
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -476,6 +495,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		}
 
 		fileName := strings.TrimSpace(part.FileName())
+		fmt.Fprintf(parts, "%q:%q:%q:%x;", name, fileName, part.Header.Get("Content-Type"), sha256.Sum256(data))
 		if fileName != "" {
 			partContentType := strings.TrimSpace(part.Header.Get("Content-Type"))
 			if (name == "mask" || name == "markup") && len(data) > 0 {
@@ -595,11 +615,151 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 	if len(req.Uploads) == 0 && (req.IsEdits() || req.MaskUpload != nil || req.MarkupUpload != nil) {
 		return fmt.Errorf("image file is required")
 	}
+	req.partDigest = hex.EncodeToString(parts.Sum(nil))
 	return nil
 }
 
+func (r *OpenAIImagesRequest) MultipartDigest() string { return r.partDigest }
+
 func parseOpenAIImageDimensions(_ textproto.MIMEHeader) (int, int) {
 	return 0, 0
+}
+
+// CompressOpenAIImagesMultipartRequest normalizes image-edit uploads before
+// they are forwarded to an upstream model. It bounds the image dimensions and
+// re-encodes opaque images as quality-controlled JPEG; masks and transparent
+// images remain PNG so edit semantics are preserved.
+func CompressOpenAIImagesMultipartRequest(body []byte, contentType string) ([]byte, string, error) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.EqualFold(mediaType, "multipart/form-data") {
+		return body, contentType, nil
+	}
+	boundary := strings.TrimSpace(params["boundary"])
+	if boundary == "" {
+		return nil, "", fmt.Errorf("multipart boundary is required")
+	}
+
+	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	var buffer bytes.Buffer
+	writer := multipart.NewWriter(&buffer)
+	for {
+		part, nextErr := reader.NextPart()
+		if nextErr == io.EOF {
+			break
+		}
+		if nextErr != nil {
+			return nil, "", fmt.Errorf("read multipart body: %w", nextErr)
+		}
+		name := strings.TrimSpace(part.FormName())
+		fileName := strings.TrimSpace(part.FileName())
+		if fileName == "" || (name != "image" && !strings.HasPrefix(name, "image[") && name != "mask") {
+			target, createErr := writer.CreatePart(cloneMultipartHeader(part.Header))
+			if createErr != nil {
+				_ = part.Close()
+				return nil, "", fmt.Errorf("create multipart part %s: %w", name, createErr)
+			}
+			if _, copyErr := io.Copy(target, part); copyErr != nil {
+				_ = part.Close()
+				return nil, "", fmt.Errorf("copy multipart part %s: %w", name, copyErr)
+			}
+			_ = part.Close()
+			continue
+		}
+
+		data, readErr := io.ReadAll(io.LimitReader(part, OpenAIImagesMaxUploadPartBytes+1))
+		_ = part.Close()
+		if readErr != nil {
+			return nil, "", fmt.Errorf("read image file %s: %w", name, readErr)
+		}
+		if int64(len(data)) > OpenAIImagesMaxUploadPartBytes {
+			return nil, "", fmt.Errorf("image file %s exceeds %d MB", name, OpenAIImagesMaxUploadPartBytes/(1<<20))
+		}
+		compressed, outputType, outputName, compressErr := compressOpenAIImagePart(data, fileName, name == "mask")
+		if compressErr != nil {
+			return nil, "", fmt.Errorf("compress image file %s: %w", name, compressErr)
+		}
+		if int64(len(compressed)) > OpenAIImagesMaxUploadPartBytes {
+			return nil, "", fmt.Errorf("compressed image file %s exceeds %d MB", name, OpenAIImagesMaxUploadPartBytes/(1<<20))
+		}
+
+		header := cloneMultipartHeader(part.Header)
+		header.Set("Content-Type", outputType)
+		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": name, "filename": outputName}))
+		target, createErr := writer.CreatePart(header)
+		if createErr != nil {
+			return nil, "", fmt.Errorf("create compressed image part %s: %w", name, createErr)
+		}
+		if _, writeErr := target.Write(compressed); writeErr != nil {
+			return nil, "", fmt.Errorf("write compressed image part %s: %w", name, writeErr)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", fmt.Errorf("finalize compressed multipart body: %w", err)
+	}
+	return buffer.Bytes(), writer.FormDataContentType(), nil
+}
+
+func compressOpenAIImagePart(data []byte, fileName string, mask bool) ([]byte, string, string, error) {
+	decoded, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", "", fmt.Errorf("decode image: %w", err)
+	}
+	bounds := decoded.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	targetWidth, targetHeight := width, height
+	if maxEdge := imageMaxInt(width, height); maxEdge > openAIImageCompressMaxEdge {
+		scale := float64(openAIImageCompressMaxEdge) / float64(maxEdge)
+		targetWidth = imageMaxInt(1, int(float64(width)*scale))
+		targetHeight = imageMaxInt(1, int(float64(height)*scale))
+	}
+	resized := decoded
+	if targetWidth != width || targetHeight != height {
+		canvas := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
+		xdraw.CatmullRom.Scale(canvas, canvas.Bounds(), decoded, bounds, xdraw.Over, nil)
+		resized = canvas
+	}
+
+	var output bytes.Buffer
+	outputType := "image/jpeg"
+	if mask || imageHasTransparency(resized) {
+		outputType = "image/png"
+		if err := png.Encode(&output, resized); err != nil {
+			return nil, "", "", fmt.Errorf("encode PNG: %w", err)
+		}
+	} else if err := jpeg.Encode(&output, resized, &jpeg.Options{Quality: openAIImageCompressJPEGQuality}); err != nil {
+		return nil, "", "", fmt.Errorf("encode JPEG: %w", err)
+	}
+	base := fileName
+	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
+		base = base[:dot]
+	}
+	ext := ".jpg"
+	if outputType == "image/png" {
+		ext = ".png"
+	}
+	return output.Bytes(), outputType, base + ext, nil
+}
+
+func imageHasTransparency(img image.Image) bool {
+	if img == nil {
+		return false
+	}
+	bounds := img.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if _, _, _, alpha := img.At(x, y).RGBA(); alpha != 0xffff {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func imageMaxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func applyOpenAIImagesDefaults(req *OpenAIImagesRequest) {
@@ -753,6 +913,23 @@ func (s *OpenAIGatewayService) ForwardImages(
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
+	if shouldSplitOpenAIImagesRequest(account, parsed, channelMappedModel) {
+		return s.forwardOpenAIImagesIndependently(ctx, c, account, body, parsed, channelMappedModel)
+	}
+	if shouldAttemptAtomicOpenAIImagesRequest(account, parsed) {
+		return s.forwardOpenAIImagesAPIKeyWithFallback(ctx, c, account, body, parsed, channelMappedModel)
+	}
+	return s.forwardOpenAIImagesOnce(ctx, c, account, body, parsed, channelMappedModel)
+}
+
+func (s *OpenAIGatewayService) forwardOpenAIImagesOnce(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	parsed *OpenAIImagesRequest,
+	channelMappedModel string,
+) (*OpenAIForwardResult, error) {
 	switch account.Type {
 	case AccountTypeAPIKey:
 		return s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
@@ -761,6 +938,357 @@ func (s *OpenAIGatewayService) ForwardImages(
 	default:
 		return nil, fmt.Errorf("unsupported account type: %s", account.Type)
 	}
+}
+
+func shouldSplitOpenAIImagesRequest(account *Account, parsed *OpenAIImagesRequest, channelMappedModel string) bool {
+	if account == nil || account.Type != AccountTypeOAuth || !isOpenAIImagesMultiOutputRequest(parsed) {
+		return false
+	}
+	requestModel := strings.TrimSpace(parsed.Model)
+	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
+		requestModel = mapped
+	}
+	return !usesCodexDirectImages(account.GetMappedModel(requestModel))
+}
+
+func shouldAttemptAtomicOpenAIImagesRequest(account *Account, parsed *OpenAIImagesRequest) bool {
+	// API-key accounts may point at another OpenAI-compatible gateway. Try the
+	// original n first so a capable remote gateway can record the operation as
+	// one task, then fill missing outputs when that gateway ignores n.
+	return account != nil && account.Type == AccountTypeAPIKey &&
+		isOpenAIImagesMultiOutputRequest(parsed)
+}
+
+func isOpenAIImagesMultiOutputRequest(parsed *OpenAIImagesRequest) bool {
+	return parsed != nil &&
+		!parsed.Stream &&
+		parsed.N > 1 && parsed.N <= 4 &&
+		IsGPTImageGenerationModel(parsed.Model)
+}
+
+func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKeyWithFallback(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	parsed *OpenAIImagesRequest,
+	channelMappedModel string,
+) (*OpenAIForwardResult, error) {
+	startedAt := time.Now()
+	captureCtx, recorder := newOpenAIImagesForwardCaptureContext(c, ctx, body, parsed.ContentType)
+	combinedResult, forwardErr := s.forwardOpenAIImagesOnce(ctx, captureCtx, account, body, parsed, channelMappedModel)
+	capturedBody := bytes.TrimSpace(recorder.Body.Bytes())
+	if forwardErr != nil {
+		copyOpenAIImagesCapturedError(c, recorder, capturedBody)
+		return nil, forwardErr
+	}
+	if combinedResult == nil {
+		return nil, fmt.Errorf("atomic image generation returned no forwarding result")
+	}
+
+	combinedTop, combinedData, combinedUsage, err := parseOpenAIImagesCapturedResponse(capturedBody)
+	if err != nil {
+		return nil, err
+	}
+	if len(combinedData) >= parsed.N {
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), recorder.Header(), s.responseHeaderFilter)
+		contentType := strings.TrimSpace(recorder.Header().Get("Content-Type"))
+		if contentType == "" {
+			contentType = "application/json; charset=utf-8"
+		}
+		c.Data(recorder.Code, contentType, capturedBody)
+		return combinedResult, nil
+	}
+
+	responseHeader := recorder.Header().Clone()
+	responseStatus := recorder.Code
+	for len(combinedData) < parsed.N {
+		outputIndex := len(combinedData)
+		independentBody, independentContentType, err := rewriteOpenAIImagesIndependentRequest(
+			body,
+			parsed.ContentType,
+			parsed.Prompt,
+			outputIndex,
+			parsed.N,
+		)
+		if err != nil {
+			return nil, err
+		}
+		independent := *parsed
+		independent.N = 1
+		independent.Prompt = buildOpenAIImagesStandalonePrompt(parsed.Prompt, outputIndex, parsed.N)
+		independent.ContentType = independentContentType
+		independent.Body = independentBody
+		if len(independentBody) > 0 {
+			sum := sha256.Sum256(independentBody)
+			independent.bodyHash = hex.EncodeToString(sum[:8])
+		}
+
+		fallbackCtx, fallbackRecorder := newOpenAIImagesForwardCaptureContext(c, ctx, independentBody, independentContentType)
+		result, fallbackErr := s.forwardOpenAIImagesOnce(ctx, fallbackCtx, account, independentBody, &independent, channelMappedModel)
+		fallbackBody := bytes.TrimSpace(fallbackRecorder.Body.Bytes())
+		if fallbackErr != nil {
+			markPartialImageBatch(combinedTop, len(combinedData), parsed.N)
+			break
+		}
+		if result == nil {
+			return nil, fmt.Errorf("fallback image output %d returned no forwarding result", outputIndex+1)
+		}
+
+		_, responseData, responseUsage, err := parseOpenAIImagesCapturedResponse(fallbackBody)
+		if err != nil {
+			return nil, fmt.Errorf("fallback image output %d: %w", outputIndex+1, err)
+		}
+		if len(responseData) == 0 {
+			return nil, fmt.Errorf("fallback image output %d returned no image", outputIndex+1)
+		}
+		if remaining := parsed.N - len(combinedData); len(responseData) > remaining {
+			responseData = responseData[:remaining]
+		}
+		combinedData = append(combinedData, responseData...)
+		combinedUsage = mergeOpenAIImagesUsageObjects(combinedUsage, responseUsage)
+		combinedResult = mergeOpenAIImagesForwardResults(combinedResult, result)
+	}
+
+	combinedResult.ImageCount = len(combinedData)
+	combinedResult.Duration = time.Since(startedAt)
+	encodedData, err := json.Marshal(combinedData)
+	if err != nil {
+		return nil, fmt.Errorf("encode atomic image outputs: %w", err)
+	}
+	combinedTop["data"] = encodedData
+	if len(combinedUsage) > 0 {
+		encodedUsage, err := json.Marshal(combinedUsage)
+		if err != nil {
+			return nil, fmt.Errorf("encode atomic image usage: %w", err)
+		}
+		combinedTop["usage"] = encodedUsage
+	}
+	combinedTop["requested_count"], _ = json.Marshal(parsed.N)
+	combinedTop["completed_count"], _ = json.Marshal(len(combinedData))
+	responseBody, err := json.Marshal(combinedTop)
+	if err != nil {
+		return nil, fmt.Errorf("encode atomic image response: %w", err)
+	}
+	responseheaders.WriteFilteredHeaders(c.Writer.Header(), responseHeader, s.responseHeaderFilter)
+	if responseStatus < http.StatusOK || responseStatus >= http.StatusMultipleChoices {
+		responseStatus = http.StatusOK
+	}
+	c.Data(responseStatus, "application/json; charset=utf-8", responseBody)
+	return combinedResult, nil
+}
+
+func (s *OpenAIGatewayService) forwardOpenAIImagesIndependently(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	parsed *OpenAIImagesRequest,
+	channelMappedModel string,
+) (*OpenAIForwardResult, error) {
+	startedAt := time.Now()
+	var (
+		combinedResult *OpenAIForwardResult
+		combinedTop    map[string]json.RawMessage
+		combinedData   []json.RawMessage
+		combinedUsage  map[string]any
+		responseHeader http.Header
+		responseStatus = http.StatusOK
+	)
+
+	for outputIndex := 0; outputIndex < parsed.N; outputIndex++ {
+		independentBody, independentContentType, err := rewriteOpenAIImagesIndependentRequest(
+			body,
+			parsed.ContentType,
+			parsed.Prompt,
+			outputIndex,
+			parsed.N,
+		)
+		if err != nil {
+			return nil, err
+		}
+		independent := *parsed
+		independent.N = 1
+		independent.Prompt = buildOpenAIImagesStandalonePrompt(parsed.Prompt, outputIndex, parsed.N)
+		independent.ContentType = independentContentType
+		independent.Body = independentBody
+		if len(independentBody) > 0 {
+			sum := sha256.Sum256(independentBody)
+			independent.bodyHash = hex.EncodeToString(sum[:8])
+		}
+
+		captureCtx, recorder := newOpenAIImagesForwardCaptureContext(c, ctx, independentBody, independentContentType)
+		result, forwardErr := s.forwardOpenAIImagesOnce(ctx, captureCtx, account, independentBody, &independent, channelMappedModel)
+		capturedBody := bytes.TrimSpace(recorder.Body.Bytes())
+		if forwardErr != nil {
+			if len(combinedData) > 0 {
+				markPartialImageBatch(combinedTop, len(combinedData), parsed.N)
+				break
+			}
+			copyOpenAIImagesCapturedError(c, recorder, capturedBody)
+			return nil, forwardErr
+		}
+		if result == nil {
+			return nil, fmt.Errorf("independent image output %d returned no forwarding result", outputIndex+1)
+		}
+
+		responseTop, responseData, responseUsage, err := parseOpenAIImagesCapturedResponse(capturedBody)
+		if err != nil {
+			return nil, fmt.Errorf("independent image output %d: %w", outputIndex+1, err)
+		}
+		if len(responseData) == 0 {
+			return nil, fmt.Errorf("independent image output %d returned no image", outputIndex+1)
+		}
+		if combinedTop == nil {
+			combinedTop = responseTop
+			responseHeader = recorder.Header().Clone()
+			responseStatus = recorder.Code
+		}
+		combinedData = append(combinedData, responseData...)
+		combinedUsage = mergeOpenAIImagesUsageObjects(combinedUsage, responseUsage)
+		combinedResult = mergeOpenAIImagesForwardResults(combinedResult, result)
+	}
+
+	if combinedResult == nil || len(combinedData) == 0 {
+		return nil, fmt.Errorf("independent image generation returned no images")
+	}
+	combinedResult.ImageCount = len(combinedData)
+	combinedResult.Duration = time.Since(startedAt)
+
+	encodedData, err := json.Marshal(combinedData)
+	if err != nil {
+		return nil, fmt.Errorf("encode independent image outputs: %w", err)
+	}
+	combinedTop["data"] = encodedData
+	if len(combinedUsage) > 0 {
+		encodedUsage, err := json.Marshal(combinedUsage)
+		if err != nil {
+			return nil, fmt.Errorf("encode independent image usage: %w", err)
+		}
+		combinedTop["usage"] = encodedUsage
+	}
+	combinedTop["requested_count"], _ = json.Marshal(parsed.N)
+	combinedTop["completed_count"], _ = json.Marshal(len(combinedData))
+	responseBody, err := json.Marshal(combinedTop)
+	if err != nil {
+		return nil, fmt.Errorf("encode independent image response: %w", err)
+	}
+	responseheaders.WriteFilteredHeaders(c.Writer.Header(), responseHeader, s.responseHeaderFilter)
+	if responseStatus < http.StatusOK || responseStatus >= http.StatusMultipleChoices {
+		responseStatus = http.StatusOK
+	}
+	c.Data(responseStatus, "application/json; charset=utf-8", responseBody)
+	return combinedResult, nil
+}
+
+// Once any images exist, returning a failover error would discard them and
+// rerun the entire batch. Only include usage from the successful responses.
+func markPartialImageBatch(top map[string]json.RawMessage, completed, requested int) {
+	top["partial_error"] = json.RawMessage(`{"code":"image_partial_result","message":"Some image outputs could not be delivered; do not resubmit the entire batch"}`)
+	logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images partial delivery completed=%d requested=%d", completed, requested)
+}
+
+func newOpenAIImagesForwardCaptureContext(c *gin.Context, ctx context.Context, body []byte, contentType string) (*gin.Context, *httptest.ResponseRecorder) {
+	recorder := httptest.NewRecorder()
+	recorderCtx, _ := gin.CreateTestContext(recorder)
+	captureCtx := c.Copy()
+	captureCtx.Writer = recorderCtx.Writer
+	delete(captureCtx.Keys, openAIImagesJSONKeepaliveKey)
+	request := c.Request.Clone(ctx)
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	request.ContentLength = int64(len(body))
+	request.Header = c.Request.Header.Clone()
+	if strings.TrimSpace(contentType) != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	captureCtx.Request = request
+	return captureCtx, recorder
+}
+
+func copyOpenAIImagesCapturedError(c *gin.Context, recorder *httptest.ResponseRecorder, body []byte) {
+	if c == nil || recorder == nil || len(body) == 0 || recorder.Code < http.StatusBadRequest {
+		return
+	}
+	for key, values := range recorder.Header() {
+		for _, value := range values {
+			c.Writer.Header().Add(key, value)
+		}
+	}
+	c.Data(recorder.Code, recorder.Header().Get("Content-Type"), body)
+}
+
+func parseOpenAIImagesCapturedResponse(body []byte) (map[string]json.RawMessage, []json.RawMessage, map[string]any, error) {
+	if len(body) == 0 || !json.Valid(body) {
+		return nil, nil, nil, fmt.Errorf("upstream returned an invalid image response")
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		return nil, nil, nil, fmt.Errorf("parse image response: %w", err)
+	}
+	var data []json.RawMessage
+	if err := json.Unmarshal(top["data"], &data); err != nil {
+		return nil, nil, nil, fmt.Errorf("parse image response data: %w", err)
+	}
+	var usage map[string]any
+	if raw := top["usage"]; len(raw) > 0 {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		_ = decoder.Decode(&usage)
+	}
+	delete(top, "data")
+	delete(top, "usage")
+	return top, data, usage, nil
+}
+
+func mergeOpenAIImagesUsageObjects(dst, src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]any, len(src))
+	}
+	for key, value := range src {
+		switch typed := value.(type) {
+		case json.Number:
+			current, _ := dst[key].(json.Number)
+			currentValue, _ := strconv.ParseInt(current.String(), 10, 64)
+			valueInt, err := strconv.ParseInt(typed.String(), 10, 64)
+			if err == nil {
+				dst[key] = json.Number(strconv.FormatInt(currentValue+valueInt, 10))
+			}
+		case map[string]any:
+			current, _ := dst[key].(map[string]any)
+			dst[key] = mergeOpenAIImagesUsageObjects(current, typed)
+		default:
+			if _, exists := dst[key]; !exists {
+				dst[key] = value
+			}
+		}
+	}
+	return dst
+}
+
+func mergeOpenAIImagesForwardResults(dst, src *OpenAIForwardResult) *OpenAIForwardResult {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		copy := *src
+		copy.ResponseHeaders = src.ResponseHeaders.Clone()
+		copy.ImageOutputSizes = append([]string(nil), src.ImageOutputSizes...)
+		copy.ImageSizeBreakdown = cloneImageSizeBreakdown(src.ImageSizeBreakdown)
+		return &copy
+	}
+	addOpenAIUsage(&dst.Usage, src.Usage)
+	dst.ImageCount += src.ImageCount
+	dst.ImageOutputSizes = append(dst.ImageOutputSizes, src.ImageOutputSizes...)
+	for size, count := range src.ImageSizeBreakdown {
+		if dst.ImageSizeBreakdown == nil {
+			dst.ImageSizeBreakdown = make(map[string]int)
+		}
+		dst.ImageSizeBreakdown[size] += count
+	}
+	return dst
 }
 
 func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
@@ -821,6 +1349,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
+		if account.IsOpenAI() {
+			return nil, s.handleOpenAIUpstreamTransportError(upstreamCtx, c, account, err, true)
+		}
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1025,7 +1556,7 @@ func rewriteOpenAIImagesModel(body []byte, contentType string, model string) ([]
 	}
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err == nil && strings.EqualFold(mediaType, "multipart/form-data") {
-		rewrittenBody, rewrittenType, rewriteErr := rewriteOpenAIImagesMultipartModel(body, contentType, model)
+		rewrittenBody, rewrittenType, rewriteErr := rewriteOpenAIImagesMultipartFields(body, contentType, []openAIImagesMultipartField{{name: "model", value: model}})
 		return rewrittenBody, rewrittenType, rewriteErr
 	}
 	rewritten, err := sjson.SetBytes(body, "model", model)
@@ -1035,7 +1566,50 @@ func rewriteOpenAIImagesModel(body []byte, contentType string, model string) ([]
 	return rewritten, contentType, nil
 }
 
-func rewriteOpenAIImagesMultipartModel(body []byte, contentType string, model string) ([]byte, string, error) {
+// rewriteOpenAIImagesIndependentRequest turns one item in a multi-output image
+// request into a standalone upstream request. Each request asks for exactly one
+// image so the model cannot satisfy n by composing several scenes on one canvas.
+func rewriteOpenAIImagesIndependentRequest(body []byte, contentType, prompt string, outputIndex, outputCount int) ([]byte, string, error) {
+	if outputCount <= 1 {
+		return body, contentType, nil
+	}
+	if outputIndex < 0 || outputIndex >= outputCount {
+		return nil, "", fmt.Errorf("invalid independent image output index")
+	}
+	standalonePrompt := buildOpenAIImagesStandalonePrompt(prompt, outputIndex, outputCount)
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err == nil && strings.EqualFold(mediaType, "multipart/form-data") {
+		return rewriteOpenAIImagesMultipartFields(body, contentType, []openAIImagesMultipartField{
+			{name: "n", value: "1"},
+			{name: "prompt", value: standalonePrompt},
+		})
+	}
+	rewritten, err := sjson.SetBytes(body, "n", 1)
+	if err != nil {
+		return nil, "", fmt.Errorf("rewrite image request count: %w", err)
+	}
+	rewritten, err = sjson.SetBytes(rewritten, "prompt", standalonePrompt)
+	if err != nil {
+		return nil, "", fmt.Errorf("rewrite image request prompt: %w", err)
+	}
+	return rewritten, contentType, nil
+}
+
+func buildOpenAIImagesStandalonePrompt(prompt string, outputIndex, outputCount int) string {
+	return fmt.Sprintf(
+		"Create exactly one standalone image for output %d of %d. Do not create a collage, grid, contact sheet, split-screen, diptych, triptych, or multi-panel composition. If the request mentions multiple images, produce one independent variation of the requested subject in this output.\n\nOriginal request:\n%s",
+		outputIndex+1,
+		outputCount,
+		strings.TrimSpace(prompt),
+	)
+}
+
+type openAIImagesMultipartField struct {
+	name  string
+	value string
+}
+
+func rewriteOpenAIImagesMultipartFields(body []byte, contentType string, fields []openAIImagesMultipartField) ([]byte, string, error) {
 	_, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		return nil, "", fmt.Errorf("parse multipart content-type: %w", err)
@@ -1048,7 +1622,10 @@ func rewriteOpenAIImagesMultipartModel(body []byte, contentType string, model st
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
 	var buffer bytes.Buffer
 	writer := multipart.NewWriter(&buffer)
-	modelWritten := false
+	pending := make(map[string]string, len(fields))
+	for _, field := range fields {
+		pending[field.name] = field.value
+	}
 
 	for {
 		part, err := reader.NextPart()
@@ -1067,12 +1644,12 @@ func rewriteOpenAIImagesMultipartModel(body []byte, contentType string, model st
 			return nil, "", fmt.Errorf("create multipart part: %w", err)
 		}
 
-		if formName == "model" && part.FileName() == "" {
-			if _, err := target.Write([]byte(model)); err != nil {
+		if value, ok := pending[formName]; ok && part.FileName() == "" {
+			if _, err := target.Write([]byte(value)); err != nil {
 				_ = part.Close()
-				return nil, "", fmt.Errorf("rewrite multipart model: %w", err)
+				return nil, "", fmt.Errorf("rewrite multipart field %s: %w", formName, err)
 			}
-			modelWritten = true
+			delete(pending, formName)
 			_ = part.Close()
 			continue
 		}
@@ -1083,10 +1660,15 @@ func rewriteOpenAIImagesMultipartModel(body []byte, contentType string, model st
 		_ = part.Close()
 	}
 
-	if !modelWritten {
-		if err := writer.WriteField("model", model); err != nil {
-			return nil, "", fmt.Errorf("append multipart model field: %w", err)
+	for _, field := range fields {
+		value, ok := pending[field.name]
+		if !ok {
+			continue
 		}
+		if err := writer.WriteField(field.name, value); err != nil {
+			return nil, "", fmt.Errorf("append multipart field %s: %w", field.name, err)
+		}
+		delete(pending, field.name)
 	}
 	if err := writer.Close(); err != nil {
 		return nil, "", fmt.Errorf("finalize multipart body: %w", err)
@@ -1104,6 +1686,33 @@ func cloneMultipartHeader(src textproto.MIMEHeader) textproto.MIMEHeader {
 	return dst
 }
 
+// An error envelope can arrive with status 200 (e.g. after a JSON heartbeat).
+// Never count a requested n as proof that a result was generated.
+func ValidImageResponse(body []byte) bool {
+	if !json.Valid(body) {
+		return false
+	}
+	if problem := gjson.GetBytes(body, "error"); problem.Exists() && problem.Type != gjson.Null {
+		return false
+	}
+	data := gjson.GetBytes(body, "data")
+	if !data.IsArray() {
+		return false
+	}
+	valid := false
+	data.ForEach(func(_, item gjson.Result) bool {
+		for _, field := range []string{"url", "b64_json"} {
+			v := item.Get(field)
+			if v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+				valid = true
+				return false
+			}
+		}
+		return true
+	})
+	return valid
+}
+
 func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	ctx context.Context,
 	resp *http.Response,
@@ -1113,7 +1722,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 ) (OpenAIUsage, int, []string, error) {
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
-		return OpenAIUsage{}, 0, nil, err
+		return OpenAIUsage{}, 0, nil, s.newOpenAIBufferedReadFailoverError(ctx, c, account, resp, err)
+	}
+	if !parsed.Stream && !ValidImageResponse(body) {
+		return OpenAIUsage{}, 0, nil, fmt.Errorf("upstream returned no valid image")
 	}
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
