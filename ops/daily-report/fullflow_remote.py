@@ -35,6 +35,8 @@ def run(params):
     columns = [json.loads(x) for x in sql("SELECT json_build_object('table',table_name,'column',column_name) FROM information_schema.columns WHERE table_schema='public' AND table_name IN ('usage_logs','ops_error_logs') AND (column_name LIKE '%request%' OR column_name LIKE '%response%' OR column_name LIKE '%header%' OR column_name='instance_id');").splitlines()]
     escaped_start, escaped_end = start.replace("'", "''"), end.replace("'", "''")
     summary = sql("SELECT json_build_object('usage_rows',count(*),'upstream_request_ids',count(upstream_request_id),'instances',json_agg(DISTINCT instance_id)) FROM usage_logs WHERE created_at>='" + escaped_start + "' AND created_at<'" + escaped_end + "' AND account_id IN (" + scope + ');').strip()
+    if params.get('include_traces') is False:
+        return {'status':'collected','accounts':accounts,'schema':columns,'database':json.loads(summary),'traces':[],'log_coverage':{}}
     aliases = set(params.get('request_ids', []))
     def alias(x):
         return re.sub(r'^(?:client:|local:)', '', str(x or ''))

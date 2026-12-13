@@ -52,7 +52,7 @@ def run_json(command, payload, timeout=900):
         safe_stdout=None
         try:
             parsed=json.loads(p.stdout)
-            safe_stdout={k:parsed[k] for k in ('status','stage','error_type','error_code','exit_code') if k in parsed}
+            safe_stdout={k:parsed[k] for k in ('status','stage','error_type','error_code','error_line','exit_code') if k in parsed}
         except ValueError:pass
         raise RuntimeError(dump({'stage': Path(command[0]).name, 'exit_code': p.returncode,
             'safe_stdout':safe_stdout,'stderr_bytes': len(p.stderr.encode()), 'stderr_sha256': hashlib.sha256(p.stderr.encode()).hexdigest()}))
@@ -65,11 +65,21 @@ def collect_host(current, bills, skills, ssh):
     params = {'start': current['start'], 'end': current['end'],
         'account_ids': [a['id'] for a in current['accounts'] if a.get('type') == 'apikey'],
         'request_ids': sorted(ids - {''})}
-    source = (HERE / 'fullflow_remote.py').read_text() + chr(10)
-    source += 'try:' + chr(10) + ' print(json.dumps(run(' + repr(params) + ')))' + chr(10)
-    source += 'except Exception as e:' + chr(10) + " import traceback; tb=traceback.extract_tb(e.__traceback__);print(json.dumps({'status':'failed','stage':'host_evidence','error_type':type(e).__name__,'error_code':str(e) if str(e).isupper() and len(str(e))<80 else None,'error_line':tb[-1].lineno if tb else None}));raise SystemExit(2)" + chr(10)
-    return run_json(['node', str(skills / 'pwd-xiaofanqie-login/scripts/ssh-login.mjs'),
-        'run', ssh, 'sudo -n python3 -'], source, timeout=240)
+    def stage(parameters, timeout):
+        source = (HERE / 'fullflow_remote.py').read_text() + chr(10)
+        source += 'try:' + chr(10) + ' print(json.dumps(run(' + repr(parameters) + ')))' + chr(10)
+        source += 'except Exception as e:' + chr(10) + " import traceback; tb=traceback.extract_tb(e.__traceback__);print(json.dumps({'status':'failed','stage':'host_evidence','error_type':type(e).__name__,'error_code':str(e) if str(e).isupper() and len(str(e))<80 else None,'error_line':tb[-1].lineno if tb else None}));raise SystemExit(2)" + chr(10)
+        return run_json(['node', str(skills / 'pwd-xiaofanqie-login/scripts/ssh-login.mjs'),
+            'run', ssh, 'sudo -n python3 -'], source, timeout=timeout)
+    # A slow/unavailable historical log source must not erase verified key ownership.
+    metadata=stage({**params,'request_ids':[],'include_traces':False},60)
+    try:
+        traced=stage(params,95)
+        metadata.update({k:traced[k] for k in ('traces','log_coverage')})
+    except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
+        metadata['log_coverage']={'status':'unavailable','error_type':type(error).__name__,
+            'reason':'bounded_historical_log_read_failed','trace_read_seconds_limit':95,'exported_events':0}
+    return metadata
 
 
 def signature(row):
@@ -252,6 +262,8 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
             host=stage_cached(host_cache)
             if host is None:host=collect_host(current,bills,skills,ssh);stage_save(host_cache,host)
             stages.append({'phase':'host_trace_and_identity','status':'collected'})
+            if host.get('log_coverage',{}).get('status')=='unavailable':
+                stages.append({'phase':'historical_request_trace','status':'failed','reason':host['log_coverage']['reason']})
         except (RuntimeError,subprocess.TimeoutExpired,ValueError) as e:
             stages.append({'phase':'host_trace_and_identity','status':'failed','error_type':type(e).__name__,'safe_error':str(e) if isinstance(e,RuntimeError) else None})
         sources=[]
