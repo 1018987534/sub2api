@@ -265,6 +265,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
             if host.get('log_coverage',{}).get('status')=='unavailable':
                 stages.append({'phase':'historical_request_trace','status':'failed','reason':host['log_coverage']['reason']})
         except (RuntimeError,subprocess.TimeoutExpired,ValueError) as e:
+            host=host or {}
             stages.append({'phase':'host_trace_and_identity','status':'failed','error_type':type(e).__name__,'safe_error':str(e) if isinstance(e,RuntimeError) else None})
         sources=[]
         # Existing inventory evidence may scope expensive detail reads, never prove identity by itself.
@@ -284,6 +285,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
                 stage_save(upstream_cache,upstream)
             stages.append({'phase':'upstream_keys_balances_and_bill_details','status':'collected'})
         except (RuntimeError,subprocess.TimeoutExpired,ValueError) as e:
+            upstream=upstream or {}
             stages.append({'phase':'upstream_keys_balances_and_bill_details','status':'failed','error_type':type(e).__name__,'safe_error':str(e) if isinstance(e,RuntimeError) else None})
     else:stages.append({'phase':'external_evidence','status':'not_requested_in_offline_replay'})
     identities=ownership(current,host,upstream)

@@ -1,6 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
 import json
+import os
 import tempfile
 import subprocess
 import unittest
@@ -151,6 +152,18 @@ class FollowthroughTests(unittest.TestCase):
             d=f.collect_host(context(),envelope(),Path('/unused'),'unused')
         self.assertEqual(d['accounts'],metadata['accounts'])
         self.assertEqual(d['log_coverage']['status'],'unavailable')
+
+    def test_failed_live_host_stage_does_not_turn_missing_cache_into_none_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with patch.dict(os.environ,{'SUB2API_BILLING_PRIVATE_ROOT':str(root/'private')}), \
+                 patch.object(f,'collect_host',side_effect=RuntimeError('HOST_READ_FAILED')), \
+                 patch.object(f,'run_json',return_value={'keys':[],'checks':[]}):
+                result=f.complete_followthrough(project=root,current=context(),bills=envelope(),result={},
+                    skills=root,ssh='unused',output=root/'out',live=True)
+            self.assertEqual(result['execution_status'],'completed_with_stage_errors')
+            self.assertEqual(result['identity']['verified_used_records'],0)
+            self.assertIn('production_key_identity_not_fully_verified',result['remaining_evidence_gaps'])
 
 
 if __name__ == '__main__':
