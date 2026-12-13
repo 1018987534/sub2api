@@ -9,6 +9,7 @@ from decimal import Decimal
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -46,17 +47,33 @@ def save(path, value):
 
 
 def run_json(command, payload, timeout=900):
-    p = subprocess.run(command, input=payload, capture_output=True, text=True, timeout=timeout,
+    p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
         env={**os.environ, 'VAULT_DIRECT_NETWORK': os.environ.get('VAULT_DIRECT_NETWORK', 'inherit')})
+    try:
+        stdout,stderr=p.communicate(payload,timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Killing node alone leaves its ssh child holding stdout open forever.
+        # Every stage owns a process group, so time limits include all its descendants.
+        try:os.killpg(p.pid,signal.SIGTERM)
+        except ProcessLookupError:pass
+        try:stdout,stderr=p.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:os.killpg(p.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            stdout,stderr=p.communicate()
+        raise RuntimeError(dump({'stage':Path(command[0]).name,'error_code':'STAGE_TIMEOUT',
+            'seconds_limit':timeout,'exit_code':p.returncode,'stderr_bytes':len(stderr.encode()),
+            'stderr_sha256':hashlib.sha256(stderr.encode()).hexdigest()}))
     if p.returncode:
         safe_stdout=None
         try:
-            parsed=json.loads(p.stdout)
+            parsed=json.loads(stdout)
             safe_stdout={k:parsed[k] for k in ('status','stage','error_type','error_code','error_line','exit_code') if k in parsed}
         except ValueError:pass
         raise RuntimeError(dump({'stage': Path(command[0]).name, 'exit_code': p.returncode,
-            'safe_stdout':safe_stdout,'stderr_bytes': len(p.stderr.encode()), 'stderr_sha256': hashlib.sha256(p.stderr.encode()).hexdigest()}))
-    return json.loads(p.stdout)
+            'safe_stdout':safe_stdout,'stderr_bytes': len(stderr.encode()), 'stderr_sha256': hashlib.sha256(stderr.encode()).hexdigest()}))
+    return json.loads(stdout)
 
 
 def collect_host(current, bills, skills, ssh):

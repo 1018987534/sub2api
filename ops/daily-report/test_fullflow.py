@@ -4,6 +4,8 @@ import json
 import os
 import tempfile
 import subprocess
+import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -164,6 +166,13 @@ class FollowthroughTests(unittest.TestCase):
             self.assertEqual(result['execution_status'],'completed_with_stage_errors')
             self.assertEqual(result['identity']['verified_used_records'],0)
             self.assertIn('production_key_identity_not_fully_verified',result['remaining_evidence_gaps'])
+
+    def test_stage_timeout_kills_descendant_pipe_holders(self):
+        before=time.monotonic()
+        code="import subprocess,sys,time;subprocess.Popen([sys.executable,'-c','import time;time.sleep(10)']);time.sleep(10)"
+        with self.assertRaisesRegex(RuntimeError,'STAGE_TIMEOUT'):
+            f.run_json([sys.executable,'-c',code],'',timeout=0.1)
+        self.assertLess(time.monotonic()-before,3)
 
 
 if __name__ == '__main__':
