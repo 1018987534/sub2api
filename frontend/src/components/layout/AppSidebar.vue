@@ -30,7 +30,7 @@
     </div>
 
     <!-- Navigation -->
-    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" @scroll.passive="handleSidebarScroll">
+    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide">
       <!-- Admin View: Admin menu first, then personal menu -->
       <template v-if="isAdmin">
         <!-- Admin Section -->
@@ -197,7 +197,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
@@ -261,7 +261,6 @@ const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
-const lastKnownSidebarScrollTop = ref(appStore.sidebarScrollTop)
 const isDark = ref(document.documentElement.classList.contains('dark'))
 const supportUnreadCount = ref(0)
 const lotteryAvailable = ref(false)
@@ -423,30 +422,6 @@ const BatchImageIcon = {
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round',
           d: 'M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z'
-        })
-      ]
-    )
-}
-
-const AIImageIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', 'aria-hidden': 'true' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          'stroke-width': '1.8',
-          stroke: '#2dd4bf',
-          d: 'M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.847-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.847a4.5 4.5 0 003.09 3.09L15.75 12l-2.847.813a4.5 4.5 0 00-3.09 3.09z'
-        }),
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          'stroke-width': '1.8',
-          stroke: '#34d399',
-          d: 'M18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456z'
         })
       ]
     )
@@ -903,7 +878,6 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     { path: '/feedback', label: t('nav.feedback'), icon: FeedbackIcon },
     { path: '/support', label: t('nav.support'), icon: CustomerSupportIcon },
-    { path: '/image-studio', label: t('nav.imageStudio'), icon: AIImageIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
     ...customMenuItemsForUser.value.map((item): NavItem => ({
       path: `/custom/${item.id}`,
@@ -1132,27 +1106,6 @@ watch(
   { immediate: true }
 )
 
-function restoreSidebarScrollPosition() {
-  if (appStore.sidebarScrollTop <= 0 || !sidebarNavRef.value) return
-  const scrollTop = appStore.sidebarScrollTop
-  void nextTick(() => {
-    if (sidebarNavRef.value) {
-      sidebarNavRef.value.scrollTop = scrollTop
-      lastKnownSidebarScrollTop.value = scrollTop
-    }
-  })
-}
-
-function handleSidebarScroll(event: Event) {
-  const scrollTop = (event.currentTarget as HTMLElement).scrollTop
-  lastKnownSidebarScrollTop.value = scrollTop
-  appStore.sidebarScrollTop = scrollTop
-}
-
-function persistSidebarScrollPosition() {
-  appStore.sidebarScrollTop = lastKnownSidebarScrollTop.value
-}
-
 function startSidebarPolling() {
   if (sidebarPollingActive) return
   sidebarPollingActive = true
@@ -1186,17 +1139,17 @@ onMounted(() => {
     adminSettingsStore.fetch()
   }
   startSidebarPolling()
-  restoreSidebarScrollPosition()
+  if (appStore.sidebarScrollTop > 0 && sidebarNavRef.value) {
+    void nextTick(() => {
+      if (sidebarNavRef.value) sidebarNavRef.value.scrollTop = appStore.sidebarScrollTop
+    })
+  }
 })
 
-// ImageStudioView is kept alive together with its layout. The DOM can report
-// scrollTop=0 after deactivation, so persist the last value captured by scroll.
-onActivated(restoreSidebarScrollPosition)
-onActivated(startSidebarPolling)
-onDeactivated(persistSidebarScrollPosition)
-onDeactivated(stopSidebarPolling)
-onBeforeUnmount(persistSidebarScrollPosition)
-onBeforeUnmount(stopSidebarPolling)
+onBeforeUnmount(() => {
+  if (sidebarNavRef.value) appStore.sidebarScrollTop = sidebarNavRef.value.scrollTop
+  stopSidebarPolling()
+})
 </script>
 
 <style scoped>

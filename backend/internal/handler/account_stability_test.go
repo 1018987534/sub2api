@@ -25,9 +25,6 @@ func (u *stabilityBufferedUpstream) Do(req *http.Request, _ string, id int64, _ 
 	u.calls = append(u.calls, id)
 	status := http.StatusOK
 	body := `{"output":"search result"}`
-	if strings.Contains(req.URL.Path, "images") {
-		body = `{"created":1710000000,"data":[{"b64_json":"aW1hZ2U="}]}`
-	}
 	if id == 1 {
 		status = 502
 		body = `{"error":{"type":"server_error","message":"upstream unavailable"}}`
@@ -36,7 +33,7 @@ func (u *stabilityBufferedUpstream) Do(req *http.Request, _ string, id int64, _ 
 }
 
 func TestAccountStabilityBufferedEntrypointsKeepFailedAttempts(t *testing.T) {
-	for _, endpoint := range []string{"/v1/alpha/search", "/v1/images/generations"} {
+	for _, endpoint := range []string{"/v1/alpha/search"} {
 		t.Run(endpoint, func(t *testing.T) {
 			mr := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
@@ -49,15 +46,8 @@ func TestAccountStabilityBufferedEntrypointsKeepFailedAttempts(t *testing.T) {
 			h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{poolRetryCount: &retries, rateLimitService: rate})
 			c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
 			c.Request.URL.Path = endpoint
-			key, _ := c.Get(string(middleware2.ContextKeyAPIKey))
-			key.(*service.APIKey).Group.AllowImageGeneration = true
-			if strings.Contains(endpoint, "images") {
-				c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-image-1","prompt":"fixture"}`))
-				h.Images(c)
-			} else {
-				c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-5.1","commands":{"search_query":[{"q":"fixture"}]}}`))
-				h.AlphaSearch(c)
-			}
+			c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-5.1","commands":{"search_query":[{"q":"fixture"}]}}`))
+			h.AlphaSearch(c)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			require.Equal(t, []int64{1, 2}, upstream.calls)
 			got, err := latency.(service.AccountStabilityCache).GetAccountStabilityBatch(context.Background(), []int64{1, 2})

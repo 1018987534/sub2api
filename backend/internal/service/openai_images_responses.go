@@ -1922,13 +1922,6 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
-		var plugin *PluginTransportError
-		if (errors.As(err, &plugin) && plugin.RequestSent) || (!parsed.Stream && classifyUpstreamTransportError(err) == upstreamTransportTransient) {
-			return nil, fmt.Errorf("%w: upstream request failed: %s", ErrImageOutcomeUnknown, safeErr)
-		}
-		if account.IsOpenAI() && classifyUpstreamTransportError(err) != upstreamTransportTransient {
-			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: openAITransportFailoverBody}
-		}
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}
 	if resp.StatusCode >= 400 {
@@ -2039,7 +2032,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			usage, imageCount, imageOutputSizes, err = s.handleOpenAIImagesOAuthNonStreamingResponse(resp, c, parsed.ResponseFormat, requestModel)
 		}
 		if err != nil {
-			responseErr := s.handleOpenAIImagesOAuthResponseError(
+			return nil, s.handleOpenAIImagesOAuthResponseError(
 				upstreamCtx,
 				c,
 				account,
@@ -2049,10 +2042,6 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 				writerSizeBeforeResponse,
 				err,
 			)
-			if _, _, readFailed := OpenAIUpstreamStreamReadErrorDetails(err); readFailed || errors.Is(err, ErrUpstreamResponseBodyTooLarge) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return nil, fmt.Errorf("%w: %w", ErrImageOutcomeUnknown, responseErr)
-			}
-			return nil, responseErr
 		}
 	}
 	imageCount = resolveBillableImageCount(imageCount, parsed.N, imageCountBillingEnabled(getAPIKeyFromContext(c)))

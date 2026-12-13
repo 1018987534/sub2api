@@ -122,14 +122,6 @@ describe('feature route guard', () => {
     appStore.fetchPublicSettings.mockReset()
   })
 
-  it('allows any authenticated user to access image studio', async () => {
-    const { navigation, next } = runGuard({ requiresAdmin: false }, '/image-studio')
-    await navigation
-
-    expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith()
-  })
-
   it('waits for the first public-settings request before deciding payment access', async () => {
     const deferred = createDeferred<{ payment_enabled: boolean }>()
     appStore.fetchPublicSettings.mockImplementation(async () => {

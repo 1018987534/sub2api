@@ -178,14 +178,13 @@ func NewAccountModelSyncService(accounts AccountRepository, test *AccountTestSer
 	return s
 }
 
-func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, _ *config.Config, gateway *GatewayService, openAI *OpenAIGatewayService, gemini *GeminiMessagesCompatService, batchImages *BatchImagePublicService) *AccountModelSyncService {
+func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, _ *config.Config, gateway *GatewayService, openAI *OpenAIGatewayService, gemini *GeminiMessagesCompatService) *AccountModelSyncService {
 	s := NewAccountModelSyncService(accounts, test)
 	// Model catalogs are refreshed on demand on every serving node; no periodic
 	// model-list polling or manual synchronization is required.
 	gateway.SetAccountModelSyncService(s)
 	openAI.SetAccountModelSyncService(s)
 	gemini.SetAccountModelSyncService(s)
-	batchImages.SetAccountModelSyncService(s)
 	s.invalidateCatalogs = func() { gateway.InvalidateAvailableModelsCache(nil, "") }
 	return s
 }

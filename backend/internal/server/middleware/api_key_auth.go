@@ -352,11 +352,10 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 }
 
 func isAsyncImageTaskRead(method, path string) bool {
-	if method != http.MethodGet && method != http.MethodDelete {
+	if method != http.MethodGet {
 		return false
 	}
-	return path == "/v1/images/tasks" || path == "/images/tasks" ||
-		strings.HasPrefix(path, "/v1/images/tasks/") || strings.HasPrefix(path, "/images/tasks/")
+	return strings.HasPrefix(path, "/v1/images/tasks/") || strings.HasPrefix(path, "/images/tasks/")
 }
 
 // GetAPIKeyFromContext 从上下文中获取API key

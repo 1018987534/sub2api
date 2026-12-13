@@ -52,7 +52,7 @@ func (u *requestFailoverAuxiliaryUpstream) Do(_ *http.Request, _ string, account
 }
 
 func TestOpenAIRequestFailoverAuxiliaryEntrypoints(t *testing.T) {
-	for _, endpoint := range []string{"/v1/images/generations", "/v1/alpha/search"} {
+	for _, endpoint := range []string{"/v1/alpha/search"} {
 		for _, failureMode := range []string{"http500", "connect", "read", "eof"} {
 			for _, clientRetry := range []bool{false, true} {
 				name := endpoint + "/" + failureMode + "/server"
@@ -60,13 +60,8 @@ func TestOpenAIRequestFailoverAuxiliaryEntrypoints(t *testing.T) {
 					name = endpoint + "/" + failureMode + "/client"
 				}
 				t.Run(name, func(t *testing.T) {
-					unknown := endpoint == "/v1/images/generations" && (failureMode == "read" || failureMode == "eof")
 					success := alphaSearchSuccess
 					body := "{\"model\":\"gpt-5.6-sol\",\"commands\":{\"search_query\":[{\"q\":\"news\"}]}}"
-					if endpoint == "/v1/images/generations" {
-						success = "{\"created\":1,\"data\":[{\"b64_json\":\"aW1hZ2U=\"}]}"
-						body = "{\"model\":\"gpt-image-1\",\"prompt\":\"draw a cat\"}"
-					}
 					upstream := &requestFailoverAuxiliaryUpstream{successAccount: 2, successBody: success, failureMode: failureMode}
 					accounts := []service.Account{newPinnedCodexAccount(1, service.StatusActive, true, false), newPinnedCodexAccount(2, service.StatusActive, true, false)}
 					for i := range accounts {
@@ -95,26 +90,11 @@ func TestOpenAIRequestFailoverAuxiliaryEntrypoints(t *testing.T) {
 						group := &service.Group{ID: 42, Platform: service.PlatformOpenAI, AllowImageGeneration: true}
 						c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 99, GroupID: &group.ID, Group: group, User: &service.User{ID: 100}})
 						c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100})
-						if endpoint == "/v1/images/generations" {
-							h.Images(c)
-						} else {
-							h.AlphaSearch(c)
-						}
-						if unknown {
-							want := http.StatusBadGateway
-							if i > 0 {
-								want = http.StatusConflict
-							}
-							require.Equal(t, want, rec.Code, rec.Body.String())
-							require.Contains(t, rec.Body.String(), "image_outcome_unknown")
-						} else if i == attempts-1 {
+						h.AlphaSearch(c)
+						if i == attempts-1 {
 							require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 							require.JSONEq(t, success, rec.Body.String())
 						}
-					}
-					if unknown {
-						require.Equal(t, []int64{1}, upstream.calls)
-						return
 					}
 					require.Equal(t, []int64{1, 2}, upstream.calls)
 					t.Logf("endpoint=%s client_retry=%t accounts=%v completed=true", endpoint, clientRetry, upstream.calls)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -47,7 +48,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		return
 	}
 
-	body, err := readRequestBodyWithLimit(c, service.OpenAIImagesMaxRequestBodyBytes)
+	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -60,20 +61,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
-	// Async submission has already normalized the uploads before moderation.
-	execution := asyncImageExecution(c)
-	if execution == nil && isMultipartImagesContentType(c.GetHeader("Content-Type")) && strings.Contains(c.Request.URL.Path, "/images/edits") {
-		compressedBody, compressedContentType, compressErr := service.CompressOpenAIImagesMultipartRequest(body, c.GetHeader("Content-Type"))
-		if compressErr != nil {
-			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", compressErr.Error())
-			return
-		}
-		body = compressedBody
-		c.Request.Header.Set("Content-Type", compressedContentType)
-		c.Request.ContentLength = int64(len(body))
-	}
 
-	setOpsRequestContext(c, "", false)
+	if isMultipartImagesContentType(c.GetHeader("Content-Type")) {
+		setOpsRequestContext(c, "", false)
+	} else {
+		setOpsRequestContext(c, "", false)
+	}
 
 	parsed, err := h.gatewayService.ParseOpenAIImagesRequest(c, body)
 	if err != nil {
@@ -109,20 +102,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, requestModel, parsed.ModerationBody()); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
-	}
-	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
-	var delivery *imageDeliveryWriter
-	if !parsed.Stream && execution == nil {
-		var replay *service.ImageRequestReplay
-		execution, replay = h.beginImage(c, apiKey, subject.UserID, parsed, routingModel, sessionHash, "")
-		if execution == nil {
-			writeImageReplay(c, replay)
-			return
-		}
-		defer execution.finish(c.Request.Context())
-		delivery = &imageDeliveryWriter{ResponseWriter: c.Writer, ctx: c.Request.Context(), keep: imageOperationID(c) != "", multi: parsed.N > 1}
-		c.Writer = delivery
-		defer func() { c.Writer = delivery.ResponseWriter }()
 	}
 	imageReleaseFunc, acquired := h.acquireImageGenerationSlot(c, streamStarted)
 	if !acquired {
@@ -176,30 +155,13 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 	defer inflightDone()
 
+	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
-	// Buffered images have one operation-wide lease. Keep the account journal
-	// only for streams, which cannot replay a buffered JSON response.
-	requestFailoverKey := ""
-	if parsed.Stream {
-		journalBody := body
-		if parsed.Multipart {
-			journalBody = parsed.FailoverRequestIdentity()
-		}
-		requestFailoverKey = service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, routingModel, sessionHash, c.Request.URL.Path, journalBody)
-	}
-	rotation, journalErr := h.gatewayService.NewOpenAIRequestRotation(c.Request.Context(), requestFailoverKey)
-	if journalErr != nil {
-		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later", streamStarted)
-		return
-	}
-	if execution != nil {
-		rotation = service.NewOpenAIRequestPreference("", execution.lease.PreviousFailures())
-	}
-	failedAccountIDs := rotation.Excluded
+	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	stopJSONKeepalive := func() {}
@@ -217,9 +179,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			failedAccountIDs,
 			parsed.RequiredCapabilityForModel(channelMapping.MappedModel),
 		)
-		if rotation.RetrySelection(requestCtx, selection, err) {
-			continue
-		}
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.images.account_select_aborted_client_disconnected", zap.Error(err))
@@ -295,33 +254,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
-		claimed, journalErr := h.gatewayService.BeginOpenAIRequestAttempt(c.Request.Context(), rotation, account)
-		if journalErr != nil || !claimed {
-			if accountReleaseFunc != nil {
-				accountReleaseFunc()
-			}
-			if journalErr != nil {
-				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later", streamStarted)
-				return
-			}
-			failedAccountIDs[account.ID] = struct{}{}
-			continue
-		}
 
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
-		if execution != nil {
-			if !execution.lease.Renew(c.Request.Context()) {
-				if accountReleaseFunc != nil {
-					accountReleaseFunc()
-				}
-				if !failoverClientGone(c) {
-					imageTaskJSONError(c, http.StatusServiceUnavailable, "image_state_unavailable", "Image request reservation is no longer available")
-				}
-				return
-			}
-			execution.state = service.ImageUncertain
-		}
-		if delivery != nil && !jsonKeepaliveStarted {
+		if !parsed.Stream && !jsonKeepaliveStarted {
 			stopJSONKeepalive = service.StartOpenAIImagesJSONKeepalive(c, h.openAIImagesJSONKeepaliveInterval())
 			jsonKeepaliveStarted = true
 		}
@@ -335,7 +270,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardImages(requestCtx, c, account, body, parsed, channelMapping.MappedModel)
 		}()
-		h.gatewayService.RememberOpenAIRequestFailure(c, rotation, account, err, result)
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs
@@ -345,11 +279,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
 		if result != nil && result.FirstTokenMs != nil {
 			service.SetOpsLatencyMs(c, service.OpsTimeToFirstTokenMsKey, int64(*result.FirstTokenMs))
-		}
-		if execution != nil && execution.observe(c, account.ID, err, delivery) {
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
-			reqLog.Warn("openai.images.replay_protected", zap.String("state", execution.state), zap.Int64("account_id", account.ID))
-			return
 		}
 		if err != nil {
 			if result != nil && result.ImageCount > 0 {
@@ -401,7 +330,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 					}
 					if failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
-						if openAISameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
+						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 							retryFields := appendUpstreamRetryAfterField([]zap.Field{
@@ -421,7 +350,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 							continue
 						}
 					}
-
+					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
@@ -429,7 +358,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						return
 					}
 					switchCount++
-					if !account.IsOpenAI() && h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -439,7 +368,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						zap.Int("switch_count", switchCount),
 						zap.Int("max_switches", maxAccountSwitches),
 					}, failoverErr)
-					reqLog.Warn("openai.images.upstream_failover_searching", switchFields...)
+					reqLog.Warn("openai.images.upstream_failover_switching", switchFields...)
 					continue
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
@@ -472,9 +401,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), true, nil)
 		}
 
-		if err == nil && openAIForwardSucceededForScheduling(result) {
-			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
-		}
 		userAgent := c.GetHeader("User-Agent")
 		clientIP := ip.GetClientIP(c)
 		requestPayloadHash := service.HashUsageRequestPayload(body)

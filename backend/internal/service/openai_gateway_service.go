@@ -509,7 +509,6 @@ type OpenAIGatewayService struct {
 	openaiRequestFailoverMu             sync.Mutex
 	openaiRequestFailovers              map[string]openAIRequestFailoverEntry
 	openaiRequestClaims                 map[openAIRequestClaimKey]openAIRequestClaim
-	imageRequests                       imageRequestJournal
 	grokCredentialMutationLocks         sync.Map // key: int64(accountID), value: *sync.Mutex
 	openaiOAuth429WindowStartUnixNano   atomic.Int64
 	openaiOAuth429WindowCount           atomic.Int64
