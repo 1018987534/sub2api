@@ -271,5 +271,22 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(rows[0]['upstream_request_id'],'req_fixture')
 
 
+class FocusedResidualContinuationTests(unittest.TestCase):
+    def test_exact_key_residual_scope_is_retraced_when_global_diagnostic_scope_differs(self):
+        host={'accounts':[{'account_id':7,'origin':'https://a.example','key_sha256':'x'}], 'schema':[], 'database':{'upstream_request_ids':0},'traces':[], 'log_coverage':{'status':'collected','exported_events':0,'literal_supplier_query_ids':['wrong-global-id']}}
+        focused={**host,'log_coverage':{'status':'collected','exported_events':0,'literal_supplier_query_ids':['upstream-1']}}
+        upstream={'keys':[{'origin':'https://a.example','account_ref':'ref','key_id':88,'key_sha256':'x'}],'checks':[]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch.dict(os.environ,{'SUB2API_BILLING_PRIVATE_ROOT':str(root/'private')}),patch.object(f,'collect_host',side_effect=[host,focused]) as collect,patch.object(f,'run_json',return_value=upstream):
+                result=f.complete_followthrough(project=root,current=context(),bills=envelope([bill(1),bill(2)]),result={},skills=root,ssh='unused',output=root/'out',live=True)
+            self.assertEqual(collect.call_count,2)
+            self.assertEqual(collect.call_args_list[-1].kwargs['focus_request_ids'],{'upstream-1'})
+            evidence=json.loads((root/'out/followthrough-evidence.json').read_text())
+            self.assertTrue(evidence['trace_coverage']['focused_residual_query_complete'])
+            self.assertEqual(result['stages'][-1]['phase'],'focused_residual_trace')
+            self.assertEqual(result['stages'][-1]['status'],'collected')
+
+
 if __name__ == '__main__':
     unittest.main()

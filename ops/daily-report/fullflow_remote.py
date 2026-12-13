@@ -312,6 +312,7 @@ def collect_traces(params, sql, command, accounts, columns, summary):
             'instance':'ovh-us-01','files':files,'available_files':available,'application_containers':containers,
             'indexed_system_log_rows':indexed_count,'persisted_error_attempt_ids':error_ids,'source_errors':errors,
             'literal_error_references':literal_error_refs,'literal_native_references':native_literal_refs,
+            'literal_supplier_query_ids':safe_focus,
             'id_field_counts':dict(fields),'event_counts':dict(events),'roots_checked':len(roots),
             'lines_seen':lines_seen,'outside_window_lines':outside,'rejected_lines':rejected,
             'first_log_time':minimum.isoformat() if minimum else None,'last_log_time':maximum.isoformat() if maximum else None,

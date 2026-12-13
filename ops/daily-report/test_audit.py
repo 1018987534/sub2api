@@ -253,6 +253,19 @@ class AuditTests(unittest.TestCase):
             self.assertNotIn(label, html)
 
 
+class CoveredWindowSessionTests(unittest.TestCase):
+    def test_exact_used_identity_coverage_does_not_require_unrelated_logins(self):
+        d,b=AuditTests().fixture();b['providers'][0]['account_ref']='ref'
+        proof={'window':{k:d[k] for k in ['date','start','end']},'identity':[{'account_id':3,'usage_rows':1,'match':'exact_origin_key','upstream':[{'origin':'https://billing.example','account_ref':'ref'}]}]}
+        self.assertTrue(audit.used_identity_proof_covers_window(d,b,proof))
+        changed=copy.deepcopy(proof);changed['window']['date']='2026-12-11'
+        self.assertFalse(audit.used_identity_proof_covers_window(d,b,changed))
+        changed=copy.deepcopy(proof);changed['identity'][0]['usage_rows']=2
+        self.assertFalse(audit.used_identity_proof_covers_window(d,b,changed))
+        changed=copy.deepcopy(b);changed['providers'][0]['status']='unverified'
+        self.assertFalse(audit.used_identity_proof_covers_window(d,changed,proof))
+
+
 class QuantityConclusionTests(unittest.TestCase):
     def test_formula_correct_supplier_with_unattributed_charge_is_not_normal(self):
         d,b=AuditTests().fixture();b['providers'][0]['rows'][0].update(total_cost='0.1',rate_multiplier='0.1')

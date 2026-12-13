@@ -99,7 +99,7 @@ def run_json(command, payload, timeout=900):
     return data
 
 
-def collect_host(current, bills, skills, ssh):
+def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=None, focus_only=False):
     # Scope on the host by production accounts, not tens of thousands of UUIDs.
     # Code delivery must not depend on the credential helper's stdin handling.
     params = {'start': current['start'], 'end': current['end'],
@@ -113,7 +113,8 @@ def collect_host(current, bills, skills, ssh):
             if remaining[sig]>0:
                 remaining[sig]-=1
                 if alias(row.get('request_id')):params['request_ids'].append(alias(row['request_id']))
-    params['focus_only']=False
+    params['request_ids']=sorted(set(focus_request_ids) | (set() if focus_only else set(params['request_ids'])))
+    params['focus_only']=focus_only
     def stage(parameters, timeout):
         source = (HERE / 'fullflow_remote.py').read_text() + chr(10)
         source += 'try:' + chr(10) + ' import base64; print(json.dumps({"encoding":"gzip-base64","payload":base64.b64encode(gzip.compress(json.dumps(run(' + repr(parameters) + '),separators=(",",":")).encode(),compresslevel=1)).decode()}))' + chr(10)
@@ -125,7 +126,7 @@ def collect_host(current, bills, skills, ssh):
             return json.loads(gzip.decompress(base64.b64decode(data['payload'])))
         return data
     # A slow/unavailable historical log source must not erase verified key ownership.
-    metadata=stage({**params,'request_ids':[],'include_traces':False},60)
+    metadata=dict(metadata) if metadata is not None else stage({**params,'request_ids':[],'include_traces':False},60)
     try:
         traced=stage({**params,'log_only':True},300)
         metadata.update({k:traced[k] for k in ('traces','log_coverage','non_usage_activities') if k in traced})
@@ -378,6 +379,27 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         provider['rows']=[r for r in provider['rows'] if r.get('api_key_id') not in ids]+selected
         refreshed.append({'origin':fresh['origin'],'account_ref':fresh['account_ref'],'before_rows':len(prior),'after_rows':len(selected)})
     counts,exact=analyze_counts(current,updated,identities,host.get('traces',[]))
+    # A global multiset can select the wrong member of a repeated token/image
+    # signature. Once exact key ownership is known, trace the actual per-key
+    # residual IDs, never treat the earlier diagnostic scope as complete.
+    residual_ids={alias(r.get('request_id')) for c in counts if c['difference']>0 for r in c['residual_upstream']} - {''}
+    queried=set(host.get('log_coverage',{}).get('literal_supplier_query_ids',[]))
+    if live and not evidence_input and residual_ids-queried and host.get('log_coverage',{}).get('status')=='collected':
+        focused=collect_host(current,updated,skills,ssh,focus_request_ids=residual_ids,metadata=host,focus_only=True)
+        if focused.get('log_coverage',{}).get('status')=='collected':
+            merged={dump(r):r for r in host.get('traces',[])+focused.get('traces',[])}
+            primary_coverage=host['log_coverage']
+            focused_coverage=focused['log_coverage']
+            host={**host,**focused,'traces':list(merged.values())}
+            host['log_coverage']={**primary_coverage,'focused_residual_query':focused_coverage,
+                'literal_supplier_query_ids':sorted(queried|set(focused_coverage.get('literal_supplier_query_ids',[])))}
+            host['log_coverage']['exported_events']=len(host['traces'])
+            host['log_coverage']['focused_residual_query_complete']=residual_ids.issubset(set(host['log_coverage'].get('literal_supplier_query_ids',[])))
+            stages.append({'phase':'focused_residual_trace','status':'collected','supplier_request_ids':len(residual_ids)})
+            stage_save(host_cache,host)
+            counts,exact=analyze_counts(current,updated,identities,host.get('traces',[]))
+        else:
+            stages.append({'phase':'focused_residual_trace','status':'failed','reason':focused.get('log_coverage',{}).get('reason','focused_trace_failed')})
     trace_complete=host.get('log_coverage',{}).get('status')=='collected'
     quantity_reviews=[]
     brands={p['origin']:p.get('name') for p in bills['providers']}
@@ -394,6 +416,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
                 'charged':str(sum((Decimal(str(r.get('actual_cost') or 0)) for r in rows),Decimal(0))),
                 'currency':'supplier_credits','expected':None,'difference':None,
                 'status':count['status'],'bills':rows,
+                'residual_selection':'multiset_representatives_not_exact_unmatched_bills',
                 'error_links':count.get('residual_error_links',[]),
                 'conclusion':'上游账单算式未发现异常；本站缺对应计量，已查保留日志及错误链但没有精确跨站请求号。不能证明属于多扣，也不能判为已对平。'})
     balances=[verify_ledger(c,current['start'],current['end']) for c in upstream.get('checks',[])]

@@ -522,6 +522,17 @@ def collect_snapshot(day, output, skills, ssh, refresh=False, window=None):
     return data
 
 
+def used_identity_proof_covers_window(current, bills, proof):
+    """Do not re-login unrelated identities on an already-covered exact window."""
+    if not bills or any(proof.get('window',{}).get(k)!=current.get(k) for k in ('date','start','end')):return False
+    ids={a['id'] for a in current['accounts'] if a.get('type')=='apikey'}
+    used=Counter(r['account_id'] for r in current['usage'] if r.get('account_id') in ids)
+    sources={(p['origin'],p.get('account_ref')) for p in bills['providers'] if p['status']=='collected'}
+    covered={r['account_id']:r for r in proof.get('identity',[]) if r.get('match') in ('exact_origin_key','registered_gateway_key')}
+    return bool(used) and all(aid in covered and covered[aid].get('usage_rows')==count and
+        any((p.get('origin'),p.get('account_ref')) in sources for p in covered[aid].get('upstream',[])) for aid,count in used.items())
+
+
 def billing_conclusions(result):
     """Supplier verdicts and model-level bill arithmetic, not operational metrics."""
     names = {"1": "哈基米", "5": "TNT", "3": "小白", "7": "聪明 AI", "10": "元点", "11": "黄桃（HT）", "6": "CCCX"}
@@ -626,9 +637,9 @@ def report_html(result, dates, business):
         for review in supplier["reviews"]:
             if review['code']=='UNATTRIBUTED_SUPPLIER_BILL':
                 attributed=review.get('status')=='billed_failed_local_attempts'
-                body += '<p><strong>' + esc(review['model']) + '：上游比本站多' + str(review['rows']) + '笔账单，已收' + money(review['charged']) + '上游积分；' + ('已关联本站失败尝试，不等于已确认多扣。' if attributed else '归属无法证实，不是已确认多扣。') + '</strong></p>'
+                body += '<p><strong>' + esc(review['model']) + '：上游账单数比本站多' + str(review['rows']) + '笔，残差候选样本实收' + money(review['charged']) + '上游积分；' + ('已关联本站失败尝试，不等于已确认多扣。' if attributed else '归属无法证实，不是已确认多扣。') + '</strong></p>'
                 body += '<p>' + ('账单已通过原始请求标识关联失败请求；失败消费不等于计费算式错误。' if attributed else '计费算式未发现异常，但完整保留日志、错误重试链没有可连接两站的原始请求号；无法证明应收为零，所以不捏造多扣金额，也不列为正常。') + '</p>'
-                body += '<details data-report-evidence><summary>查看全部差异账单</summary><ul>'
+                body += '<p>以下为按计量多重集合选出的残差候选，不冒充精确识别出的未匹配账单；它们的实收也不当作已确认多扣。</p><details data-report-evidence><summary>查看数量残差候选账单</summary><ul>'
                 for bill in review.get('bills',[]):
                     body += '<li>账单#' + esc(bill['id']) + '，北京时间' + esc(str(bill['created_at'])[:19].replace('T',' ')) + '，实收' + money(bill['actual_cost']) + '上游积分；请求号' + esc(bill.get('request_id')) + '。</li>'
                 body += '</ul></details>'
@@ -661,7 +672,7 @@ def report_html(result, dates, business):
     body += '<p><a href="findings.csv">异常账单</a> · <a href="accounts.csv">账号明细</a> · <a href="providers.csv">登录账号与时间范围</a> · <a href="summary.json">精确汇总</a></p>'
     if result.get("followthrough"):
         body += '<p><a href="followthrough.json">自动追查结果</a> · <a href="followthrough-evidence.json">Key归属、数量差异、请求号与余额流水证据</a></p>'
-        body += '<p><a href="unattributed-bills.csv">全部归属缺证据账单</a>。上游历史余额流水为管理员接口，普通账号访问结果见证据。现有登录已覆盖本窗口全部已用Key；重新登录不能补出当时未保存的跨站请求号。</p>'
+        body += '<p><a href="unattributed-bills.csv">数量残差候选账单CSV</a>。上游历史余额流水为管理员接口，普通账号访问结果见证据。现有登录已覆盖本窗口全部已用Key；重新登录不能补出当时未保存的跨站请求号。</p>'
     body += '</details></main>'
     return body
 
@@ -710,6 +721,11 @@ def execute(args):
         source_bills = daily.load(args.bills_input) if args.bills_input else daily.load(cache) if cache.is_file() else None
         retry_unverified = args.retry_unverified or (not args.bills_input and not args.refresh
             and billing_cache_has_gaps(source_bills, cache_key, start, end))
+        proof_path=output/day/'followthrough-evidence.json'
+        if retry_unverified and not args.retry_unverified and not args.refresh and source_bills and source_bills.get('cache_key')==cache_key and proof_path.is_file():
+            try:
+                if used_identity_proof_covers_window(current,source_bills,daily.load(proof_path)):retry_unverified=False
+            except (ValueError,KeyError,TypeError):pass
         if args.bills_input and not retry_unverified:
             bills = daily.load(args.bills_input)
         elif cache.is_file() and not args.refresh and not retry_unverified and daily.load(cache).get("cache_key") == cache_key:
@@ -773,7 +789,7 @@ def execute(args):
         daily.csv_write(dest / "error-attempts.csv", errors["attempt_evidence"])
         daily.csv_write(dest / 'unattributed-bills.csv',[{'supplier':q['name'],'origin':q['origin'],
             'key_id':q['key_id'],'model':q['model'],'status':q['status'],
-            'currency':q['currency'],'expected_cost':None,'overcharge_confirmed':False,**bill}
+            'currency':q['currency'],'expected_cost':None,'overcharge_confirmed':False,'exact_unmatched_bill':False,**bill}
             for q in followthrough.get('quantity_reviews',[]) for bill in q.get('bills',[])])
         atomic_json(dest / "stability.json", {key: errors[key] for key in ("stability", "image_specialist")})
         atomic_json(dest / "summary.json", {k: v for k, v in result.items() if k not in ("matches", "findings")})
