@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -48,7 +47,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		return
 	}
 
-	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+	body, err := readRequestBodyWithLimit(c, service.OpenAIImagesMaxRequestBodyBytes)
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -62,11 +61,18 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		return
 	}
 
-	if isMultipartImagesContentType(c.GetHeader("Content-Type")) {
-		setOpsRequestContext(c, "", false)
-	} else {
-		setOpsRequestContext(c, "", false)
+	// Async submission has already normalized uploads before moderation.
+	if !c.GetBool(asyncImageNormalizedKey) && isMultipartImagesContentType(c.GetHeader("Content-Type")) && strings.Contains(c.Request.URL.Path, "/images/edits") {
+		compressedBody, compressedContentType, compressErr := service.CompressOpenAIImagesMultipartRequest(body, c.GetHeader("Content-Type"))
+		if compressErr != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", compressErr.Error())
+			return
+		}
+		body = compressedBody
+		c.Request.Header.Set("Content-Type", compressedContentType)
+		c.Request.ContentLength = int64(len(body))
 	}
+	setOpsRequestContext(c, "", false)
 
 	parsed, err := h.gatewayService.ParseOpenAIImagesRequest(c, body)
 	if err != nil {

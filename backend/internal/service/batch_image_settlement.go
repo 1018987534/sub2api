@@ -280,6 +280,12 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 		SessionID:             job.SessionID,
 		CreatedAt:             createdAt,
 	}
+	if job.AccountImageCost != nil {
+		base := float64(job.SuccessCount) * job.AccountImageCost.UnitPrice
+		rate := job.AccountImageCost.RateMultiplier
+		usageLog.AccountStatsCost = &base
+		usageLog.AccountRateMultiplier = &rate
+	}
 	writeUsageLogBestEffort(ctx, s.UsageLogRepo, usageLog, "service.batch_image_settlement")
 }
 

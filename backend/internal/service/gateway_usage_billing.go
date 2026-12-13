@@ -922,6 +922,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
+	var accountQuotaBaseCost *float64
+	if applyAccountImageCost(usageLog, account, result.ImageEndpoint, cost) {
+		accountQuotaBaseCost = usageLog.AccountStatsCost
+		accountRateMultiplier = *usageLog.AccountRateMultiplier
+	}
 	if s.rateLimitService != nil {
 		s.rateLimitService.ObserveTotalDurationLatency(ctx, account, usageLog)
 	}
@@ -944,6 +949,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
 		IsSubscriptionBill:         isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
 		AccountRateMultiplier:      accountRateMultiplier,
+		AccountQuotaBaseCost:       accountQuotaBaseCost,
 		APIKeyService:              input.APIKeyService,
 		Platform:                   quotaPlatform,
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
@@ -1361,12 +1367,12 @@ func (s *GatewayService) calculateImageCost(
 			ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 		})
 		if err == nil {
-			return cost
+			return withGroupImageBilling(cost, true)
 		}
 	}
 	groupConfig := imagePriceConfigFromAPIKey(apiKey)
 	if apiKeyHasConfiguredImagePrice(apiKey, sizeTier) {
-		return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
+		return withGroupImageBilling(s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier), true)
 	}
 	if resolved != nil && resolved.Source == PricingSourceChannel {
 		tokens := UsageTokens{
@@ -1396,7 +1402,7 @@ func (s *GatewayService) calculateImageCost(
 				logger.LegacyPrintf("service.gateway", "Calculate image channel cost failed: %v", err)
 				return &CostBreakdown{ActualCost: 0}
 			}
-			return cost
+			return withGroupImageBilling(cost, forcePerImage)
 		case !forcePerImage:
 			// token 模式且开关未强制按张：保持原 token 计费。
 			gid := apiKey.Group.ID
@@ -1417,12 +1423,12 @@ func (s *GatewayService) calculateImageCost(
 				logger.LegacyPrintf("service.gateway", "Calculate image token cost failed: %v", err)
 				return &CostBreakdown{ActualCost: 0}
 			}
-			return cost
+			return withGroupImageBilling(cost, forcePerImage)
 		}
 		// token 模式 + 开关强制按张：跳过 token 分支，落到下面的按张计费。
 	}
 
-	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
+	return withGroupImageBilling(s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier), forcePerImage)
 }
 
 func (usage ClaudeUsage) billingUsageTokens() UsageTokens {

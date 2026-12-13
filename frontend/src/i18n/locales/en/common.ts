@@ -169,6 +169,8 @@ export default {
     announcements: 'Announcements',
     apiKeys: 'API Keys',
     beginnerGuide: 'Beginner Guide',
+    imageGuide: 'Image Guide',
+    imageStudio: 'AI Images',
     batchImage: 'Batch Images',
     usage: 'Usage',
     redeem: 'Redeem',

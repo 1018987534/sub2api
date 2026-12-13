@@ -29,6 +29,12 @@ describe('AppSidebar scroll position persistence', () => {
     expect(componentSource).toContain("const sidebarNavRef = ref<HTMLElement | null>(null)")
   })
 
+  it('persists the latest position while the sidebar is scrolling', () => {
+    expect(componentSource).toContain('@scroll.passive="handleSidebarScroll"')
+    expect(componentSource).toContain('lastKnownSidebarScrollTop.value = scrollTop')
+    expect(componentSource).toContain('appStore.sidebarScrollTop = scrollTop')
+  })
+
   it('saves scroll position on beforeUnmount', () => {
     expect(componentSource).toContain('onBeforeUnmount')
     expect(componentSource).toContain('appStore.sidebarScrollTop')
@@ -41,6 +47,12 @@ describe('AppSidebar scroll position persistence', () => {
     expect(componentSource).toContain('nextTick')
   })
 
+  it('preserves scroll position when the image studio layout is kept alive', () => {
+    expect(componentSource).toContain('onActivated(restoreSidebarScrollPosition)')
+    expect(componentSource).toContain('onDeactivated(persistSidebarScrollPosition)')
+    expect(componentSource).toContain('onBeforeUnmount(persistSidebarScrollPosition)')
+    expect(componentSource).toContain('appStore.sidebarScrollTop = lastKnownSidebarScrollTop.value')
+  })
 })
 
 describe('AppSidebar collapsible groups', () => {
@@ -61,6 +73,27 @@ describe('AppSidebar header styles', () => {
     expect(sidebarBrandBlockMatch).not.toBeNull()
     expect(sidebarHeaderBlockMatch?.[0]).not.toContain('@apply overflow-hidden;')
     expect(sidebarBrandBlockMatch?.[0]).not.toContain('overflow: hidden;')
+  })
+})
+
+describe('AppSidebar image studio access', () => {
+  it('shows image studio below profile and before custom recharge menus', () => {
+    const profileIndex = componentSource.indexOf("{ path: '/profile', label: t('nav.profile'), icon: UserIcon }")
+    const imageStudioIndex = componentSource.indexOf("{ path: '/image-studio', label: t('nav.imageStudio'), icon: AIImageIcon }")
+    const customMenuIndex = componentSource.indexOf('...customMenuItemsForUser.value.map')
+
+    expect(profileIndex).toBeGreaterThan(-1)
+    expect(imageStudioIndex).toBeGreaterThan(profileIndex)
+    expect(customMenuIndex).toBeGreaterThan(imageStudioIndex)
+    expect(componentSource).not.toContain('flagImageStudioPreview')
+    expect(componentSource).not.toContain('canAccessImageStudioPreview')
+  })
+
+  it('uses a dedicated colored sparkle icon instead of the batch camera icon', () => {
+    expect(componentSource).toContain('const AIImageIcon = {')
+    expect(componentSource).toContain("stroke: '#2dd4bf'")
+    expect(componentSource).toContain("stroke: '#34d399'")
+    expect(componentSource).toContain("{ path: '/image-studio', label: t('nav.imageStudio'), icon: AIImageIcon }")
   })
 })
 
