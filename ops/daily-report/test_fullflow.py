@@ -2,7 +2,9 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import tempfile
+import subprocess
 import unittest
+from unittest.mock import patch
 
 import fullflow as f
 
@@ -142,6 +144,13 @@ class FollowthroughTests(unittest.TestCase):
             r=f.complete_followthrough(project=root,current=c,bills=envelope(),result={},skills=root,
                 ssh='unused',output=root/'out',live=False,evidence_input=fixture)
             self.assertEqual(r['identity']['used_production_records'],1)
+
+    def test_slow_log_read_preserves_collected_identity(self):
+        metadata={'accounts':[{'account_id':7}], 'database':{'upstream_request_ids':0},'schema':[],'traces':[]}
+        with patch.object(f,'run_json',side_effect=[metadata,subprocess.TimeoutExpired('node',95)]):
+            d=f.collect_host(context(),envelope(),Path('/unused'),'unused')
+        self.assertEqual(d['accounts'],metadata['accounts'])
+        self.assertEqual(d['log_coverage']['status'],'unavailable')
 
 
 if __name__ == '__main__':
