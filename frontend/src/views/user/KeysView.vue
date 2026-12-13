@@ -48,7 +48,7 @@
       </template>
 
       <template #actions>
-        <div class="flex justify-end gap-3">
+        <div class="flex flex-wrap justify-end gap-3">
           <router-link to="/beginner" class="btn btn-secondary">{{ t('nav.beginnerGuide') }}</router-link>
           <button
             @click="loadApiKeys"

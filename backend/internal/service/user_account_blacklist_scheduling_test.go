@@ -157,14 +157,15 @@ func TestUserAccountBlacklistProtocolEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int64(22), a.ID)
 	})
-	t.Run("batch image selection", func(t *testing.T) {
+	t.Run("batch image selection follows official behavior", func(t *testing.T) {
 		svc, _, _, _, _ := newTestBatchImagePublicService(true)
 		svc.AccountRepo = &publicBatchImageAccountRepo{accounts: []Account{testBatchImageAccount(11, AccountTypeAPIKey), testBatchImageAccount(22, AccountTypeAPIKey)}}
 		_, a, err := svc.selectProviderAndAccount(blacklistTestContext(11), testBatchImageOwner(), BatchImageProviderGeminiAPI, "gemini-2.5-flash-image")
 		require.NoError(t, err)
-		require.Equal(t, int64(22), a.ID)
-		_, _, err = svc.selectProviderAndAccount(blacklistTestContext(11, 22), testBatchImageOwner(), BatchImageProviderGeminiAPI, "gemini-2.5-flash-image")
-		require.ErrorIs(t, err, ErrBatchImageNoAccountAvailable)
+		require.Equal(t, int64(11), a.ID)
+		_, a, err = svc.selectProviderAndAccount(blacklistTestContext(11, 22), testBatchImageOwner(), BatchImageProviderGeminiAPI, "gemini-2.5-flash-image")
+		require.NoError(t, err)
+		require.Equal(t, int64(11), a.ID)
 	})
 	t.Run("bound video never calls blocked account", func(t *testing.T) {
 		svc := &OpenAIGatewayService{}

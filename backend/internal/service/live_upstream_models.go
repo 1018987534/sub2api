@@ -14,12 +14,6 @@ import (
 
 const liveModelListingTimeout = 5 * time.Second
 
-func (s *BatchImagePublicService) SetAccountModelSyncService(syncer *AccountModelSyncService) {
-	if s != nil {
-		s.accountModelSync = syncer
-	}
-}
-
 func (s *GatewayService) SetAccountModelSyncService(syncer *AccountModelSyncService) {
 	if s != nil {
 		s.accountModelSync = syncer

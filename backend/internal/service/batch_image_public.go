@@ -93,14 +93,12 @@ type BatchImagePublicService struct {
 	BillingRepo       UsageBillingRepository
 	AuthCache         APIKeyAuthCacheInvalidator
 	Config            *config.Config
-	accountModelSync  *AccountModelSyncService
 }
 
 type BatchImagePricingSnapshot struct {
 	BaseUnitPrice           float64
 	GroupRateMultiplier     float64
 	AccountRateMultiplier   float64
-	AccountImageCost        *AccountImageCostSnapshot
 	BatchDiscountMultiplier float64
 	HoldMultiplier          float64
 	BillableUnitPrice       float64
@@ -279,7 +277,6 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		BaseUnitPrice:           pricingSnapshot.BaseUnitPrice,
 		GroupRateMultiplier:     pricingSnapshot.GroupRateMultiplier,
 		AccountRateMultiplier:   pricingSnapshot.AccountRateMultiplier,
-		AccountImageCost:        pricingSnapshot.AccountImageCost,
 		BatchDiscountMultiplier: pricingSnapshot.BatchDiscountMultiplier,
 		HoldMultiplier:          pricingSnapshot.HoldMultiplier,
 		BillableUnitPrice:       pricingSnapshot.BillableUnitPrice,
@@ -633,7 +630,6 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 	}
 
 	modelsByProvider := make(map[string]map[string]struct{})
-	refreshed := make(map[int64]Account)
 	for _, providerName := range batchImageProviderSelectionOrder("") {
 		provider, ok := s.ProviderRegistry.Get(providerName)
 		if !ok || provider == nil {
@@ -643,27 +639,8 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		if err != nil {
 			return nil, err
 		}
-		eligible := make([]Account, 0, len(accounts))
-		for i := range accounts {
-			_, alreadyRefreshed := refreshed[accounts[i].ID]
-			if !alreadyRefreshed && !userAccountBlocked(ctx, accounts[i].ID) && accounts[i].IsSchedulable() && provider.SupportsAccount(&accounts[i]) {
-				eligible = append(eligible, accounts[i])
-			}
-		}
-		views, _ := s.accountModelSync.refreshForListing(ctx, eligible)
-		for _, view := range views {
-			refreshed[view.ID] = view
-		}
-		for i := range accounts {
-			if view, ok := refreshed[accounts[i].ID]; ok {
-				accounts[i] = view
-			}
-		}
 		for i := range accounts {
 			account := accounts[i]
-			if userAccountBlocked(ctx, account.ID) {
-				continue
-			}
 			if !account.IsSchedulable() || !provider.SupportsAccount(&account) {
 				continue
 			}
@@ -983,9 +960,6 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 			if !account.IsSchedulable() || !account.IsModelSupported(model) {
 				continue
 			}
-			if userAccountBlocked(ctx, account.ID) {
-				continue
-			}
 			if provider.SupportsAccount(&account) {
 				return provider, &account, nil
 			}
@@ -1035,7 +1009,6 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	groupMultiplier := 1.0
 	discountMultiplier := defaultBatchImageDiscountMultiplier
 	holdMultiplier := defaultBatchImageHoldMultiplier
-	groupFixedImageBilling := false
 	if owner.GroupID != nil && *owner.GroupID > 0 {
 		if s.GroupRepo == nil {
 			return nil, ErrBatchImageSettlementPricingMissing
@@ -1075,10 +1048,8 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		if group.BatchImageHoldMultiplier >= 0 {
 			holdMultiplier = group.BatchImageHoldMultiplier
 		}
-		groupFixedImageBilling = group.ImageCountBilling
 		if configuredUnit := group.GetImagePrice(req.ImageSize); configuredUnit != nil && *configuredUnit >= 0 {
 			unit = *configuredUnit
-			groupFixedImageBilling = true
 		}
 	}
 	if unit < 0 {
@@ -1115,7 +1086,6 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		BaseUnitPrice:           unit,
 		GroupRateMultiplier:     groupMultiplier,
 		AccountRateMultiplier:   accountMultiplier,
-		AccountImageCost:        accountImageCostSnapshot(account, groupFixedImageBilling),
 		BatchDiscountMultiplier: discountMultiplier,
 		HoldMultiplier:          holdMultiplier,
 		BillableUnitPrice:       billableUnitPrice,
@@ -1314,7 +1284,7 @@ func batchImageModelsFromAccountMapping(account *Account) []string {
 	if account == nil {
 		return nil
 	}
-	mapping := modelListingMapping(account)
+	mapping := account.GetModelMapping()
 	if len(mapping) == 0 {
 		return nil
 	}

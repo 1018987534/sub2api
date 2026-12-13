@@ -286,12 +286,11 @@ func (s *OpenAIGatewayService) RememberOpenAIRequestFailure(c *gin.Context, r *O
 	// reservation just because the downstream has gone away.
 	if c.Request.Context().Err() != nil {
 		var failure *UpstreamFailoverError
-		var image *OpenAIImagesUpstreamError
-		if errors.Is(err, ErrImageOutcomeUnknown) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return
 		}
 		confirmed := errors.As(err, &failure) && failure.StatusCode >= 400 && !failure.transportOutcomeUnknown && !failure.ConnectionResetBeforeOutput && !openAIStreamTransportFailure(failure.ResponseBody)
-		if !confirmed && !(errors.As(err, &image) && image.StatusCode >= 400) {
+		if !confirmed {
 			return
 		}
 	}

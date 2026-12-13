@@ -103,7 +103,6 @@ func TestOpenAIRequestFailoverIgnoresClientAndRequestErrors(t *testing.T) {
 		{"cancel_before_reply", context.Canceled, true, false},
 		{"cancel_with_upstream_failure", &UpstreamFailoverError{StatusCode: 502}, true, true},
 		{"cancel_during_transport", fmt.Errorf("wrapped: %w", &UpstreamFailoverError{StatusCode: 502, transportOutcomeUnknown: true}), true, false},
-		{"cancel_after_read_error", fmt.Errorf("%w: %w", ErrImageOutcomeUnknown, &UpstreamFailoverError{StatusCode: 502}), true, false},
 		{"cancel_after_price_rejection", fmt.Errorf("rejected: %w", ErrModelPricingUnavailable), true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
