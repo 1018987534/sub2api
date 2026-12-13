@@ -636,7 +636,10 @@ def report_html(result, dates, business):
     if result.get("stability"):
         body += stability.report_html(result["stability"], result["image_specialist"])
     body += '<details data-report-evidence><summary>核算范围与完整明细</summary><p>正常结论仅限上游可查账单；按其时间范围对齐本站，无日志时段跳过。未登录账号不在正常结论覆盖内。独立余额流水尚未验证，不把候选金额当作已确认退款。</p>'
-    body += '<p><a href="findings.csv">异常账单</a> · <a href="accounts.csv">账号明细</a> · <a href="providers.csv">登录账号与时间范围</a> · <a href="summary.json">精确汇总</a></p></details></main>'
+    body += '<p><a href="findings.csv">异常账单</a> · <a href="accounts.csv">账号明细</a> · <a href="providers.csv">登录账号与时间范围</a> · <a href="summary.json">精确汇总</a></p>'
+    if result.get("followthrough"):
+        body += '<p><a href="followthrough.json">自动追查结果</a> · <a href="followthrough-evidence.json">Key归属、数量差异、请求号与余额流水证据</a></p>'
+    body += '</details></main>'
     return body
 
 
@@ -721,6 +724,18 @@ def execute(args):
         active_origins = {p["origin"] for p in providers}
         bills = {**bills, "providers": [p for p in bills["providers"] if p["origin"] in active_origins]}
         result = reconcile([current], bills, config)
+        # The single entry owns all followthrough; the AI consumes analysis.json only.
+        spec = importlib.util.spec_from_file_location("daily_report_fullflow", HERE / "fullflow.py")
+        fullflow = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fullflow)
+        followthrough = fullflow.complete_followthrough(project=project, current=current, bills=bills,
+            result=result, skills=skills, ssh=args.ssh, output=output / day,
+            live=not bool(args.bills_input), evidence_input=getattr(args, "followthrough_input", None))
+        updated_bills = followthrough.pop("_updated_bills", None)
+        if updated_bills:
+            validate_bill_window(updated_bills, start, end)
+            result = reconcile([current], updated_bills, config)
+        result["followthrough"] = followthrough
         result["inventory_issues"] = issues
         result["window"] = window
         errors = stability.analyze(current, config)
@@ -754,6 +769,7 @@ def execute(args):
                   "stability": {key: value for key, value in errors["stability"].items() if key != "causes"},
                   "image_specialist": {**{key: value for key, value in errors["image_specialist"].items() if key not in ("causes", "by_owner")},
                                        "by_owner": {key: value[:6] for key, value in errors["image_specialist"]["by_owner"].items()}},
+                  "followthrough": followthrough,
                   "unverified": [{k: p.get(k) for k in ("name", "origin", "account_ref", "reason", "auth_state")} for p in result["providers"] if p["status"] != "collected"]}
         atomic_json(dest / "analysis.json", digest)
         manifest["analysis.json"] = hashlib.sha256((dest / "analysis.json").read_bytes()).hexdigest()
@@ -775,6 +791,7 @@ def main():
     parser.add_argument("--bills-input", help="Use a sanitized exact-window supplier bill snapshot")
     parser.add_argument("--skip-business", action="store_true", help="Only reconcile upstream; business report is separate")
     parser.add_argument("--retry-unverified", action="store_true", help="Reuse completed exact-window bills and retry only failed supplier accounts")
+    parser.add_argument("--followthrough-input", help="Replay sanitized complete followthrough evidence without external reads")
     parser.add_argument("--metadata-input", help="Apply independently verified current supplier metadata to historical immutable usage")
     print(daily.dump(execute(parser.parse_args())))
 
