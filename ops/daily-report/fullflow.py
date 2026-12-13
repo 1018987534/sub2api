@@ -71,11 +71,13 @@ def run_json(command, payload, timeout=900):
         safe_stdout=None
         try:
             parsed=json.loads(stdout)
-            safe_stdout={k:parsed[k] for k in ('status','stage','error_type','error_code','error_line','exit_code') if k in parsed}
+            safe_stdout={k:parsed[k] for k in ('status','stage','error_type','error_code','error_line','exit_code') if isinstance(parsed,dict) and k in parsed}
         except ValueError:pass
         raise RuntimeError(dump({'stage': Path(command[0]).name, 'exit_code': p.returncode,
             'safe_stdout':safe_stdout,'stderr_bytes': len(stderr.encode()), 'stderr_sha256': hashlib.sha256(stderr.encode()).hexdigest()}))
-    return json.loads(stdout)
+    data=json.loads(stdout)
+    if not isinstance(data,dict):raise RuntimeError('STAGE_JSON_OBJECT_REQUIRED')
+    return data
 
 
 def collect_host(current, bills, skills, ssh):
