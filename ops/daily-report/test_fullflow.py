@@ -175,5 +175,101 @@ class FollowthroughTests(unittest.TestCase):
         self.assertLess(time.monotonic()-before,3)
 
 
+class HistoricalTraceTests(unittest.TestCase):
+    def test_console_and_json_sources_decode_explicit_ids(self):
+        import fullflow_remote as remote
+        event={'request_id':'11111111-1111-4111-8111-111111111111','client_request_id':'22222222-2222-4222-8222-222222222222','upstream_request_id':'33333333-3333-4333-8333-333333333333','account_id':7}
+        line='2026-12-13T10:00:00+08:00'+chr(9)+'INFO'+chr(9)+'request completed'+chr(9)+json.dumps(event)
+        at,decoded=remote.log_record(json.dumps({'time':'2026-12-13T02:00:00Z','log':line}),True)
+        rows=remote.safe_traces(decoded,at,'fixture',{7},set())
+        self.assertEqual(rows[0]['upstream_request_id'],event['upstream_request_id'])
+        self.assertEqual(rows[0]['event'],'request completed')
+
+    def test_attempt_summary_preserves_explicit_retry_id_without_private_fields(self):
+        import fullflow_remote as remote
+        e={'request_id':'11111111-1111-4111-8111-111111111111','client_request_id':'22222222-2222-4222-8222-222222222222','account_id':7,'prompt':'PRIVATE','authorization':'PRIVATE','attempt_summaries':[{'account_id':7,'upstream_request_id':'req_attempt','failed':True,'upstream_remote_addr':'PRIVATE'}]}
+        rows=remote.safe_traces(e,f.instant('2026-12-13T10:00:00+08:00'),'fixture',{7},set())
+        self.assertEqual(rows[-1]['upstream_request_id'],'req_attempt')
+        self.assertNotIn('PRIVATE',json.dumps(rows))
+
+    def test_disjoint_account_does_not_join(self):
+        import fullflow_remote as remote
+        self.assertEqual(remote.safe_traces({'request_id':'req_fixture','account_id':8},f.instant('2026-12-13T10:00:00+08:00'),'fixture',{7},set()),[])
+
+    def test_explicit_message_id_is_not_token_or_time_matching(self):
+        import fullflow_remote as remote
+        rows=remote.safe_traces({'message':'relay_dial_ok account_id=7 upstream_request_id=req_fixture','request_id':'11111111-1111-4111-8111-111111111111','account_id':7},f.instant('2026-12-13T10:00:00+08:00'),'fixture',{7},set())
+        self.assertEqual(rows[0]['upstream_request_id'],'req_fixture')
+        self.assertEqual(rows[0]['event'],'other')
+
+    def test_remote_transport_is_bounded_and_does_not_use_stdin(self):
+        c=context([local(i) for i in range(10000)])
+        metadata={'accounts':[],'traces':[],'log_coverage':{}}
+        with patch.object(f,'run_json',return_value=metadata) as stage:
+            f.collect_host(c,envelope(),Path('/unused'),'unused')
+        for call in stage.call_args_list:
+            self.assertEqual(call.args[1],'')
+            self.assertIn('python3 -c',call.args[0][-1])
+            self.assertLess(len(call.args[0][-1]),50000)
+
+    def test_large_log_keeps_early_window_identifiers(self):
+        import fullflow_remote as remote
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);app=root/'data';(app/'logs').mkdir(parents=True)
+            logfile=root/'docker.log'
+            event={'request_id':'11111111-1111-4111-8111-111111111111','client_request_id':'22222222-2222-4222-8222-222222222222','upstream_request_id':'33333333-3333-4333-8333-333333333333','account_id':7}
+            with logfile.open('w') as stream:
+                stream.write(json.dumps({'time':'2026-12-12T16:01:00Z','log':json.dumps(event)})+chr(10))
+                filler=json.dumps({'time':'2026-12-13T13:00:00Z','log':'x'*65536})+chr(10)
+                for _ in range(520):stream.write(filler)
+            info={'Name':'/fixture','State':{'Running':False},'Mounts':[{'Destination':'/app/sub2api','Source':'/binary'},{'Destination':'/app/data','Source':str(app)}],'LogPath':str(logfile)}
+            def sql(q):
+                if 'to_regclass' in q:return 'f'
+                return ''
+            def command(args):
+                return json.dumps([info]) if args[1]=='inspect' else 'fixture'
+            d=remote.collect_traces({'start':'2026-12-13T00:00:00+08:00','end':'2026-12-13T20:00:00+08:00','account_ids':[7],'request_ids':[event['client_request_id']]},sql,command,[],[],'{}')
+            self.assertTrue(any(r.get('upstream_request_id')==event['upstream_request_id'] for r in d['traces']))
+            self.assertFalse(d['log_coverage']['log_input_truncated'])
+
+    def test_repeated_edge_does_not_expand_export(self):
+        import fullflow_remote as remote
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);logfile=root/'docker.log'
+            event={'request_id':'11111111-1111-4111-8111-111111111111','client_request_id':'22222222-2222-4222-8222-222222222222','upstream_request_id':'33333333-3333-4333-8333-333333333333','account_id':7}
+            logfile.write_text(''.join(json.dumps({'time':'2026-12-13T01:00:'+str(i).zfill(2)+'Z','log':json.dumps(event)})+chr(10) for i in range(10)))
+            info={'Name':'/fixture','State':{'Running':False},'Mounts':[{'Destination':'/app/sub2api'}],'LogPath':str(logfile)}
+            d=remote.collect_traces({'start':'2026-12-13T00:00:00+08:00','end':'2026-12-13T20:00:00+08:00','account_ids':[7],'request_ids':[],'focus_only':False},lambda q:'f' if 'to_regclass' in q else '',lambda args:json.dumps([info]) if args[1]=='inspect' else 'fixture',[],[],'{}')
+            self.assertEqual(len(d['traces']),1)
+
+    def test_local_and_upstream_log_events_can_form_exact_id_chain(self):
+        rows,missing=f.exact_links([local(request_id='client:client-id')],[bill(request_id='client:supplier-id')],[{'request_id':'local-id','client_request_id':'client-id','account_id':7},{'request_id':'local-id','upstream_request_id':'supplier-id','account_id':7}])
+        self.assertEqual(missing,[]);self.assertEqual(rows[0]['local_usage_id'],1)
+
+
+
+
+class SelectionTests(unittest.TestCase):
+    def test_supplier_filter_has_no_false_negatives_and_stays_bounded(self):
+        import base64,hashlib
+        values=['supplier-id-'+str(i) for i in range(40000)]
+        selection=f.request_filter(values);bits=base64.b64decode(selection['bits'])
+        self.assertLessEqual(len(bits),32768)
+        for value in values[::31]:
+            digest=hashlib.sha256(value.encode()).digest()
+            for i in range(5):
+                position=int.from_bytes(digest[i*4:i*4+4],'big')%(len(bits)*8)
+                self.assertTrue(bits[position//8]&(1<<(position%8)))
+
+    def test_plain_native_log_preserves_explicit_request_fields(self):
+        import fullflow_remote as remote
+        event='[OpenAI] request_id=11111111-1111-4111-8111-111111111111 upstream_request_id=req_fixture account_id=7'
+        at,decoded=remote.log_record(json.dumps({'time':'2026-12-13T01:00:00Z','log':event}),True)
+        rows=remote.safe_traces(decoded,at,'fixture',{7},set())
+        self.assertEqual(rows[0]['upstream_request_id'],'req_fixture')
+
+
 if __name__ == '__main__':
     unittest.main()

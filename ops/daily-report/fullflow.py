@@ -5,6 +5,7 @@ Unrecoverable evidence is reported explicitly, never silently marked verified.
 """
 from collections import Counter, defaultdict
 import base64
+import gzip
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -48,6 +49,18 @@ def save(path, value):
     temp.replace(path)
 
 
+def request_filter(values):
+    """Source-side candidate selection only; exact_links still compares full IDs."""
+    values=set(filter(None,values));size=min(32768,max(256,len(values)))
+    bits=bytearray(size)
+    for value in values:
+        digest=hashlib.sha256(value.encode()).digest()
+        for i in range(5):
+            position=int.from_bytes(digest[i*4:i*4+4],'big')%(size*8)
+            bits[position//8]|=1<<(position%8)
+    return {'bits':base64.b64encode(bits).decode(),'hashes':5,'count':len(values)}
+
+
 def run_json(command, payload, timeout=900):
     p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, start_new_session=True,
@@ -64,9 +77,15 @@ def run_json(command, payload, timeout=900):
             try:os.killpg(p.pid,signal.SIGKILL)
             except ProcessLookupError:pass
             stdout,stderr=p.communicate()
+        progress=[]
+        for line in stderr.splitlines():
+            try: item=json.loads(line)
+            except ValueError: continue
+            if isinstance(item,dict) and item.get('audit_trace_progress'):
+                progress.append({k:item[k] for k in ('audit_trace_progress','name','bytes','bytes_read','events','seconds') if k in item})
         raise RuntimeError(dump({'stage':Path(command[0]).name,'error_code':'STAGE_TIMEOUT',
             'seconds_limit':timeout,'exit_code':p.returncode,'stderr_bytes':len(stderr.encode()),
-            'stderr_sha256':hashlib.sha256(stderr.encode()).hexdigest()}))
+            'stderr_sha256':hashlib.sha256(stderr.encode()).hexdigest(),'safe_progress':progress[-8:]}))
     if p.returncode:
         safe_stdout=None
         try:
@@ -81,29 +100,39 @@ def run_json(command, payload, timeout=900):
 
 
 def collect_host(current, bills, skills, ssh):
-    ids = {alias(r.get('request_id')) for r in current['usage']}
-    ids.update(alias(r.get('request_id')) for p in bills['providers'] for r in p.get('rows', []))
+    # Scope on the host by production accounts, not tens of thousands of UUIDs.
+    # Code delivery must not depend on the credential helper's stdin handling.
     params = {'start': current['start'], 'end': current['end'],
         'account_ids': [a['id'] for a in current['accounts'] if a.get('type') == 'apikey'],
-        'request_ids': sorted(ids - {''})}
+        'request_ids': []}
+    params['request_filter']=request_filter(alias(r.get('request_id')) for p in bills['providers'] for r in p.get('rows',[]))
+    remaining=Counter(signature(r) for p in bills['providers'] for r in p.get('rows',[]))-Counter(signature(r) for r in current['usage'])
+    for provider in bills['providers']:
+        for row in provider.get('rows',[]):
+            sig=signature(row)
+            if remaining[sig]>0:
+                remaining[sig]-=1
+                if alias(row.get('request_id')):params['request_ids'].append(alias(row['request_id']))
+    params['focus_only']=False
     def stage(parameters, timeout):
         source = (HERE / 'fullflow_remote.py').read_text() + chr(10)
-        source += 'try:' + chr(10) + ' print(json.dumps(run(' + repr(parameters) + ')))' + chr(10)
+        source += 'try:' + chr(10) + ' import base64; print(json.dumps({"encoding":"gzip-base64","payload":base64.b64encode(gzip.compress(json.dumps(run(' + repr(parameters) + '),separators=(",",":")).encode(),compresslevel=1)).decode()}))' + chr(10)
         source += 'except Exception as e:' + chr(10) + " import traceback; tb=traceback.extract_tb(e.__traceback__);print(json.dumps({'status':'failed','stage':'host_evidence','error_type':type(e).__name__,'error_code':str(e) if str(e).isupper() and len(str(e))<80 else None,'error_line':tb[-1].lineno if tb else None}));raise SystemExit(2)" + chr(10)
-        remote='sudo -n python3 -';payload=source
-        if parameters.get('include_traces') is False:
-            remote='sudo -n python3 -c '+shlex.quote("import base64;exec(base64.b64decode('"+base64.b64encode(source.encode()).decode()+"'))")
-            payload=''
-        return run_json(['node', str(skills / 'pwd-xiaofanqie-login/scripts/ssh-login.mjs'),
-            'run', ssh, remote], payload, timeout=timeout)
+        remote='sudo -n python3 -c '+shlex.quote("import base64,gzip;exec(gzip.decompress(base64.b64decode('"+base64.b64encode(gzip.compress(source.encode())).decode()+"')))")
+        data=run_json(['node', str(skills / 'pwd-xiaofanqie-login/scripts/ssh-login.mjs'),
+            'run', ssh, remote], '', timeout=timeout)
+        if data.get('encoding') == 'gzip-base64':
+            return json.loads(gzip.decompress(base64.b64decode(data['payload'])))
+        return data
     # A slow/unavailable historical log source must not erase verified key ownership.
     metadata=stage({**params,'request_ids':[],'include_traces':False},60)
     try:
-        traced=stage(params,95)
-        metadata.update({k:traced[k] for k in ('traces','log_coverage')})
+        traced=stage({**params,'log_only':True},300)
+        metadata.update({k:traced[k] for k in ('traces','log_coverage','non_usage_activities') if k in traced})
     except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
         metadata['log_coverage']={'status':'unavailable','error_type':type(error).__name__,
-            'reason':'bounded_historical_log_read_failed','trace_read_seconds_limit':95,'exported_events':0}
+            'reason':'bounded_historical_log_read_failed','trace_read_seconds_limit':300,'exported_events':0,
+            'safe_error':str(error) if isinstance(error,RuntimeError) else None}
     return metadata
 
 
@@ -150,31 +179,39 @@ def ownership(current, host, upstream):
 
 
 def exact_links(local, bills, traces):
-    direct = defaultdict(list)
+    # Join only explicit identifiers. A native log may expose local+client IDs
+    # in one event and local+upstream IDs in another (or a retry summary).
+    parents={}
+    def find(x):
+        parents.setdefault(x,x)
+        while parents[x]!=x:parents[x]=parents[parents[x]];x=parents[x]
+        return x
+    def unite(a,b):
+        if a and b:parents[find(a)]=find(b)
+    direct=defaultdict(dict)
     for row in local:
-        if alias(row.get('request_id')): direct[alias(row['request_id'])].append(row)
-        if alias(row.get('upstream_request_id')): direct[alias(row['upstream_request_id'])].append(row)
-    recovered = defaultdict(set)
-    by_id = {r['id']: r for r in local}
-    for t in traces:
-        client = alias(t.get('client_request_id'))
-        upstream = alias(t.get('upstream_request_id'))
-        if not client or not upstream: continue
-        for row in direct.get(client, []):
-            if t.get('account_id') not in (None, row.get('account_id')): continue
-            recovered[upstream].add(row['id'])
-    out, unresolved = [], []
+        for field in ('request_id','client_request_id','upstream_request_id'):
+            value=alias(row.get(field))
+            if value:direct[value][row['id']]=row;find(value)
+    accounts={r.get('account_id') for r in local}
+    for trace in traces:
+        if trace.get('account_id') is not None and trace['account_id'] not in accounts:continue
+        ids=[alias(trace.get(k)) for k in ('request_id','client_request_id','upstream_request_id','supplier_bill_reference')]
+        ids=[x for x in ids if x]
+        for value in ids[1:]:unite(ids[0],value)
+    by_component=defaultdict(dict)
+    for value,rows in direct.items():by_component[find(value)].update(rows)
+    out,unresolved=[],[]
     for bill in bills:
-        rid = alias(bill.get('request_id'))
-        candidates = {r['id']: r for r in direct.get(rid, [])} if rid else {}
-        candidates.update({i: by_id[i] for i in recovered.get(rid, ())})
-        if len(candidates) == 1:
-            row = next(iter(candidates.values()))
-            out.append({'bill_id': bill['id'], 'local_usage_id': row['id'],
-                'local_request_id': row.get('request_id'), 'supplier_request_id': bill.get('request_id'),
-                'evidence': 'explicit_log_upstream_request_id' if row['id'] in recovered.get(rid, ()) else 'persisted_exact_request_id'})
-        else: unresolved.append({'bill_id': bill['id'], 'status': 'ambiguous' if candidates else 'request_identifier_missing'})
-    return out, unresolved
+        rid=alias(bill.get('request_id'))
+        candidates=by_component.get(find(rid),{}) if rid else {}
+        if len(candidates)==1:
+            row=next(iter(candidates.values()))
+            out.append({'bill_id':bill['id'],'local_usage_id':row['id'],
+                'local_request_id':row.get('request_id'),'supplier_request_id':bill.get('request_id'),
+                'evidence':'persisted_exact_request_id' if row['id'] in direct.get(rid,{}) else 'explicit_log_upstream_request_id'})
+        else:unresolved.append({'bill_id':bill['id'],'status':'ambiguous' if candidates else 'request_identifier_missing'})
+    return out,unresolved
 
 
 def analyze_counts(current, bills, identities, traces):
@@ -202,6 +239,11 @@ def analyze_counts(current, bills, identities, traces):
         zero_explains = bool(zeros) and len(local)-len(supplier) == len(zeros) and Counter(map(signature, nonzero_local)) == bc
         status = 'zero_cost_zero_metering_records' if zero_explains else 'counts_equal' if len(local)==len(supplier) else 'requires_causal_evidence'
         terminal_errors = [e for e in current.get('errors', []) if e.get('account_id') in accounts]
+        error_candidates=[]
+        for error in current.get('errors',[]):
+            if error.get('account_id') not in accounts and not any(a.get('account_id') in accounts for a in error.get('attempts',[])):continue
+            error_candidates.append({**error,'account_id':accounts[0]})
+        error_links,_=exact_links(error_candidates,extra_bills,traces)
         row = {'origin': o, 'account_ref': ref, 'key_id': key, 'production_accounts': accounts,
             'local_rows': len(local), 'bill_rows': len(supplier), 'difference': len(supplier)-len(local),
             'status': status, 'zero_cost_zero_metering_rows': len(zeros),
@@ -209,6 +251,7 @@ def analyze_counts(current, bills, identities, traces):
             'exactly_linked_bills': len(exact), 'unlinked_bills': len(unknown),
             'aggregate_signature_common_rows': sum((lc & bc).values()),
             'residual_local': extra_local, 'residual_upstream': extra_bills,
+            'residual_error_links':[{**{k:v for k,v in link.items() if k!='local_usage_id'},'local_error_id':link['local_usage_id']} for link in error_links],
             'error_distribution': dict(Counter(str((e.get('error_type'), e.get('upstream_status_code'))) for e in terminal_errors)),
             'interpretation': 'Token/model/image multisets explain count differences only; not exact request attribution, actual balance debit or proof of overcharge.'}
         result.append(row)
@@ -230,13 +273,18 @@ def verify_ledger(check, start, end):
             window_ok = chain and all(instant(start) <= instant(r['created_at']) < instant(end) for r in ordered) and Decimal(str(ordered[0]['balance_before'])) == Decimal(str(ledger['opening_balance'])) and Decimal(str(ordered[-1]['balance_after'])) == Decimal(str(ledger['closing_balance']))
         assessments.append({'endpoint':ledger['endpoint'], 'rows':len(rows), 'arithmetic_verified':bool(arithmetic),
             'fixed_window_balance_verified':bool(window_ok), 'reason':'Independent transaction chain and exact boundary balances verified.' if window_ok else 'No complete independent transaction chain with exact boundary balances.'})
+    capability=check.get('capability',{})
+    reason=check.get('reason') or ('historical_boundary_balances_not_observed' if assessments else
+        'historical_ledger_is_admin_only_not_exposed_to_user_account' if capability.get('asset_scan_complete') and capability.get('admin_only_ledger_endpoints') else
+        'no_independent_debit_ledger_exposed_in_discovered_user_api')
     return {'origin':check['origin'], 'account_ref':check['account_ref'], 'status':check.get('status'),
         'session_action':check.get('session_action'), 'observed_at':check.get('observed_at'),
         'current_balance':check.get('current_balance'), 'source_reads':check.get('reads', []),
         'credit_history_rows':sum(len(x.get('rows', [])) for x in check.get('credits', [])),
         'independent_debit_ledger_exposed':check.get('independent_debit_ledger_exposed', False),
         'fixed_window_balance_verified':any(a['fixed_window_balance_verified'] for a in assessments), 'ledger_assessments':assessments,
-        'reason':check.get('reason') or ('historical_boundary_balances_not_observed' if assessments else 'no_independent_debit_ledger_exposed_in_discovered_user_api')}
+        'reason':reason,'documented_admin_only_endpoints':capability.get('admin_only_ledger_endpoints',[]),
+        'user_api_asset_scan_complete':capability.get('asset_scan_complete',False)}
 
 
 def complete_followthrough(*, project, current, bills, result, skills, ssh, output, live=True, evidence_input=None):
@@ -289,6 +337,10 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
             stages.append({'phase':'host_trace_and_identity','status':'collected'})
             if host.get('log_coverage',{}).get('status')=='unavailable':
                 stages.append({'phase':'historical_request_trace','status':'failed','reason':host['log_coverage']['reason']})
+            elif host.get('log_coverage',{}).get('status')=='partial':
+                stages.append({'phase':'historical_request_trace','status':'failed','reason':'historical_trace_source_incomplete'})
+            else:
+                stages.append({'phase':'historical_request_trace','status':'collected'})
         except (RuntimeError,subprocess.TimeoutExpired,ValueError) as e:
             host=host or {}
             stages.append({'phase':'host_trace_and_identity','status':'failed','error_type':type(e).__name__,'safe_error':str(e) if isinstance(e,RuntimeError) else None})
@@ -326,12 +378,30 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         provider['rows']=[r for r in provider['rows'] if r.get('api_key_id') not in ids]+selected
         refreshed.append({'origin':fresh['origin'],'account_ref':fresh['account_ref'],'before_rows':len(prior),'after_rows':len(selected)})
     counts,exact=analyze_counts(current,updated,identities,host.get('traces',[]))
+    trace_complete=host.get('log_coverage',{}).get('status')=='collected'
+    quantity_reviews=[]
+    brands={p['origin']:p.get('name') for p in bills['providers']}
+    for count in counts:
+        if count['status']!='requires_causal_evidence':continue
+        if len(count.get('residual_error_links',[]))==len(count['residual_upstream']) and count['residual_upstream']:
+            count['status']='billed_failed_local_attempts'
+        elif trace_complete:count['status']='unattributable_from_retained_identifiers'
+        models=defaultdict(list)
+        for row in count['residual_upstream']:models[row.get('model')].append(row)
+        for model,rows in models.items():
+            quantity_reviews.append({'origin':count['origin'],'name':brands.get(count['origin']),
+                'key_id':count['key_id'],'model':model,'rows':len(rows),
+                'charged':str(sum((Decimal(str(r.get('actual_cost') or 0)) for r in rows),Decimal(0))),
+                'currency':'supplier_credits','expected':None,'difference':None,
+                'status':count['status'],'bills':rows,
+                'error_links':count.get('residual_error_links',[]),
+                'conclusion':'上游账单算式未发现异常；本站缺对应计量，已查保留日志及错误链但没有精确跨站请求号。不能证明属于多扣，也不能判为已对平。'})
     balances=[verify_ledger(c,current['start'],current['end']) for c in upstream.get('checks',[])]
     active=[a for a in identities if a['usage_rows']]
     discrepancies=[c for c in counts if c['difference']]
     gaps=[]
     if not active or any(a['match'] not in ('exact_origin_key','registered_gateway_key') for a in active):gaps.append('production_key_identity_not_fully_verified')
-    if any(c['status']=='requires_causal_evidence' for c in discrepancies):gaps.append('count_residuals_need_exact_request_evidence')
+    if any(q['status']!='billed_failed_local_attempts' for q in quantity_reviews):gaps.append('count_residuals_not_attributable_from_retained_identifiers' if trace_complete else 'count_residuals_need_exact_request_evidence')
     if sum(c['unlinked_bills'] for c in counts):gaps.append('historical_upstream_request_identifiers_missing')
     if not counts:gaps.extend(['request_matching_not_executed_without_verified_key_identity','count_analysis_not_executed_without_verified_key_identity'])
     if not balances or any(not b['fixed_window_balance_verified'] for b in balances):gaps.append('independent_balance_window_not_verified')
@@ -340,6 +410,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         'balance_checks':balances,'balance_source_evidence':upstream.get('checks',[]),
         'trace_coverage':host.get('log_coverage',{}),'database_request_evidence':host.get('database',{}),
         'trace_schema':host.get('schema',[]),'bill_refresh':refreshed,
+        'non_usage_activities':host.get('non_usage_activities',[]),'quantity_reviews':quantity_reviews,
         'limits':['No token/time heuristic is used as a request match.','An absent ledger or boundary balance is not treated as successful balance verification.']}
     save(output/'followthrough-evidence.json',evidence)
     save(output/'trace-evidence.json',{'coverage':host.get('log_coverage',{}),'events':host.get('traces',[])})
@@ -351,6 +422,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         'counts':{'keys_checked':len(counts),'different_keys':len(discrepancies),
             'zero_metering_explained_keys':sum(c['status']=='zero_cost_zero_metering_records' for c in discrepancies),
             'discrepancies':[{k:c[k] for k in ('origin','key_id','production_accounts','local_rows','bill_rows','difference','status','zero_cost_zero_metering_rows','aggregate_signature_common_rows')} for c in discrepancies]},
+        'quantity_reviews':quantity_reviews,
         'request_matching':{'exact_bill_links':len(exact),'unlinked_bills':sum(c['unlinked_bills'] for c in counts),
             'stored_upstream_request_ids':host.get('database',{}).get('upstream_request_ids'),
             'log_events_checked':host.get('log_coverage',{}).get('exported_events',0)},

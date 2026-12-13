@@ -20,23 +20,32 @@ export function discoverReadEndpoints(origin, get=textGet) {
   for(const m of html.matchAll(/(?:src|href)=["']([^"']+\.js)["']/g)) {
     try { const u=new URL(m[1],origin);if(u.origin===origin && !assets.includes(u.pathname))assets.push(u.pathname); }catch{}
   }
-  const queue=assets.slice(0,1), endpoints=new Set(), creditEndpoints=new Set();
-  while(queue.length && scanned.length<18) {
+  // A translation bootstrap can precede the actual app. Scan all app entries
+  // and prioritize finance/user chunks, rather than stopping at that shim.
+  const queue=assets.slice(0,6), endpoints=new Set(), creditEndpoints=new Set(), adminOnly=new Set();
+  const priority=p=>/(balance|wallet|ledger|transaction)/i.test(p)?0:/(profile|user-|usage)/i.test(p)?1:/redeem/i.test(p)?2:3;
+  while(queue.length && scanned.length<40) {
     const path=queue.shift();if(scanned.includes(path))continue;scanned.push(path);
     let code;try{code=get(origin,path);}catch{continue;}sources.push({path,sha256:hash(code)});
     for(const m of code.matchAll(/["']([^"']+\.js)["']/g)) {
       const value=m[1];if(!/(balance|wallet|ledger|transaction|redeem|billing|purchase|payment|user|profile|index-)/i.test(value))continue;
       try{const u=new URL(value.startsWith('assets/')?'/'+value:value,new URL(path,origin));if(u.origin===origin&&!queue.includes(u.pathname)&&!scanned.includes(u.pathname))queue.push(u.pathname);}catch{}
     }
-    for(const m of code.matchAll(/\.get\(\s*["'`](\/[A-Za-z0-9_/-]+)["'`]/g)) {
-      let path=m[1];if(path.includes('/admin/')||path.startsWith('/admin'))continue;
+    queue.sort((a,b)=>priority(a)-priority(b));
+    for(const m of code.matchAll(/\.get\(\s*["'`](\/[^"'`]+)["'`]/g)) {
+      let path=m[1];if(path.includes('/admin/')||path.startsWith('/admin')){
+        if(/balance|ledger|transaction/i.test(path))adminOnly.add(path.replace(/\$\{[^}]+\}/g,':id'));
+        continue;
+      }
+      if(!/^\/[A-Za-z0-9_/-]+$/.test(path))continue;
       if(!/(balance|ledger|transaction|redeem.*history)/i.test(path))continue;
       if(/alert|notif|settings|threshold|telegram/i.test(path))continue;
       if(!path.startsWith('/api/'))path='/api/v1'+path;
       if(/redeem.*history/i.test(path))creditEndpoints.add(path);else endpoints.add(path);
     }
   }
-  return {assets:sources,ledger_endpoints:[...endpoints],credit_endpoints:[...creditEndpoints]};
+  return {assets:sources,ledger_endpoints:[...endpoints],credit_endpoints:[...creditEndpoints],
+    admin_only_ledger_endpoints:[...adminOnly],asset_scan_complete:queue.length===0};
 }
 export function safeLedgerRow(r) {
   const out={};for(const k of ['id','type','amount','value','balance_before','balance_after','previous_balance','new_balance','created_at','used_at','usedAt','status','request_id']) {
@@ -74,7 +83,11 @@ async function main(input) {
         }
         if(!origins.has(source.origin)){try{origins.set(source.origin,discoverReadEndpoints(source.origin));}catch{origins.set(source.origin,{assets:[],ledger_endpoints:[],credit_endpoints:[],discovery_error:'PUBLIC_ASSET_DISCOVERY_FAILED'});}}
         const capability=origins.get(source.origin),ledgers=[],credits=[],reads=[];
-        for(const endpoint of [...capability.ledger_endpoints,...capability.credit_endpoints]) {
+        const ownAdminLedger=Number.isSafeInteger(me.id)&&capability.admin_only_ledger_endpoints?.includes('/admin/users/:id/balance-history')
+          ?'/api/v1/admin/users/'+me.id+'/balance-history':null;
+        // Check only the logged-in user's own documented read route. A 403 on
+        // an admin-only route is a role boundary, not a request to log in again.
+        for(const endpoint of [...capability.ledger_endpoints,...capability.credit_endpoints,...(ownAdminLedger?[ownAdminLedger]:[])]) {
           let count=0,expected=null,complete=false,rows=[],metadata={};
           try {
             for(let page=1;page<=1000;page++){
@@ -90,9 +103,9 @@ async function main(input) {
             const rec={endpoint,complete,total:expected,rows,...metadata};
             if(capability.credit_endpoints.includes(endpoint))credits.push(rec);else ledgers.push(rec);
             reads.push({endpoint,status:'collected',rows:count,complete});
-          }catch(e){reads.push({endpoint,status:'unverified',reason:e.message});}
+          }catch(e){reads.push({endpoint,status:'unverified',reason:endpoint===ownAdminLedger&&e.message==='HUMAN_AUTH_OR_FORBIDDEN'?'OWN_HISTORY_REQUIRES_UPSTREAM_ADMIN_ROLE':e.message});}
         }
-        checks.push({...base,status:'checked',session_action:ready.action,key_count:seen,
+        checks.push({...base,status:'checked',session_action:ready.action,key_count:seen,authorization_role:String(me.role??''),
           observed_at:new Date().toISOString(),current_balance:String(me.balance??''),
           independent_debit_ledger_exposed:ledgers.some(x=>x.complete&&x.rows.some(r=>r.balance_after!==undefined||r.balance_before!==undefined)),
           ledgers,credits,capability,reads});

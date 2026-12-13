@@ -253,5 +253,18 @@ class AuditTests(unittest.TestCase):
             self.assertNotIn(label, html)
 
 
+class QuantityConclusionTests(unittest.TestCase):
+    def test_formula_correct_supplier_with_unattributed_charge_is_not_normal(self):
+        d,b=AuditTests().fixture();b['providers'][0]['rows'][0].update(total_cost='0.1',rate_multiplier='0.1')
+        r=audit.reconcile([d],b,{})
+        r['followthrough']={'quantity_reviews':[{'origin':'https://billing.example','name':'fixture','model':'gpt-case','rows':1,'charged':'0.01','currency':'supplier_credits','status':'unattributable_from_retained_identifiers','bills':[b['providers'][0]['rows'][0]]}]}
+        r['conclusions']=audit.billing_conclusions(r)
+        self.assertEqual(r['conclusions']['normal'],[])
+        self.assertEqual(r['conclusions']['abnormal'][0]['reviews'][0]['code'],'UNATTRIBUTED_SUPPLIER_BILL')
+        html=audit.report_html(r,['2026-12-10 00:00','2026-12-11 00:00','/tmp'],None)
+        self.assertIn('不是已确认多扣',html)
+        self.assertIn('无法证明应收为零',html)
+
+
 if __name__ == "__main__":
     unittest.main()

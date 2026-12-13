@@ -29,3 +29,16 @@ test('Vite root-relative map entries do not acquire a second assets directory',(
   const r=discoverReadEndpoints('https://a.example',(_o,p)=>{assert.ok(p in pages,p);return pages[p];});
   assert.deepEqual(r.credit_endpoints,['/api/v1/redeem/history']);
 });
+test('Bootstrap before app entry does not hide ledger capabilities',()=>{
+  const pages={'/':'<script src="/i18n.js"></script><script src="/assets/index.js"></script>',
+    '/i18n.js':'const messages={}', '/assets/index.js':'.get("/wallet/transactions")'};
+  const r=discoverReadEndpoints('https://a.example',(_o,p)=>pages[p]);
+  assert.deepEqual(r.ledger_endpoints,['/api/v1/wallet/transactions']);
+});
+test('An admin-only ledger is recorded but never called as an ordinary user',()=>{
+  const pages={'/':'<script src="/assets/index.js"></script>',
+    '/assets/index.js':'.get("/admin/users/'+'$'+'{id}/balance-history")'};
+  const r=discoverReadEndpoints('https://a.example',(_o,p)=>pages[p]);
+  assert.deepEqual(r.ledger_endpoints,[]);
+  assert.deepEqual(r.admin_only_ledger_endpoints,['/admin/users/:id/balance-history']);
+});

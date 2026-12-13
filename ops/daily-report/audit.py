@@ -576,6 +576,19 @@ def billing_conclusions(result):
         verdicts["abnormal"].append({"name": name, "supplier_id": brand.get("supplier_id"),
             "models": sorted(grouped.values(), key=lambda x: (x["direction"] != "overcharge", -abs(x["difference"]), x["model"])),
             "reviews": reviews, "overlapping_rules": any(len(codes) > 1 for codes in bills_to_rules.values())})
+    # A correct billing formula does not explain a supplier-only charge. Keep
+    # these suppliers out of the normal list until exact attribution exists.
+    for review in result.get('followthrough',{}).get('quantity_reviews',[]):
+        source=next((p for p in providers if p['origin']==review['origin']),{})
+        sid=str(source.get('supplier_id'))
+        name=names.get(sid,review.get('name') or review['origin'])
+        if name in verdicts['normal']:verdicts['normal'].remove(name)
+        supplier=next((x for x in verdicts['abnormal'] if x['name']==name),None)
+        if supplier is None:
+            supplier={'name':name,'supplier_id':sid,'models':[],'reviews':[],'overlapping_rules':False}
+            verdicts['abnormal'].append(supplier)
+        supplier['reviews'].append({**review,'code':'UNATTRIBUTED_SUPPLIER_BILL',
+            'bill_id':review['bills'][0]['id'] if review.get('bills') else None})
     return verdicts
 
 
@@ -611,6 +624,15 @@ def report_html(result, dates, business):
         if any(x["code"] == "MULTIPLIER_MISMATCH" for x in supplier["models"]):
             body += '<p><strong>倍率差异依据：</strong>账单基础费乘所载倍率，与账单实收比较。少扣仅指低于这条账单算式，不是多扣，也不要求补款。</p>'
         for review in supplier["reviews"]:
+            if review['code']=='UNATTRIBUTED_SUPPLIER_BILL':
+                attributed=review.get('status')=='billed_failed_local_attempts'
+                body += '<p><strong>' + esc(review['model']) + '：上游比本站多' + str(review['rows']) + '笔账单，已收' + money(review['charged']) + '上游积分；' + ('已关联本站失败尝试，不等于已确认多扣。' if attributed else '归属无法证实，不是已确认多扣。') + '</strong></p>'
+                body += '<p>' + ('账单已通过原始请求标识关联失败请求；失败消费不等于计费算式错误。' if attributed else '计费算式未发现异常，但完整保留日志、错误重试链没有可连接两站的原始请求号；无法证明应收为零，所以不捏造多扣金额，也不列为正常。') + '</p>'
+                body += '<details data-report-evidence><summary>查看全部差异账单</summary><ul>'
+                for bill in review.get('bills',[]):
+                    body += '<li>账单#' + esc(bill['id']) + '，北京时间' + esc(str(bill['created_at'])[:19].replace('T',' ')) + '，实收' + money(bill['actual_cost']) + '上游积分；请求号' + esc(bill.get('request_id')) + '。</li>'
+                body += '</ul></details>'
+                continue
             reasons = {"COMPONENT_SUM_MISMATCH": "账单分项与基础合计不一致", "FREE_TIER_PRICE_UNVERIFIED": "缺少可复算的普通档单价",
                        "BILLING_FIELDS_MISSING": "账单计费字段不完整", "TOKEN_DIFFERENCE": "账单与本站Token不一致",
                        "MODEL_DIFFERENCE": "计费模型不一致", "MULTIPLE_BILLED_ATTEMPTS_REVIEW": "同请求出现多笔收费"}
@@ -639,6 +661,7 @@ def report_html(result, dates, business):
     body += '<p><a href="findings.csv">异常账单</a> · <a href="accounts.csv">账号明细</a> · <a href="providers.csv">登录账号与时间范围</a> · <a href="summary.json">精确汇总</a></p>'
     if result.get("followthrough"):
         body += '<p><a href="followthrough.json">自动追查结果</a> · <a href="followthrough-evidence.json">Key归属、数量差异、请求号与余额流水证据</a></p>'
+        body += '<p><a href="unattributed-bills.csv">全部归属缺证据账单</a>。上游历史余额流水为管理员接口，普通账号访问结果见证据。现有登录已覆盖本窗口全部已用Key；重新登录不能补出当时未保存的跨站请求号。</p>'
     body += '</details></main>'
     return body
 
@@ -736,6 +759,7 @@ def execute(args):
             validate_bill_window(updated_bills, start, end)
             result = reconcile([current], updated_bills, config)
         result["followthrough"] = followthrough
+        result['conclusions']=billing_conclusions(result)
         result["inventory_issues"] = issues
         result["window"] = window
         errors = stability.analyze(current, config)
@@ -747,6 +771,10 @@ def execute(args):
         daily.csv_write(dest / "core-errors.csv", errors["error_evidence"])
         daily.csv_write(dest / "image-errors.csv", [row for row in errors["error_evidence"] if row["image"]])
         daily.csv_write(dest / "error-attempts.csv", errors["attempt_evidence"])
+        daily.csv_write(dest / 'unattributed-bills.csv',[{'supplier':q['name'],'origin':q['origin'],
+            'key_id':q['key_id'],'model':q['model'],'status':q['status'],
+            'currency':q['currency'],'expected_cost':None,'overcharge_confirmed':False,**bill}
+            for q in followthrough.get('quantity_reviews',[]) for bill in q.get('bills',[])])
         atomic_json(dest / "stability.json", {key: errors[key] for key in ("stability", "image_specialist")})
         atomic_json(dest / "summary.json", {k: v for k, v in result.items() if k not in ("matches", "findings")})
         atomic_json(dest / "findings.json", result["findings"])
