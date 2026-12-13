@@ -4,12 +4,14 @@ No model, paid probe, configuration write or browser state extraction is used.
 Unrecoverable evidence is reported explicitly, never silently marked verified.
 """
 from collections import Counter, defaultdict
+import base64
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import json
 import os
 import signal
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -86,8 +88,12 @@ def collect_host(current, bills, skills, ssh):
         source = (HERE / 'fullflow_remote.py').read_text() + chr(10)
         source += 'try:' + chr(10) + ' print(json.dumps(run(' + repr(parameters) + ')))' + chr(10)
         source += 'except Exception as e:' + chr(10) + " import traceback; tb=traceback.extract_tb(e.__traceback__);print(json.dumps({'status':'failed','stage':'host_evidence','error_type':type(e).__name__,'error_code':str(e) if str(e).isupper() and len(str(e))<80 else None,'error_line':tb[-1].lineno if tb else None}));raise SystemExit(2)" + chr(10)
+        remote='sudo -n python3 -';payload=source
+        if parameters.get('include_traces') is False:
+            remote='sudo -n python3 -c '+shlex.quote("import base64;exec(base64.b64decode('"+base64.b64encode(source.encode()).decode()+"'))")
+            payload=''
         return run_json(['node', str(skills / 'pwd-xiaofanqie-login/scripts/ssh-login.mjs'),
-            'run', ssh, 'sudo -n python3 -'], source, timeout=timeout)
+            'run', ssh, remote], payload, timeout=timeout)
     # A slow/unavailable historical log source must not erase verified key ownership.
     metadata=stage({**params,'request_ids':[],'include_traces':False},60)
     try:
