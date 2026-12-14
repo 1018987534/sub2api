@@ -189,10 +189,42 @@ def analyze(data, config=None):
                     "group": groups.get(error.get("group_id"), {}).get("name"), "outcome": outcome, "image": is_image,
                     "attempt": event})
 
-    def summary(histogram, categories, total):
+    def summary(histogram, categories, total, records):
         rank = {"final_failure": 0, "unconfirmed": 1, "recovered": 2, "expected_rejection": 3, "client_cancelled": 4}
         ordered = sorted(categories.values(), key=lambda r: (rank.get(r["outcome"], 9), -r["requests"], r["code"], str(r["model"])))
+        # Each retained category represents disjoint exact-request groups, not attempts.
+        classes = {}
+        for entry in ordered:
+            key = (entry["code"], entry["owner"], entry["outcome"])
+            item = classes.setdefault(key, {k: entry[k] for k in
+                ("code", "owner", "outcome", "reason", "next_action", "bug_assessment")})
+            item.setdefault("requests", 0)
+            item["requests"] += entry["requests"]
+            item.setdefault("affected", []).append({k: entry[k] for k in
+                ("model", "group_id", "group", "supplier", "requests")})
+            if not item.get("samples"):
+                item["samples"] = entry["samples"][:1]
+        expected_codes = Counter()
+        cause_counts = Counter()
+        for entry in ordered:
+            cause_counts[entry["code"]] += entry["requests"]
+            if entry["outcome"] == "expected_rejection":
+                expected_codes[entry["code"]] += entry["requests"]
+        classifications = {key: histogram.get(key, 0) for key in
+            ("final_failure", "recovered", "client_cancelled", "unconfirmed")}
+        classifications.update(invalid_request=expected_codes["INVALID_REQUEST"],
+            model_unsupported=expected_codes["MODEL_UNSUPPORTED"],
+            other_expected_rejection=histogram.get("expected_rejection", 0) -
+                expected_codes["INVALID_REQUEST"] - expected_codes["MODEL_UNSUPPORTED"])
+        failed_after_output = sum(1 for row in records if row["outcome"] == "final_failure" and
+            (row.get("error_type") == "stream_failed_after_output" or
+             any(event.get("kind") == "stream_failed_after_output" for event in row.get("attempts") or [])))
         return {"observed_requests": total, "outcomes": dict(histogram), "causes": ordered,
+                "request_classification_counts": classifications,
+                "error_classes": list(classes.values()), "cause_counts": dict(cause_counts),
+                "phase_counts": {"explicit_failure_after_output": failed_after_output,
+                    "image_outcome_unknown_protection": cause_counts["IMAGE_OUTCOME_UNKNOWN"],
+                    "proof_scope": "Only explicit same-request output-started failure flags; zero does not prove image content or upstream task outcomes."},
                 "core_conclusions": ordered[:4], "confirmed_bugs": [],
                 "bug_verdict": "未确认程序Bug；疑似项须结合代表请求的因果日志/复现继续定位。",
                 "scope": "全部用户，含自用与测试；只看固定时间窗；不等同09:00经营日报排除口径。",
@@ -201,8 +233,8 @@ def analyze(data, config=None):
                              "exact_request_ids_only": True, "candidate_filter_history_verified": False,
                              "root_cause_proof": "结构化字段与主机原错误固定标签；未知错误不猜根因。"}}
 
-    core = summary(counts, reasons, len(requests))
-    images = summary(image_counts, image_reasons, sum(image_counts.values()))
+    core = summary(counts, reasons, len(requests), evidence)
+    images = summary(image_counts, image_reasons, sum(image_counts.values()), [r for r in evidence if r["image"]])
     images["by_owner"] = {owner: [r for r in images["causes"] if r["owner"] == owner] for owner in ("upstream", "local", "client", "unknown")}
     images["selection"] = "显式生图分组/分组名、实际图片型号/端点或图片用量；不以Gemini品牌或允许列表推定正在生图。"
     images["upstream_attempt_causes"] = dict(Counter(e["code"] for e in attempt_evidence if e["image"]))
@@ -217,6 +249,13 @@ def report_html(core, images):
     def time(value):
         return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S") if value else "未记录"
     body = '<section id="stability"><h2>核心错误与稳定性</h2>'
+    details = core["request_classification_counts"]
+    body += '<p>最终失败' + esc(details["final_failure"]) + '；重试恢复' + esc(details["recovered"]) + '；客户端取消' + esc(details["client_cancelled"]) + '；无效请求' + esc(details["invalid_request"]) + '；模型不支持' + esc(details["model_unsupported"]) + '；其他预期拒绝' + esc(details["other_expected_rejection"]) + '；未确认结果' + esc(details["unconfirmed"]) + '。</p>'
+    body += '<details data-report-evidence><summary>全部错误类别与代表因果链</summary>'
+    for item in core["error_classes"]:
+        sample = item["samples"][0]
+        body += '<p><strong>' + esc(item["code"]) + ' / ' + esc(owner_names[item["owner"]]) + ' / ' + esc(outcomes.get(item["outcome"], item["outcome"])) + ' / ' + esc(item["requests"]) + '：</strong>' + esc(item["reason"]) + '。影响' + esc(item["affected"]) + '。代表请求' + esc(sample.get("request_id") or sample.get("client_request_id")) + '，北京时间' + esc(time(sample.get("created_at"))) + '，错误' + esc(sample.get("error_type")) + '，本站/上游状态' + esc(sample.get("status_code")) + '/' + esc(sample.get("upstream_status_code")) + '；链' + esc(sample.get("attempts")) + '。' + esc(item["next_action"]) + '</p>'
+    body += '</details>'
     if not core["causes"]:
         body += '<p>该时段未观察到已记录核心错误；不把日志缺失当作绝对无故障。</p>'
     for item in core["core_conclusions"]:
@@ -225,6 +264,7 @@ def report_html(core, images):
         body += '<p>代表错误#' + esc(sample["id"]) + '，请求' + esc(sample.get("request_id") or sample.get("client_request_id")) + '，北京时间' + esc(time(sample.get("created_at"))) + '，错误' + esc(sample.get("error_type")) + '，本站/上游状态' + esc(sample.get("status_code")) + '/' + esc(sample.get("upstream_status_code")) + '。</p>'
     body += '<p>' + esc(core["bug_verdict"]) + '</p><details data-report-evidence><summary>稳定性计数及排除口径</summary><p>' + esc(core["outcomes"]) + '</p><p>' + esc(core["exclusion_policy"]) + '</p></details></section>'
     body += '<section id="image-specialist"><h2>生图分组调度专项</h2>'
+    body += '<p>明确标记出图后失败' + esc(images["phase_counts"]["explicit_failure_after_output"]) + '；图片结果未知幂等保护' + esc(images["phase_counts"]["image_outcome_unknown_protection"]) + '。仅代表已记录信号，不证明上游已出图或未收费；不自动重发。</p>'
     for owner in ("upstream", "local", "client", "unknown"):
         items = images["by_owner"][owner]
         body += '<h3>' + esc(owner_names[owner]) + '</h3>'
