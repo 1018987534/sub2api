@@ -730,11 +730,11 @@ def collect_remote(args, skills, target_date, context_only=False, through_now=Fa
         process = subprocess.Popen(["node", str(ssh_tool), "run", args.ssh, remote],
             stdin=subprocess.PIPE, stdout=out, stderr=err, text=True, start_new_session=True)
         try:
-            process.communicate(Path(__file__).with_name("collect.py").read_text(), timeout=600)
+            process.communicate(Path(__file__).with_name("collect.py").read_text(), timeout=1800)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGTERM)
             process.communicate(timeout=15)
-            raise RuntimeError("Production read-only collection exceeded 600s; its owned SSH group was stopped")
+            raise RuntimeError("Production read-only collection exceeded 1800s; its owned SSH group was stopped")
         if out.tell() > 200 * 1024 * 1024:
             raise ValueError("Collector output exceeds the bounded projection size")
         out.seek(0)
