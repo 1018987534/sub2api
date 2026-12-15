@@ -22264,6 +22264,10 @@ type GroupMutation struct {
 	appendreasoning_effort_mappings         []domain.ReasoningEffortMapping
 	profit_control_enabled                  *bool
 	auto_rate_enabled                       *bool
+	auto_disable_enabled                    *bool
+	auto_disable_failure_count              *int
+	addauto_disable_failure_count           *int
+	auto_disable_next_check_at              *time.Time
 	profit_min_margin                       *float64
 	addprofit_min_margin                    *float64
 	profit_safety_buffer                    *float64
@@ -25688,6 +25692,147 @@ func (m *GroupMutation) ResetAutoRateEnabled() {
 	m.auto_rate_enabled = nil
 }
 
+// SetAutoDisableEnabled sets the "auto_disable_enabled" field.
+func (m *GroupMutation) SetAutoDisableEnabled(b bool) {
+	m.auto_disable_enabled = &b
+}
+
+// AutoDisableEnabled returns the value of the "auto_disable_enabled" field in the mutation.
+func (m *GroupMutation) AutoDisableEnabled() (r bool, exists bool) {
+	v := m.auto_disable_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutoDisableEnabled returns the old "auto_disable_enabled" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAutoDisableEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutoDisableEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutoDisableEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutoDisableEnabled: %w", err)
+	}
+	return oldValue.AutoDisableEnabled, nil
+}
+
+// ResetAutoDisableEnabled resets all changes to the "auto_disable_enabled" field.
+func (m *GroupMutation) ResetAutoDisableEnabled() {
+	m.auto_disable_enabled = nil
+}
+
+// SetAutoDisableFailureCount sets the "auto_disable_failure_count" field.
+func (m *GroupMutation) SetAutoDisableFailureCount(i int) {
+	m.auto_disable_failure_count = &i
+	m.addauto_disable_failure_count = nil
+}
+
+// AutoDisableFailureCount returns the value of the "auto_disable_failure_count" field in the mutation.
+func (m *GroupMutation) AutoDisableFailureCount() (r int, exists bool) {
+	v := m.auto_disable_failure_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutoDisableFailureCount returns the old "auto_disable_failure_count" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAutoDisableFailureCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutoDisableFailureCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutoDisableFailureCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutoDisableFailureCount: %w", err)
+	}
+	return oldValue.AutoDisableFailureCount, nil
+}
+
+// AddAutoDisableFailureCount adds i to the "auto_disable_failure_count" field.
+func (m *GroupMutation) AddAutoDisableFailureCount(i int) {
+	if m.addauto_disable_failure_count != nil {
+		*m.addauto_disable_failure_count += i
+	} else {
+		m.addauto_disable_failure_count = &i
+	}
+}
+
+// AddedAutoDisableFailureCount returns the value that was added to the "auto_disable_failure_count" field in this mutation.
+func (m *GroupMutation) AddedAutoDisableFailureCount() (r int, exists bool) {
+	v := m.addauto_disable_failure_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetAutoDisableFailureCount resets all changes to the "auto_disable_failure_count" field.
+func (m *GroupMutation) ResetAutoDisableFailureCount() {
+	m.auto_disable_failure_count = nil
+	m.addauto_disable_failure_count = nil
+}
+
+// SetAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field.
+func (m *GroupMutation) SetAutoDisableNextCheckAt(t time.Time) {
+	m.auto_disable_next_check_at = &t
+}
+
+// AutoDisableNextCheckAt returns the value of the "auto_disable_next_check_at" field in the mutation.
+func (m *GroupMutation) AutoDisableNextCheckAt() (r time.Time, exists bool) {
+	v := m.auto_disable_next_check_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutoDisableNextCheckAt returns the old "auto_disable_next_check_at" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAutoDisableNextCheckAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutoDisableNextCheckAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutoDisableNextCheckAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutoDisableNextCheckAt: %w", err)
+	}
+	return oldValue.AutoDisableNextCheckAt, nil
+}
+
+// ClearAutoDisableNextCheckAt clears the value of the "auto_disable_next_check_at" field.
+func (m *GroupMutation) ClearAutoDisableNextCheckAt() {
+	m.auto_disable_next_check_at = nil
+	m.clearedFields[group.FieldAutoDisableNextCheckAt] = struct{}{}
+}
+
+// AutoDisableNextCheckAtCleared returns if the "auto_disable_next_check_at" field was cleared in this mutation.
+func (m *GroupMutation) AutoDisableNextCheckAtCleared() bool {
+	_, ok := m.clearedFields[group.FieldAutoDisableNextCheckAt]
+	return ok
+}
+
+// ResetAutoDisableNextCheckAt resets all changes to the "auto_disable_next_check_at" field.
+func (m *GroupMutation) ResetAutoDisableNextCheckAt() {
+	m.auto_disable_next_check_at = nil
+	delete(m.clearedFields, group.FieldAutoDisableNextCheckAt)
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (m *GroupMutation) SetProfitMinMargin(f float64) {
 	m.profit_min_margin = &f
@@ -26214,7 +26359,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 71)
+	fields := make([]string, 0, 74)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26419,6 +26564,15 @@ func (m *GroupMutation) Fields() []string {
 	if m.auto_rate_enabled != nil {
 		fields = append(fields, group.FieldAutoRateEnabled)
 	}
+	if m.auto_disable_enabled != nil {
+		fields = append(fields, group.FieldAutoDisableEnabled)
+	}
+	if m.auto_disable_failure_count != nil {
+		fields = append(fields, group.FieldAutoDisableFailureCount)
+	}
+	if m.auto_disable_next_check_at != nil {
+		fields = append(fields, group.FieldAutoDisableNextCheckAt)
+	}
 	if m.profit_min_margin != nil {
 		fields = append(fields, group.FieldProfitMinMargin)
 	}
@@ -26572,6 +26726,12 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.ProfitControlEnabled()
 	case group.FieldAutoRateEnabled:
 		return m.AutoRateEnabled()
+	case group.FieldAutoDisableEnabled:
+		return m.AutoDisableEnabled()
+	case group.FieldAutoDisableFailureCount:
+		return m.AutoDisableFailureCount()
+	case group.FieldAutoDisableNextCheckAt:
+		return m.AutoDisableNextCheckAt()
 	case group.FieldProfitMinMargin:
 		return m.ProfitMinMargin()
 	case group.FieldProfitSafetyBuffer:
@@ -26723,6 +26883,12 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldProfitControlEnabled(ctx)
 	case group.FieldAutoRateEnabled:
 		return m.OldAutoRateEnabled(ctx)
+	case group.FieldAutoDisableEnabled:
+		return m.OldAutoDisableEnabled(ctx)
+	case group.FieldAutoDisableFailureCount:
+		return m.OldAutoDisableFailureCount(ctx)
+	case group.FieldAutoDisableNextCheckAt:
+		return m.OldAutoDisableNextCheckAt(ctx)
 	case group.FieldProfitMinMargin:
 		return m.OldProfitMinMargin(ctx)
 	case group.FieldProfitSafetyBuffer:
@@ -27214,6 +27380,27 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetAutoRateEnabled(v)
 		return nil
+	case group.FieldAutoDisableEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutoDisableEnabled(v)
+		return nil
+	case group.FieldAutoDisableFailureCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutoDisableFailureCount(v)
+		return nil
+	case group.FieldAutoDisableNextCheckAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutoDisableNextCheckAt(v)
+		return nil
 	case group.FieldProfitMinMargin:
 		v, ok := value.(float64)
 		if !ok {
@@ -27318,6 +27505,9 @@ func (m *GroupMutation) AddedFields() []string {
 	if m.addrpm_limit != nil {
 		fields = append(fields, group.FieldRpmLimit)
 	}
+	if m.addauto_disable_failure_count != nil {
+		fields = append(fields, group.FieldAutoDisableFailureCount)
+	}
 	if m.addprofit_min_margin != nil {
 		fields = append(fields, group.FieldProfitMinMargin)
 	}
@@ -27385,6 +27575,8 @@ func (m *GroupMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedSortOrder()
 	case group.FieldRpmLimit:
 		return m.AddedRpmLimit()
+	case group.FieldAutoDisableFailureCount:
+		return m.AddedAutoDisableFailureCount()
 	case group.FieldProfitMinMargin:
 		return m.AddedProfitMinMargin()
 	case group.FieldProfitSafetyBuffer:
@@ -27575,6 +27767,13 @@ func (m *GroupMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddRpmLimit(v)
 		return nil
+	case group.FieldAutoDisableFailureCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAutoDisableFailureCount(v)
+		return nil
 	case group.FieldProfitMinMargin:
 		v, ok := value.(float64)
 		if !ok {
@@ -27670,6 +27869,9 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldModelRouting) {
 		fields = append(fields, group.FieldModelRouting)
 	}
+	if m.FieldCleared(group.FieldAutoDisableNextCheckAt) {
+		fields = append(fields, group.FieldAutoDisableNextCheckAt)
+	}
 	return fields
 }
 
@@ -27749,6 +27951,9 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldModelRouting:
 		m.ClearModelRouting()
+		return nil
+	case group.FieldAutoDisableNextCheckAt:
+		m.ClearAutoDisableNextCheckAt()
 		return nil
 	}
 	return fmt.Errorf("unknown Group nullable field %s", name)
@@ -27961,6 +28166,15 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldAutoRateEnabled:
 		m.ResetAutoRateEnabled()
+		return nil
+	case group.FieldAutoDisableEnabled:
+		m.ResetAutoDisableEnabled()
+		return nil
+	case group.FieldAutoDisableFailureCount:
+		m.ResetAutoDisableFailureCount()
+		return nil
+	case group.FieldAutoDisableNextCheckAt:
+		m.ResetAutoDisableNextCheckAt()
 		return nil
 	case group.FieldProfitMinMargin:
 		m.ResetProfitMinMargin()

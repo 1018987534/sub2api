@@ -316,6 +316,7 @@ type CreateGroupInput struct {
 	// 分组利润控制（五个 token 平台分组可启用；margin/buffer 为小数，nil 按 0 处理）
 	ProfitControlEnabled bool
 	AutoRateEnabled      bool
+	AutoDisableEnabled   bool
 	ProfitMinMargin      *float64
 	ProfitSafetyBuffer   *float64
 	// 从指定分组复制账号（创建分组后在同一事务内绑定）
@@ -402,6 +403,7 @@ type UpdateGroupInput struct {
 	// 分组利润控制（nil 表示不修改；margin/buffer 为小数）
 	ProfitControlEnabled *bool
 	AutoRateEnabled      *bool
+	AutoDisableEnabled   *bool
 	ProfitMinMargin      *float64
 	ProfitSafetyBuffer   *float64
 	// 从指定分组复制账号（同步操作：先清空当前分组的账号绑定，再绑定源分组的账号）

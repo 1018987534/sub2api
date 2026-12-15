@@ -107,6 +107,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		PeakRateMultiplier:              source.PeakRateMultiplier,
 		ProfitControlEnabled:            source.ProfitControlEnabled,
 		AutoRateEnabled:                 source.AutoRateEnabled,
+		AutoDisableEnabled:              source.AutoDisableEnabled,
 		ProfitMinMargin:                 source.ProfitMinMargin,
 		ProfitSafetyBuffer:              source.ProfitSafetyBuffer,
 		IsExclusive:                     source.IsExclusive,

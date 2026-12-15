@@ -214,6 +214,7 @@ type CreateGroupRequest struct {
 	PeakRateMultiplier              *float64                      `json:"peak_rate_multiplier"`
 	ProfitControlEnabled            bool                          `json:"profit_control_enabled"`
 	AutoRateEnabled                 bool                          `json:"auto_rate_enabled"`
+	AutoDisableEnabled              bool                          `json:"auto_disable_enabled"`
 	ProfitMinMargin                 *float64                      `json:"profit_min_margin"`
 	ProfitSafetyBuffer              *float64                      `json:"profit_safety_buffer"`
 	ImagePrice1K                    *float64                      `json:"image_price_1k"`
@@ -294,6 +295,7 @@ type UpdateGroupRequest struct {
 	PeakRateMultiplier              *float64                      `json:"peak_rate_multiplier"`
 	ProfitControlEnabled            *bool                         `json:"profit_control_enabled"`
 	AutoRateEnabled                 *bool                         `json:"auto_rate_enabled"`
+	AutoDisableEnabled              *bool                         `json:"auto_disable_enabled"`
 	ProfitMinMargin                 *float64                      `json:"profit_min_margin"`
 	ProfitSafetyBuffer              *float64                      `json:"profit_safety_buffer"`
 	ImagePrice1K                    *float64                      `json:"image_price_1k"`
@@ -703,6 +705,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		PeakRateMultiplier:              req.PeakRateMultiplier,
 		ProfitControlEnabled:            req.ProfitControlEnabled,
 		AutoRateEnabled:                 req.AutoRateEnabled,
+		AutoDisableEnabled:              req.AutoDisableEnabled,
 		ProfitMinMargin:                 req.ProfitMinMargin,
 		ProfitSafetyBuffer:              req.ProfitSafetyBuffer,
 		ImagePrice1K:                    req.ImagePrice1K,
@@ -854,6 +857,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		PeakRateMultiplier:              req.PeakRateMultiplier,
 		ProfitControlEnabled:            req.ProfitControlEnabled,
 		AutoRateEnabled:                 req.AutoRateEnabled,
+		AutoDisableEnabled:              req.AutoDisableEnabled,
 		ProfitMinMargin:                 req.ProfitMinMargin,
 		ProfitSafetyBuffer:              req.ProfitSafetyBuffer,
 		ImagePrice1K:                    req.ImagePrice1K,

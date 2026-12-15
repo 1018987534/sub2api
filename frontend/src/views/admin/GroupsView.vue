@@ -373,7 +373,7 @@
             </div>
           </template>
 
-          <template #cell-status="{ value }">
+          <template #cell-status="{ value, row }">
             <span
               :class="[
                 'badge',
@@ -382,6 +382,7 @@
             >
               {{ t("admin.accounts.status." + value) }}
             </span>
+            <span v-if="row.auto_disable_enabled" class="badge badge-gray ml-1">{{ t("admin.groups.autoDisable.badge") }}</span>
           </template>
 
           <template #cell-actions="{ row }">
@@ -1228,6 +1229,17 @@
           </div>
         </div>
 
+        <div v-if="isAutoRatePlatform(createForm.platform)" class="border-t pt-4">
+          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input v-model="createForm.auto_disable_enabled" type="checkbox"
+              class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              data-testid="create-auto-disable" />
+            <span>{{ t("admin.groups.autoDisable.enable") }}</span>
+          </label>
+          <p class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+            {{ t("admin.groups.autoDisable.hint") }}
+          </p>
+        </div>
         <!-- 自动调价与分组利润控制共用毛利率配置 -->
         <div v-if="isAutoRatePlatform(createForm.platform)" class="border-t pt-4">
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
@@ -2852,6 +2864,17 @@
           </div>
         </div>
 
+        <div v-if="isAutoRatePlatform(editForm.platform)" class="border-t pt-4">
+          <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input v-model="editForm.auto_disable_enabled" type="checkbox"
+              class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              data-testid="edit-auto-disable" />
+            <span>{{ t("admin.groups.autoDisable.enable") }}</span>
+          </label>
+          <p class="mb-3 mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+            {{ t("admin.groups.autoDisable.hint") }}
+          </p>
+        </div>
         <!-- 自动调价与分组利润控制共用毛利率配置 -->
         <div v-if="isAutoRatePlatform(editForm.platform)" class="border-t pt-4">
           <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
@@ -4987,6 +5010,7 @@ const createForm = reactive({
   // 分组利润控制（五个 token 平台）；界面按百分比输入，提交时转小数
   profit_control_enabled: false,
   auto_rate_enabled: false,
+  auto_disable_enabled: false,
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
@@ -5357,6 +5381,7 @@ const editForm = reactive({
   // 分组利润控制（五个 token 平台）；界面按百分比输入，提交时转小数
   profit_control_enabled: false,
   auto_rate_enabled: false,
+  auto_disable_enabled: false,
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
@@ -5831,6 +5856,7 @@ const closeCreateModal = () => {
   createForm.peak_rate_multiplier = 1.0;
   createForm.profit_control_enabled = false;
   createForm.auto_rate_enabled = false;
+  createForm.auto_disable_enabled = false;
   createForm.profit_min_margin_percent = 0;
   createForm.profit_safety_buffer_percent = 0;
   createForm.claude_code_only = false;
@@ -6002,6 +6028,7 @@ const handleCreateGroup = async () => {
         createForm.profit_control_enabled,
       auto_rate_enabled:
         isAutoRatePlatform(createForm.platform) && createForm.auto_rate_enabled,
+      auto_disable_enabled: isAutoRatePlatform(createForm.platform) && createForm.auto_disable_enabled,
       profit_min_margin: percentToDecimal(createForm.profit_min_margin_percent),
       profit_safety_buffer: percentToDecimal(
         createForm.profit_safety_buffer_percent,
@@ -6146,6 +6173,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.peak_rate_multiplier = group.peak_rate_multiplier ?? 1.0;
   editForm.profit_control_enabled = group.profit_control_enabled ?? false;
   editForm.auto_rate_enabled = group.auto_rate_enabled ?? false;
+  editForm.auto_disable_enabled = group.auto_disable_enabled ?? false;
   editForm.profit_min_margin_percent = decimalToPercent(
     group.profit_min_margin ?? 0,
   );
@@ -6241,6 +6269,7 @@ const closeEditModal = () => {
   editForm.peak_rate_multiplier = 1.0;
   editForm.profit_control_enabled = false;
   editForm.auto_rate_enabled = false;
+  editForm.auto_disable_enabled = false;
   editForm.profit_min_margin_percent = 0;
   editForm.profit_safety_buffer_percent = 0;
   editForm.min_cache_rate_percent = 0;
@@ -6384,6 +6413,7 @@ const handleUpdateGroup = async () => {
         editForm.profit_control_enabled,
       auto_rate_enabled:
         isAutoRatePlatform(editForm.platform) && editForm.auto_rate_enabled,
+      auto_disable_enabled: isAutoRatePlatform(editForm.platform) && editForm.auto_disable_enabled,
       profit_min_margin: percentToDecimal(editForm.profit_min_margin_percent),
       profit_safety_buffer: percentToDecimal(
         editForm.profit_safety_buffer_percent,
@@ -6775,6 +6805,7 @@ watch(
     }
     if (!isAutoRatePlatform(newVal)) {
       createForm.auto_rate_enabled = false;
+  createForm.auto_disable_enabled = false;
       createForm.profit_min_margin_percent = 0;
       createForm.profit_safety_buffer_percent = 0;
     }
@@ -6839,6 +6870,7 @@ watch(
     }
     if (!isAutoRatePlatform(newVal)) {
       editForm.auto_rate_enabled = false;
+  editForm.auto_disable_enabled = false;
       editForm.profit_min_margin_percent = 0;
       editForm.profit_safety_buffer_percent = 0;
     }

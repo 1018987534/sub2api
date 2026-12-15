@@ -1276,6 +1276,11 @@ export default {
         peakMultiplier: '高峰倍率',
         multiplierHint: '作用于 token 计费倍率；token 计费的图片 token 同样适用，0 表示高峰 token 请求按 0 倍计费'
       },
+      autoDisable: {
+        enable: '无可用账号时自动停用',
+        badge: '自动停用',
+        hint: '默认关闭。开启后先检查一次，正常每 2 小时按账号调度状态检查；全组不可用时每 10 秒快速复查，连续 3 次确认失败才停用。任一次可用即清零失败次数。账号恢复后不自动启用，需手动重新开启。'
+      },
       autoRate: {
         enable: '倍率自动调整',
         badge: '自动',

@@ -152,6 +152,12 @@ const (
 	FieldProfitControlEnabled = "profit_control_enabled"
 	// FieldAutoRateEnabled holds the string denoting the auto_rate_enabled field in the database.
 	FieldAutoRateEnabled = "auto_rate_enabled"
+	// FieldAutoDisableEnabled holds the string denoting the auto_disable_enabled field in the database.
+	FieldAutoDisableEnabled = "auto_disable_enabled"
+	// FieldAutoDisableFailureCount holds the string denoting the auto_disable_failure_count field in the database.
+	FieldAutoDisableFailureCount = "auto_disable_failure_count"
+	// FieldAutoDisableNextCheckAt holds the string denoting the auto_disable_next_check_at field in the database.
+	FieldAutoDisableNextCheckAt = "auto_disable_next_check_at"
 	// FieldProfitMinMargin holds the string denoting the profit_min_margin field in the database.
 	FieldProfitMinMargin = "profit_min_margin"
 	// FieldProfitSafetyBuffer holds the string denoting the profit_safety_buffer field in the database.
@@ -301,6 +307,9 @@ var Columns = []string{
 	FieldReasoningEffortMappings,
 	FieldProfitControlEnabled,
 	FieldAutoRateEnabled,
+	FieldAutoDisableEnabled,
+	FieldAutoDisableFailureCount,
+	FieldAutoDisableNextCheckAt,
 	FieldProfitMinMargin,
 	FieldProfitSafetyBuffer,
 	FieldMinCacheRate,
@@ -453,6 +462,10 @@ var (
 	DefaultProfitControlEnabled bool
 	// DefaultAutoRateEnabled holds the default value on creation for the "auto_rate_enabled" field.
 	DefaultAutoRateEnabled bool
+	// DefaultAutoDisableEnabled holds the default value on creation for the "auto_disable_enabled" field.
+	DefaultAutoDisableEnabled bool
+	// DefaultAutoDisableFailureCount holds the default value on creation for the "auto_disable_failure_count" field.
+	DefaultAutoDisableFailureCount int
 	// DefaultProfitMinMargin holds the default value on creation for the "profit_min_margin" field.
 	DefaultProfitMinMargin float64
 	// DefaultProfitSafetyBuffer holds the default value on creation for the "profit_safety_buffer" field.
@@ -762,6 +775,21 @@ func ByProfitControlEnabled(opts ...sql.OrderTermOption) OrderOption {
 // ByAutoRateEnabled orders the results by the auto_rate_enabled field.
 func ByAutoRateEnabled(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAutoRateEnabled, opts...).ToFunc()
+}
+
+// ByAutoDisableEnabled orders the results by the auto_disable_enabled field.
+func ByAutoDisableEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAutoDisableEnabled, opts...).ToFunc()
+}
+
+// ByAutoDisableFailureCount orders the results by the auto_disable_failure_count field.
+func ByAutoDisableFailureCount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAutoDisableFailureCount, opts...).ToFunc()
+}
+
+// ByAutoDisableNextCheckAt orders the results by the auto_disable_next_check_at field.
+func ByAutoDisableNextCheckAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAutoDisableNextCheckAt, opts...).ToFunc()
 }
 
 // ByProfitMinMargin orders the results by the profit_min_margin field.

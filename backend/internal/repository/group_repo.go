@@ -157,6 +157,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetPeakRateMultiplier(groupIn.PeakRateMultiplier).
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetAutoRateEnabled(groupIn.AutoRateEnabled).
+		SetAutoDisableEnabled(groupIn.AutoDisableEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
 	if groupIn.DuplicateOperationID != "" {
@@ -344,9 +345,13 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetPeakRateMultiplier(groupIn.PeakRateMultiplier).
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetAutoRateEnabled(groupIn.AutoRateEnabled).
+		SetAutoDisableEnabled(groupIn.AutoDisableEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
 
+	if !groupIn.AutoDisableEnabled || groupIn.ResetAutoDisableCheck {
+		builder = builder.SetAutoDisableFailureCount(0).ClearAutoDisableNextCheckAt()
+	}
 	// Auto mode owns the stored price. An old editor must not restore a rate
 	// from before the latest reconciliation while saving an unrelated field.
 	if !groupIn.AutoRateEnabled {

@@ -1224,6 +1224,61 @@ func (_u *GroupUpdate) SetNillableAutoRateEnabled(v *bool) *GroupUpdate {
 	return _u
 }
 
+// SetAutoDisableEnabled sets the "auto_disable_enabled" field.
+func (_u *GroupUpdate) SetAutoDisableEnabled(v bool) *GroupUpdate {
+	_u.mutation.SetAutoDisableEnabled(v)
+	return _u
+}
+
+// SetNillableAutoDisableEnabled sets the "auto_disable_enabled" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAutoDisableEnabled(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetAutoDisableEnabled(*v)
+	}
+	return _u
+}
+
+// SetAutoDisableFailureCount sets the "auto_disable_failure_count" field.
+func (_u *GroupUpdate) SetAutoDisableFailureCount(v int) *GroupUpdate {
+	_u.mutation.ResetAutoDisableFailureCount()
+	_u.mutation.SetAutoDisableFailureCount(v)
+	return _u
+}
+
+// SetNillableAutoDisableFailureCount sets the "auto_disable_failure_count" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAutoDisableFailureCount(v *int) *GroupUpdate {
+	if v != nil {
+		_u.SetAutoDisableFailureCount(*v)
+	}
+	return _u
+}
+
+// AddAutoDisableFailureCount adds value to the "auto_disable_failure_count" field.
+func (_u *GroupUpdate) AddAutoDisableFailureCount(v int) *GroupUpdate {
+	_u.mutation.AddAutoDisableFailureCount(v)
+	return _u
+}
+
+// SetAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field.
+func (_u *GroupUpdate) SetAutoDisableNextCheckAt(v time.Time) *GroupUpdate {
+	_u.mutation.SetAutoDisableNextCheckAt(v)
+	return _u
+}
+
+// SetNillableAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAutoDisableNextCheckAt(v *time.Time) *GroupUpdate {
+	if v != nil {
+		_u.SetAutoDisableNextCheckAt(*v)
+	}
+	return _u
+}
+
+// ClearAutoDisableNextCheckAt clears the value of the "auto_disable_next_check_at" field.
+func (_u *GroupUpdate) ClearAutoDisableNextCheckAt() *GroupUpdate {
+	_u.mutation.ClearAutoDisableNextCheckAt()
+	return _u
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (_u *GroupUpdate) SetProfitMinMargin(v float64) *GroupUpdate {
 	_u.mutation.ResetProfitMinMargin()
@@ -1985,6 +2040,21 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AutoRateEnabled(); ok {
 		_spec.SetField(group.FieldAutoRateEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AutoDisableEnabled(); ok {
+		_spec.SetField(group.FieldAutoDisableEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AutoDisableFailureCount(); ok {
+		_spec.SetField(group.FieldAutoDisableFailureCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedAutoDisableFailureCount(); ok {
+		_spec.AddField(group.FieldAutoDisableFailureCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AutoDisableNextCheckAt(); ok {
+		_spec.SetField(group.FieldAutoDisableNextCheckAt, field.TypeTime, value)
+	}
+	if _u.mutation.AutoDisableNextCheckAtCleared() {
+		_spec.ClearField(group.FieldAutoDisableNextCheckAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.ProfitMinMargin(); ok {
 		_spec.SetField(group.FieldProfitMinMargin, field.TypeFloat64, value)
@@ -3505,6 +3575,61 @@ func (_u *GroupUpdateOne) SetNillableAutoRateEnabled(v *bool) *GroupUpdateOne {
 	return _u
 }
 
+// SetAutoDisableEnabled sets the "auto_disable_enabled" field.
+func (_u *GroupUpdateOne) SetAutoDisableEnabled(v bool) *GroupUpdateOne {
+	_u.mutation.SetAutoDisableEnabled(v)
+	return _u
+}
+
+// SetNillableAutoDisableEnabled sets the "auto_disable_enabled" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAutoDisableEnabled(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAutoDisableEnabled(*v)
+	}
+	return _u
+}
+
+// SetAutoDisableFailureCount sets the "auto_disable_failure_count" field.
+func (_u *GroupUpdateOne) SetAutoDisableFailureCount(v int) *GroupUpdateOne {
+	_u.mutation.ResetAutoDisableFailureCount()
+	_u.mutation.SetAutoDisableFailureCount(v)
+	return _u
+}
+
+// SetNillableAutoDisableFailureCount sets the "auto_disable_failure_count" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAutoDisableFailureCount(v *int) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAutoDisableFailureCount(*v)
+	}
+	return _u
+}
+
+// AddAutoDisableFailureCount adds value to the "auto_disable_failure_count" field.
+func (_u *GroupUpdateOne) AddAutoDisableFailureCount(v int) *GroupUpdateOne {
+	_u.mutation.AddAutoDisableFailureCount(v)
+	return _u
+}
+
+// SetAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field.
+func (_u *GroupUpdateOne) SetAutoDisableNextCheckAt(v time.Time) *GroupUpdateOne {
+	_u.mutation.SetAutoDisableNextCheckAt(v)
+	return _u
+}
+
+// SetNillableAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAutoDisableNextCheckAt(v *time.Time) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAutoDisableNextCheckAt(*v)
+	}
+	return _u
+}
+
+// ClearAutoDisableNextCheckAt clears the value of the "auto_disable_next_check_at" field.
+func (_u *GroupUpdateOne) ClearAutoDisableNextCheckAt() *GroupUpdateOne {
+	_u.mutation.ClearAutoDisableNextCheckAt()
+	return _u
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (_u *GroupUpdateOne) SetProfitMinMargin(v float64) *GroupUpdateOne {
 	_u.mutation.ResetProfitMinMargin()
@@ -4296,6 +4421,21 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.AutoRateEnabled(); ok {
 		_spec.SetField(group.FieldAutoRateEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AutoDisableEnabled(); ok {
+		_spec.SetField(group.FieldAutoDisableEnabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AutoDisableFailureCount(); ok {
+		_spec.SetField(group.FieldAutoDisableFailureCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedAutoDisableFailureCount(); ok {
+		_spec.AddField(group.FieldAutoDisableFailureCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AutoDisableNextCheckAt(); ok {
+		_spec.SetField(group.FieldAutoDisableNextCheckAt, field.TypeTime, value)
+	}
+	if _u.mutation.AutoDisableNextCheckAtCleared() {
+		_spec.ClearField(group.FieldAutoDisableNextCheckAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.ProfitMinMargin(); ok {
 		_spec.SetField(group.FieldProfitMinMargin, field.TypeFloat64, value)

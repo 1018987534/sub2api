@@ -130,6 +130,7 @@ func provideCleanup(
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	groupAutoRate *service.GroupAutoRateService,
+	groupAutoDisable *service.GroupAutoDisableService,
 	accountModelSync *service.AccountModelSyncService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
@@ -419,6 +420,12 @@ func provideCleanup(
 			{"GroupAutoRateService", func() error {
 				if groupAutoRate != nil {
 					groupAutoRate.Stop()
+				}
+				return nil
+			}},
+			{"GroupAutoDisableService", func() error {
+				if groupAutoDisable != nil {
+					groupAutoDisable.Stop()
 				}
 				return nil
 			}},

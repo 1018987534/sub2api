@@ -1051,6 +1051,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		PeakRateMultiplier:              g.PeakRateMultiplier,
 		ProfitControlEnabled:            g.ProfitControlEnabled,
 		AutoRateEnabled:                 g.AutoRateEnabled,
+		AutoDisableEnabled:              g.AutoDisableEnabled,
 		ProfitMinMargin:                 g.ProfitMinMargin,
 		ProfitSafetyBuffer:              g.ProfitSafetyBuffer,
 		CreatedAt:                       g.CreatedAt,
