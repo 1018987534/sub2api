@@ -56,6 +56,11 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(result['aligned'])
         self.assertFalse(result['exact_model_name_match'])
         self.assertTrue(result['observed_alias_chain'])
+        # A provider may expose an alias unchanged on the wire and bill its
+        # canonical response model; do not rewrite either original bill.
+        pair['local']['upstream_model'] = 'fixture'
+        pair['model_relation']['sent'] = 'fixture'
+        self.assertTrue(compare_bill_pair(pair)['aligned'])
         pair['local']['upstream_response_model'] = 'different'
         self.assertFalse(compare_bill_pair(pair)['aligned'])
 

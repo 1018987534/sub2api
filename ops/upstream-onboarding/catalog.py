@@ -125,7 +125,7 @@ def compare_bill_pair(data):
                        and local.get('upstream_model') == relation.get('sent')
                        and local.get('upstream_response_model') == relation.get('response')
                        and upstream.get('model') == relation.get('billed')
-                       and relation.get('sent') == relation.get('response') == relation.get('billed')
+                       and relation.get('response') == relation.get('billed')
                        and bool(relation.get('sent')))
     scopes = {'local_account': local.get('account_id') == expected['account_id'],
               'local_group': local.get('group_id') == expected['group_id'],
