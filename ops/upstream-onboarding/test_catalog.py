@@ -46,6 +46,32 @@ class CatalogTests(unittest.TestCase):
                     pair['upstream']['total_cost'] = '.000160'
                 self.assertFalse(compare_bill_pair(pair)['aligned'])
 
+    def test_bill_pair_accepts_only_observed_alias_chain(self):
+        pair = self.billing_pair()
+        pair['local'].update(requested_model='fixture', upstream_model='canonical', upstream_response_model='canonical')
+        pair['upstream']['model'] = 'canonical'
+        self.assertFalse(compare_bill_pair(pair)['aligned'])
+        pair['model_relation'] = {'requested': 'fixture', 'sent': 'canonical', 'response': 'canonical', 'billed': 'canonical'}
+        result = compare_bill_pair(pair)
+        self.assertTrue(result['aligned'])
+        self.assertFalse(result['exact_model_name_match'])
+        self.assertTrue(result['observed_alias_chain'])
+        pair['local']['upstream_response_model'] = 'different'
+        self.assertFalse(compare_bill_pair(pair)['aligned'])
+
+    def test_bill_pair_unit_total_is_not_token_component_sum(self):
+        pair = self.billing_pair()
+        for row in (pair['local'], pair['upstream']):
+            for field in ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens',
+                          'input_cost', 'output_cost', 'cache_read_cost', 'cache_creation_cost'):
+                row[field] = 0
+            row['total_cost'] = '.00165'
+        pair['local']['billing_tier'] = 'characters:11'
+        pair['unit_billing'] = {'unit': 'characters', 'units': 11, 'price': '.00015'}
+        self.assertTrue(compare_bill_pair(pair)['aligned'])
+        pair['unit_billing']['units'] = 1
+        self.assertFalse(compare_bill_pair(pair)['aligned'])
+
     def test_missing_cache_and_long_context_are_not_blockers(self):
         result = validate_alignment({'input': '4', 'output': '16'}, {'input': '4', 'output': '16'}, '0.5')
         self.assertTrue(result['aligned'])

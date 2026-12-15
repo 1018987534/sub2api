@@ -117,12 +117,22 @@ def compare_bill_pair(data):
     captured = str(local.get('upstream_request_id') or '').strip()
     expected_id = ('client:' + captured if data.get('upstream_id_scheme') == 'sub2api-client' else captured)
     linked = bool(captured and upstream.get('request_id') == expected_id)
+    exact_model = local.get('model') == upstream.get('model') == expected['model']
+    relation = data.get('model_relation') or {}
+    alias_chain = bool(relation and relation.get('requested') == expected['model']
+                       and local.get('requested_model') == relation.get('requested')
+                       and local.get('model') == relation.get('requested')
+                       and local.get('upstream_model') == relation.get('sent')
+                       and local.get('upstream_response_model') == relation.get('response')
+                       and upstream.get('model') == relation.get('billed')
+                       and relation.get('sent') == relation.get('response') == relation.get('billed')
+                       and bool(relation.get('sent')))
     scopes = {'local_account': local.get('account_id') == expected['account_id'],
               'local_group': local.get('group_id') == expected['group_id'],
               'local_key': local.get('api_key_id') == expected['api_key_id'],
               'upstream_group': upstream.get('group_id') == expected['upstream_group_id'],
               'upstream_key': upstream.get('api_key_id') == expected['upstream_api_key_id'],
-              'exact_model': local.get('model') == upstream.get('model') == expected['model']}
+              'model_identity': exact_model or alias_chain}
     token_differences = {} if missing else {k: str(decimal(local[k]) - decimal(upstream[k])) for k in token_fields}
     cost_differences = {} if missing else {k: str(decimal(local[k]) - decimal(upstream[k])) for k in cost_fields}
     recomputed = {}
@@ -131,6 +141,21 @@ def compare_bill_pair(data):
     if not missing:
         for side, row in (('local', local), ('upstream', upstream)):
             differences = {}
+            if data.get('unit_billing'):
+                unit = data['unit_billing']
+                units = decimal(unit.get('units') or 0)
+                price = unit.get('price')
+                if units <= 0 or price is None or decimal(price) < 0:
+                    missing.append('unit_billing.valid_units_and_price')
+                if local.get('billing_tier') != str(unit.get('unit')) + ':' + str(unit.get('units')):
+                    missing.append('local.billing_tier_matches_measured_units')
+                due = units * decimal(price or 0)
+                differences['unit_total'] = str(decimal(row['total_cost']) - due)
+                for tokens, _, cost in rates:
+                    differences[cost] = str(decimal(row[cost]))
+                    differences[tokens] = str(decimal(row[tokens]))
+                recomputed[side] = differences
+                continue
             for tokens, rate, cost in rates:
                 if decimal(row[tokens]) != 0 and data['prices'].get(rate) is None:
                     missing.append('prices.' + rate)
@@ -144,7 +169,8 @@ def compare_bill_pair(data):
     aligned = not missing and linked and all(scopes.values()) and bool(deltas) and all(decimal(v) == 0 for v in deltas)
     return {'aligned': aligned, 'exact_upstream_request_id': linked, 'scope_checks': scopes,
             'local_bill_id': local.get('id'), 'upstream_bill_id': upstream.get('id'),
-            'captured_upstream_request_id': captured, 'missing_fields': sorted(set(missing)),
+            'captured_upstream_request_id': captured, 'exact_model_name_match': exact_model,
+            'observed_alias_chain': alias_chain, 'unit_billing': data.get('unit_billing'), 'missing_fields': sorted(set(missing)),
             'token_differences': token_differences, 'base_cost_differences': cost_differences,
             'quoted_price_recomputation_differences': recomputed,
             'comparison_basis': 'base_cost', 'multipliers': 'user_managed_not_compared',

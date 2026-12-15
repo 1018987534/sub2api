@@ -66,6 +66,15 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it.each([['deepseek-ocr', 'perUnitPage'], ['deepseek-tts', 'perUnitCharacter'], ['deepseek-asr', 'perUnitSecond']])('shows the native billing unit for %s', (name, suffix) => {
+    const model = tokenModel({ name, platform: 'deepseek', official_pricing: null })
+    model.pricing!.billing_mode = 'per_request'
+    model.pricing!.per_request_price = 0.0015
+    const wrapper = mountTable([model], 0.4)
+    expect(wrapper.text()).toContain('modelPlaza.table.' + suffix)
+    wrapper.unmount()
+  })
+
   it('copies the exact model ID from the clicked pricing row', async () => {
     const model = tokenModel({
       name: 'provider/Model-v2',

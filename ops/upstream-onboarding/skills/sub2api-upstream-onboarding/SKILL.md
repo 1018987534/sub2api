@@ -60,3 +60,10 @@ Scope: project
 后续复用原模型矩阵、请求号、账单和任务记录，从首个未完成动作接续，不重测已验收项。
 项目长期规则见 `knowledge-base/上游接入与统一价格库.md`，执行器见 `ops/upstream-onboarding`。
 任务报告遵循全局 html-report 的 references/report-result.md，不另存报告规范。
+
+
+## 已确认的接入默认要求（2026-12-16）
+
+- 用户要求上游支持目录逐项验证并开放，不擅自缩为两个文本型号。工具/媒体型号必须按真实协议有效输出和实际用量验收，不能套聊天请求冒充支持。
+- 同类多协议中转官Key采用「自适应」credentials.api_protocol=adaptive；按上游实际配置填写api_base_urls，不固定chat。当前MDKJ的chat_completions/anthropic/responses三个端点均为https://mdkj.lol/v1，account_mode=payg。
+- 新接入账号并发默认9999，除非用户另行指定；不得将临时测试5/10作为生产配置。已有用户手动配置先读回保留，不用旧创建脚本覆盖，不批量改无关账号。

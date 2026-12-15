@@ -250,6 +250,11 @@ func RegisterGatewayRoutes(
 		gateway.POST("/chat/completions", capacityAdmission(func(c *gin.Context) {
 			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
 		}))
+		gateway.POST("/tools/search", capacityAdmission(func(c *gin.Context) { h.OpenAIGateway.DeepSeekTool(c, "search") }))
+		gateway.POST("/tools/fetch", capacityAdmission(func(c *gin.Context) { h.OpenAIGateway.DeepSeekTool(c, "fetch") }))
+		gateway.POST("/tools/ocr", capacityAdmission(func(c *gin.Context) { h.OpenAIGateway.DeepSeekTool(c, "ocr") }))
+		gateway.POST("/tools/tts", capacityAdmission(func(c *gin.Context) { h.OpenAIGateway.DeepSeekTool(c, "tts") }))
+		gateway.POST("/tools/asr", capacityAdmission(func(c *gin.Context) { h.OpenAIGateway.DeepSeekTool(c, "asr") }))
 		gateway.POST("/embeddings", textBodyLimit, func(c *gin.Context) {
 			if !isOpenAIOnlyEndpointGatewayPlatform(c) {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)

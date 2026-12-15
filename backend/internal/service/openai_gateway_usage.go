@@ -385,7 +385,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	baselineBillingModel := firstUsageBillingModel(billingModels)
 	comparisonModels := maximumTokenBillingModels(input.ChannelUsageFields, baselineBillingModel,
 		result.Model, result.UpstreamModel, result.BillingModel, result.UpstreamResponseModel, result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil)
+		result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil || result.DeepSeekToolUsage != nil)
 	comparisonModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, comparisonModels)
 	comparisonModels = filterHostedModelBillingComparisons(account, apiKey, firstNonEmpty(result.UpstreamModel, result.BillingModel, result.Model), comparisonModels,
 		func(model string) *ResolvedPricing { return s.resolveOpenAIChannelPricing(ctx, model, apiKey) })
@@ -571,6 +571,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		billingMode := string(BillingModeToken)
 		usageLog.BillingMode = &billingMode
 	}
+	if result.DeepSeekToolUsage != nil {
+		tier := fmt.Sprintf("%s:%d", result.DeepSeekToolUsage.Unit, result.DeepSeekToolUsage.Units)
+		usageLog.BillingTier = &tier
+	}
 	// 添加 UserAgent / IPAddress。取副本地址：指向 input 字段会让整个 input（含 Result
 	// 及其引用的请求体）随异步写入的 usageLog 一直存活。
 	if userAgent := input.UserAgent; userAgent != "" {
@@ -595,7 +599,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			tokens, accountStatsBaseCost, customerTier, pricingAt,
-			accountStatsLongContextPricingEnabled(accountCostLongContextGate) && !accountCostLongContextExempt, 1,
+			accountStatsLongContextPricingEnabled(accountCostLongContextGate) && !accountCostLongContextExempt, 1, openAIToolRequestCount(result),
 		)
 	}
 	if statsLongContextExempt && usageLog.AccountStatsCost == nil {
@@ -707,6 +711,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	pricingAt time.Time,
 ) (*CostBreakdown, error) {
 	billingModel := firstUsageBillingModel(billingModels)
+	if result != nil && result.DeepSeekToolUsage != nil {
+		resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+		if resolved == nil || resolved.Mode != BillingModePerRequest {
+			return nil, fmt.Errorf("native DeepSeek tool requires explicit per-unit pricing: %w", ErrModelPricingUnavailable)
+		}
+		return s.billingService.CalculateCostUnified(CostInput{Ctx: ctx, Model: billingModel, GroupID: apiKey.GroupID, Group: apiKey.Group, UsageUnits: float64(result.DeepSeekToolUsage.Units), RequestCount: result.DeepSeekToolUsage.Units, RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved, PricingAt: pricingAt})
+	}
 	if result != nil && result.WebSearchCalls > 0 {
 		// Codex alpha/search 网页搜索按次计费：上游不返回 usage/token 字段，单价只取
 		// 分组覆盖价（nil 时默认 0.01 = 官方 $10/1000 次），不参与渠道级模型定价。
@@ -1347,4 +1358,11 @@ func cloneImageSizeBreakdown(input map[string]int) map[string]int {
 		output[key] = value
 	}
 	return output
+}
+
+func openAIToolRequestCount(result *OpenAIForwardResult) int {
+	if result != nil && result.DeepSeekToolUsage != nil {
+		return result.DeepSeekToolUsage.Units
+	}
+	return 0
 }

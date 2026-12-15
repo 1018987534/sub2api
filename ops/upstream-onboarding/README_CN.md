@@ -5,7 +5,7 @@
 1. 用户说“接入这个 Key”：精确核对上游账号与 Key，完整发现模型、逐模型非流/SSE实测、取输入/输出价、Decimal核账，报告后等用户审阅。
 2. 用户指定本站分组：API复用用户指定的已有账号；仅缺少时查重建组/账号，绑定供应商，先停调度；模型白名单与全局价库绑定，端到端核账通过再启用。没有分组确认不提前创建。
 
-全程接口/脚本，不点击网页、不读取 Chrome 登录态。会话复用 `../daily-report/upstream.mjs` 的精确账号加密缓存；密钥只在内存和 curl stdin 中使用。
+优先CLI/HTTP及已有脚本；必要网页按全局browser-protocol-first使用本设备独立托管profile，绑定owner、精确tabId和expectedUrl，不接管真实Chrome登录态。会话复用 `../daily-report/upstream.mjs` 的精确账号加密缓存；密钥只在内存和 curl stdin 中使用。
 
 ## 当前执行器
 
@@ -86,3 +86,12 @@ CGO_ENABLED=0 go test -tags unit ./internal/service -run 'Test(Plaza|CustomModel
 技能原件在所属项目 `.agents/skills/sub2api-upstream-onboarding`、`sub2api-upstream-probe`、
 `sub2api-pricing-catalog`。`ops/upstream-onboarding/skills` 是Git交付包，保留原件标记并核对摘要；
 项目任务、报告和知识库仍使用原有项目目录，不复制凭据和设备会话。
+
+
+## 多协议官Key与全部型号（2026-12-16用户确认）
+
+- 同类多协议中转使用自适应，api_protocol=adaptive，按上游实际填写api_base_urls；MDKJ三个协议端点均https://mdkj.lol/v1，account_mode=payg。新账号并发9999，已有用户手动设置先读回保留，不用旧创建脚本改回chat或5/10，不批量改无关账号。
+- 完整目录逐项验收，不只测两个文本型号。DeepSeek文本型号走Chat/Responses/Messages；search、fetch、ocr、tts、asr走原生POST /v1/tools/相应名称。JSON字段分别query、url、text；OCR和ASR为multipart文件，不伪装成聊天。
+- 工具价格卡虽然存billing_mode=per_request，单位分别为search/fetch每次、OCR每页、TTS每Unicode字符、ASR每向上取整秒。实际单位由OCR page_count、TTS请求原文字符数、ASR duration_ms上取整推导；HTTP错误不计成功费，结果未知不自动换号重放。上游OCR响应里的诊断Token不作为其页计费账单的Token桶。
+- 原生工具使用现有鉴权、用户/账号并发、分组模型白名单、渠道解析、内容审查和异步强制记账。缺少显式工具单位价时在上游调用前拒绝，仅限定这五个新端点，不改变全局缺价策略。billing_tier保存requests:N/pages:N/characters:N/seconds:N，基础费用仍走CalculateCostUnified，账号和用户倍率各自保留。
+- bill-pair可提供unit_billing={unit,units,price}，严格复算单位总费并核对本地billing_tier；此时不能用token费分项和冒充工具总费。别名只接受model_relation的requested/sent/response/billed与原始两边账单观测一致的明确映射，默认仍要求同名；不改写账单凑匹配。

@@ -485,6 +485,10 @@ function official(value: number | null | undefined): string {
 
 /** 非 token 计费的单位后缀:按图片 → “/ 张”,按次 → “/ 次”。 */
 function perUnitSuffix(m: PlazaModel): string {
+  const nativeUnit: Record<string, string> = {
+    'deepseek-ocr': 'perUnitPage', 'deepseek-tts': 'perUnitCharacter', 'deepseek-asr': 'perUnitSecond'
+  }
+  if (nativeUnit[m.name]) return t('modelPlaza.table.' + nativeUnit[m.name])
   return billingMode(m) === BILLING_MODE_IMAGE
     ? t('modelPlaza.table.perUnitImage')
     : t('modelPlaza.table.perUnitRequest')

@@ -285,12 +285,16 @@ func applyAccountStatsCost(
 	pricingAt time.Time,
 	longContextPricingEnabled bool,
 	upstreamPriceFactor float64,
+	unitCounts ...int,
 ) {
 	model := upstreamModel
 	if model == "" {
 		model = requestedModel
 	}
 	requestCount := 1
+	if len(unitCounts) > 0 && unitCounts[0] > 0 {
+		requestCount = unitCounts[0]
+	}
 	if usageLog != nil && usageLog.ImageCount > 0 {
 		requestCount = usageLog.ImageCount
 	}
