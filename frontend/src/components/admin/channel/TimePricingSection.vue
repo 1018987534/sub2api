@@ -113,6 +113,21 @@
         </button>
       </div>
     </div>
+    <div v-if="modelValue.periods.length > 0" class="mt-3">
+      <label :for="`${inputIdPrefix}-excluded-dates`" class="block text-xs text-gray-400">
+        {{ t('admin.channels.form.excludedDates') }}
+      </label>
+      <textarea
+        :id="`${inputIdPrefix}-excluded-dates`"
+        :value="(modelValue.excluded_dates || []).join('\n')"
+        class="input mt-1 w-full text-sm"
+        rows="3"
+        data-testid="time-pricing-excluded-dates"
+        placeholder="10-01, 2027-01-01"
+        @input="updateExcludedDates(($event.target as HTMLTextAreaElement).value)"
+      />
+      <p class="mt-1 text-xs text-gray-400">{{ t('admin.channels.form.excludedDatesHint') }}</p>
+    </div>
   </section>
 </template>
 
@@ -151,6 +166,13 @@ function updateTimezone(value: string | number | boolean | null) {
 
 function updateDayScope(value: string | number | boolean | null) {
   emit('update:modelValue', { ...props.modelValue, weekdays_only: value === true })
+}
+
+function updateExcludedDates(value: string) {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    excluded_dates: [...new Set(value.split(/[\s,，]+/).filter(Boolean))],
+  })
 }
 
 function normalizeClockTime(value: string): string {

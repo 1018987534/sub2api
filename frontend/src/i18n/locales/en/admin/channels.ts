@@ -93,6 +93,7 @@ export default {
         }
       },
       timePricingValidation: {
+        excludedDate: 'Excluded dates must be valid MM-DD or YYYY-MM-DD dates',
         timezone: 'Select a valid IANA time zone',
         format: 'Start and end times must use HH:mm:ss format',
         range: 'Start time must be earlier than end time; split ranges across midnight',
@@ -168,6 +169,8 @@ export default {
         timePricing: 'Time-based pricing (optional)',
         timezone: 'Time zone',
         timePricingDayScope: 'Effective days',
+        excludedDates: 'Dates using base prices',
+        excludedDatesHint: 'Use base prices all day in the selected time zone. MM-DD repeats annually; YYYY-MM-DD applies once. Separate with commas, spaces or newlines and maintain against the upstream price list.',
         timePricingEveryDay: 'Every day (Monday-Sunday, including weekends)',
         timePricingWeekdaysOnly: 'Weekdays only (Monday-Friday)',
         addTimePeriod: 'Add period',

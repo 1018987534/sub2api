@@ -42,9 +42,10 @@ type TimePricingPeriod struct {
 // TimePricingSchedule 分组+模型生效的分时倍率（仅列出倍率 ≠ 1 的时段，按开始时间升序）。
 // WeekdaysOnly 为 true 时时段仅周一至周五生效，周末整天按标准价计费。
 type TimePricingSchedule struct {
-	Timezone     string
-	WeekdaysOnly bool
-	Periods      []TimePricingPeriod
+	Timezone      string
+	WeekdaysOnly  bool
+	ExcludedDates []string
+	Periods       []TimePricingPeriod
 }
 
 // ContextPricingSchedule 分组+模型按上下文长度分档的有效单价表。
@@ -144,6 +145,15 @@ func resolvedTimePricingSchedule(resolved *ResolvedPricing) *TimePricingSchedule
 		return nil
 	}
 	cfg := resolved.channelPricing.TimePricing
+	if err := validateChannelTimePricing(cfg); err != nil {
+		return nil
+	}
+	// 展示时段定义时忽略具体日期排除，避免探针恰逢假日而隐藏整张价卡。
+	// 实际计费继续使用原配置；日期排除另行透传给展示端。
+	probePricing := resolved.channelPricing.Clone()
+	probePricing.TimePricing.ExcludedDates = nil
+	probeResolved := *resolved
+	probeResolved.channelPricing = &probePricing
 	location, err := loadChannelTimePricingLocation(cfg.Timezone)
 	if err != nil {
 		return nil
@@ -162,7 +172,7 @@ func resolvedTimePricingSchedule(resolved *ResolvedPricing) *TimePricingSchedule
 		// 锚点日必须是工作日（2026-01-05 为周一）：weekdays_only 配置在周末恒为 1，
 		// 锚点落在周末会把时段整组剔除。
 		at := time.Date(2026, time.January, 5, 0, 0, start+1, 0, location)
-		multiplier := resolvedChannelTimeMultiplier(resolved, at)
+		multiplier := resolvedChannelTimeMultiplier(&probeResolved, at)
 		if multiplier == 1 {
 			continue
 		}
@@ -177,9 +187,10 @@ func resolvedTimePricingSchedule(resolved *ResolvedPricing) *TimePricingSchedule
 	}
 	sort.SliceStable(probed, func(i, j int) bool { return probed[i].start < probed[j].start })
 	out := &TimePricingSchedule{
-		Timezone:     cfg.Timezone,
-		WeekdaysOnly: cfg.WeekdaysOnly,
-		Periods:      make([]TimePricingPeriod, 0, len(probed)),
+		Timezone:      cfg.Timezone,
+		WeekdaysOnly:  cfg.WeekdaysOnly,
+		ExcludedDates: append([]string(nil), cfg.ExcludedDates...),
+		Periods:       make([]TimePricingPeriod, 0, len(probed)),
 	}
 	for _, p := range probed {
 		out.Periods = append(out.Periods, p.period)

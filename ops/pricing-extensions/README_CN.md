@@ -30,6 +30,12 @@ python3 ops/pricing-extensions/migrate.py --input PLAZA_EXPORT.json --existing-o
 
 旧openai_upstream_long_context_billing_enabled=false或API旧Sol豁免true，仅作为统计偏好的兼容读入；新字段优先。新表单只写新字段。两Sol专用的强制客户收费及配额豁免分支已移除。不重算历史用量，也不在DTO中按actual/rate反算历史金额。
 
+## 分时时段的排除日期
+
+渠道价卡的 time_pricing.excluded_dates 可按上游价表显式配置日期，命中时全天使用基础价，时区沿用 time_pricing.timezone。MM-DD 每年重复；YYYY-MM-DD 只作用于指定年份。它与 weekdays_only 独立，不内置中国假日或调休推断。上游仅提供月日时应定期核对新年度价表，不能把旧年度日期当作未来假日保证。
+
+该字段沿用原有 JSON 价卡存储，无新增数据库迁移。管理员读写、编辑回存、账号统计价、广场日期提示和实际计费使用同一份配置。没有排除日期的原价卡保持原行为。
+
 ## 验证
 
 ~~~sh

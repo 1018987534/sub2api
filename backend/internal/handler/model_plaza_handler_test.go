@@ -250,6 +250,12 @@ func TestToModelPlazaGroupDTO_TimePricing(t *testing.T) {
 	weekdaysModel := decoded["models"].([]any)[1].(map[string]any)
 	weekdaysTP := weekdaysModel["time_pricing"].(map[string]any)
 	require.Equal(t, true, weekdaysTP["weekdays_only"])
+
+	schedule := &service.TimePricingSchedule{Timezone: "Asia/Shanghai", WeekdaysOnly: true, ExcludedDates: []string{"10-01"}, Periods: []service.TimePricingPeriod{{StartTime: "09:00", EndTime: "12:00", Multiplier: 2}}}
+	result := toModelPlazaTimePricing(schedule)
+	require.Equal(t, []string{"10-01"}, result.ExcludedDates)
+	result.ExcludedDates[0] = "10-02"
+	require.Equal(t, "10-01", schedule.ExcludedDates[0])
 }
 
 func TestFilterPlazaVisibleGroups_SubscribedExclusiveGroup(t *testing.T) {
