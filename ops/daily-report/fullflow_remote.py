@@ -1,7 +1,7 @@
 """Read-only, host-local evidence stage; invoked only by audit.py followthrough."""
 import collections
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 import gzip
 import hashlib
 import json
@@ -11,6 +11,32 @@ import subprocess
 import sys
 import time
 from zoneinfo import ZoneInfo
+
+
+CAUSE_PATTERNS = {
+    'EOF': r'\beof\b',
+    'CONNECTION_RESET': r'connection reset|broken pipe',
+    'CONTEXT_CANCELLED': r'context cancel|context canceled',
+    'SHUTDOWN': r'shut.?down|sigterm|drain',
+    'TIMEOUT': r'timeout|timed out|deadline',
+    'STREAM_AFTER_OUTPUT': r'stream_failed_after_output|after.output',
+    'STREAM_INCOMPLETE': r'stream.{0,30}(incomplete|failed|closed)',
+    'CLIENT_DISCONNECT': r'client.{0,20}(disconnect|cancel)',
+    'NO_DONE': r'without.{0,20}(done|completed)|missing.{0,20}(done|completed)',
+}
+
+
+def causal_error_rows(sql, start, end, scope):
+    # Provider text stays host-local. Emit only stable classes and a digest.
+    query = "SELECT json_build_object('id',id,'account_id',account_id,'request_id',request_id,'client_request_id',client_request_id,'created_at',created_at,'model',model,'status_code',status_code,'upstream_status_code',upstream_status_code,'_body',concat_ws(' ',error_message,upstream_error_message,upstream_error_detail,error_body,upstream_errors::text)) FROM ops_error_logs WHERE created_at>='" + start + "' AND created_at<'" + end + "' AND account_id IN (" + scope + ");"
+    out = []
+    for line in sql(query).splitlines():
+        if not line.strip(): continue
+        row = json.loads(line); body = row.pop('_body', '')
+        row['cause_tags'] = sorted(k for k, pattern in CAUSE_PATTERNS.items() if re.search(pattern, body, re.I))
+        row['message_sha256'] = hashlib.sha256(body.encode()).hexdigest()
+        out.append(row)
+    return out
 
 
 def run(params):
@@ -38,7 +64,13 @@ def run(params):
     escaped_start, escaped_end = start.replace("'", "''"), end.replace("'", "''")
     summary = sql("SELECT json_build_object('usage_rows',count(*),'upstream_request_ids',count(upstream_request_id),'instances',json_agg(DISTINCT instance_id)) FROM usage_logs WHERE created_at>='" + escaped_start + "' AND created_at<'" + escaped_end + "' AND account_id IN (" + scope + ');').strip()
     if params.get('include_traces') is False:
-        return {'status':'collected','accounts':accounts,'schema':columns,'database':json.loads(summary),'traces':[],'log_coverage':{}}
+        metadata={'status':'collected','accounts':accounts,'schema':columns,'database':json.loads(summary),'traces':[],'log_coverage':{}}
+        try:
+            metadata['causal_errors']=causal_error_rows(sql,escaped_start,escaped_end,scope)
+            metadata['causal_error_status']='collected'
+        except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
+            metadata['causal_errors']=[];metadata['causal_error_status']='unavailable'
+        return metadata
     return collect_traces(params, sql, command, accounts, columns, summary)
 
 
@@ -119,6 +151,21 @@ def safe_traces(e, at, source, scope, aliases):
             'upstream_request_id':rid(attempt['upstream_request_id']), 'event':'explicit_attempt_summary',
             **{k:attempt[k] for k in ('attempt','status_code','failed') if k in attempt}})
     return rows
+
+
+def manual_test_activity(e, at, scope):
+    """Project only a recorded administrator test route, never its body/query."""
+    flat={**(e.get('fields') if isinstance(e.get('fields'),dict) else {}),**e}
+    path=str(flat.get('path') or '').split('?',1)[0]
+    match=re.fullmatch(r'/api/v1/admin/accounts/(\d+)/test',path)
+    if not match or int(match[1]) not in scope or flat.get('method')!='POST':return None
+    ms=flat.get('latency_ms');ms=ms if isinstance(ms,(int,float)) and 0<=ms<86400000 else 0
+    rid=str(flat.get('request_id') or '')
+    return {'source':'manual_account_test_access','id':rid if SAFE_ID.fullmatch(rid) else None,
+        'account_id':int(match[1]),'model':flat.get('model') or flat.get('requested_model'),
+        'started_at':(at-timedelta(milliseconds=ms)).isoformat(),'finished_at':at.isoformat(),
+        'status':flat.get('status') or flat.get('status_code'),
+        'request_identifier_available':False,'not_used_as_exact_bill_attribution':True}
 
 
 def file_boundary(path, docker=False):
@@ -264,7 +311,8 @@ def collect_traces(params, sql, command, accounts, columns, summary):
         mounts=info.get('Mounts',[])
         if not any(m.get('Destination')=='/app/sub2api' for m in mounts): continue
         name=info.get('Name','').lstrip('/')
-        containers.append({'name':name,'running':info['State']['Running']})
+        containers.append({'name':name,'running':info['State']['Running'],
+            **{k:info['State'][k] for k in ('StartedAt','FinishedAt','Restarting','OOMKilled','ExitCode') if k in info['State']}})
         for mount in mounts:
             if mount.get('Destination')=='/app/data': roots.add(str(Path(mount['Source'])/'logs'))
         if info.get('LogPath'): paths[info['LogPath']]=(True,name)
@@ -273,6 +321,7 @@ def collect_traces(params, sql, command, accounts, columns, summary):
             if not path.is_file(): continue
             available.append({'name':path.name,'bytes':path.stat().st_size})
             if re.fullmatch(r'sub2api(?:-.*)?\.log(?:\.gz)?',path.name): paths[str(path)]=(False,path.name)
+    manual_tests=[];manual_test_seen=set()
     native_literal_refs=0
     for name,(docker,label) in sorted(paths.items()):
         path=Path(name)
@@ -308,6 +357,9 @@ def collect_traces(params, sql, command, accounts, columns, summary):
                 try:at,e=log_record(line,docker)
                 except (ValueError,TypeError,KeyError,IndexError):rejected+=1;continue
                 if not low<=at<high:outside+=1;continue
+                test=manual_test_activity(e,at,scope)
+                if test and (test['id'],test['account_id'],test['finished_at']) not in manual_test_seen:
+                    manual_test_seen.add((test['id'],test['account_id'],test['finished_at']));manual_tests.append(test)
                 lines_seen+=1
                 minimum=at if minimum is None or at<minimum else minimum
                 maximum=at if maximum is None or at>maximum else maximum
@@ -323,6 +375,8 @@ def collect_traces(params, sql, command, accounts, columns, summary):
                                 'event':'literal_supplier_reference_in_native_log'});native_literal_refs+=1
         if rec['status']=='read_incomplete':break
         progress('source_complete',name=label,bytes_read=rec['bytes_read'],events=len(traces))
+    activities.append({'source':'manual_account_test_access','status':'collected' if not errors else 'partial',
+        'rows':manual_tests,'request_identifier_available':False,'not_used_as_exact_bill_attribution':True})
     progress('complete',scan_bytes=scan_bytes,events=len(traces),seconds=round(time.monotonic()-began,3))
     return {'status':'collected','accounts':accounts,'schema':columns,'database':json.loads(summary),
         'traces':traces,'non_usage_activities':activities,'log_coverage':{'status':'collected' if not errors else 'partial',

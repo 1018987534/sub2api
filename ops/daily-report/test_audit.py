@@ -281,3 +281,25 @@ class QuantityConclusionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class AuditOnlySourceTests(unittest.TestCase):
+    def test_qiao_unassociated_accounts_are_read_only_audit_sources(self):
+        cfg={'active_supplier_ids':[1], 'audit_sources':[{'origin':'https://mdkj.lol','supplier_id':'2','name':'Qiao'}]}
+        data={'accounts':[{'id':2,'type':'apikey','supplier_id':None,'schedulable':False,'base_origin':'https://mdkj.lol'}]}
+        original=copy.deepcopy(data)
+        providers,issues=audit.provider_inventory(data,cfg)
+        self.assertEqual(providers[0]['local_account_ids'],[2]);self.assertEqual(issues,[])
+        self.assertEqual(data,original);self.assertTrue(providers[0]['audit_only'])
+
+    def test_excluded_source_remains_excluded(self):
+        with self.assertRaises(ValueError):
+            audit.provider_inventory({}, {'excluded_origins':['https://retired.example'],
+                'audit_sources':[{'origin':'https://retired.example','supplier_id':'2','name':'retired'}]})
+
+    def test_model_conversion_does_not_exempt_billing_formula(self):
+        p={'origin':'https://billing.example','adapter':'sub2api','rows':[{'id':1,'model':'billed',
+            'requested_model':'requested','upstream_model':'sent','actual_cost':'0.2',
+            'total_cost':'0.1','rate_multiplier':'1'}]}
+        fs=audit.price_findings(p,{})
+        mismatch=next(f for f in fs if f['code']=='MULTIPLIER_MISMATCH')
+        self.assertEqual(mismatch['model'],'billed');self.assertEqual(mismatch['difference'],Decimal('0.1'))

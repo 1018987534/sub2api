@@ -316,7 +316,7 @@ def collect(args):
     if getattr(args, "audit_only", False):
         retained = {"accounts", "groups", "suppliers", "usage"}
         specs = [entry for entry in specs if entry[0] in retained]
-        fields = set("id user_id api_key_id account_id request_id upstream_request_id created_at model requested_model upstream_model service_tier input_tokens output_tokens cache_creation_tokens cache_read_tokens actual_cost total_cost rate_multiplier account_stats_cost account_rate_multiplier group_id image_count media_type duration_ms first_token_ms".split())
+        fields = set("id user_id api_key_id account_id request_id upstream_request_id created_at model requested_model upstream_model upstream_response_model upstream_model_mismatch model_mapping_chain service_tier input_tokens output_tokens cache_creation_tokens cache_read_tokens actual_cost total_cost rate_multiplier account_stats_cost account_rate_multiplier group_id image_count media_type duration_ms first_token_ms".split())
         specs = [(name, table, [field for field in selected if name != "usage" or field in fields], filt, expressions)
                  for name, table, selected, filt, expressions in specs]
         account_filter = "WHERE t.id IN (SELECT DISTINCT t.account_id FROM usage_logs t " + where + ") OR t.id IN (SELECT DISTINCT t.account_id FROM ops_error_logs t " + where + ") OR (t.type='apikey' AND t.deleted_at IS NULL)"
@@ -402,7 +402,7 @@ def collect(args):
                 "core_errors_version": 2, "errors": data["errors"], "db_snapshot": data["db_snapshot"],
                 "coverage": {"sql_read_only": counts["read_only"]}}
     application, catalogs = ({"version": "not-collected-audit-only"}, []) if getattr(args, "audit_only", False) else runtime(args.app)
-    data.update(schema_version=VERSION, date=args.date, timezone="Asia/Shanghai",
+    data.update(schema_version=VERSION, model_evidence_version=1, date=args.date, timezone="Asia/Shanghai",
                 start=start.isoformat(), end=end.isoformat(), collected_at=now.isoformat(),
                 window_kind="fixed-00-20" if cutoff_hour == 20 else "partial" if end - start < timedelta(days=1) else "complete",
                 runtime=application, catalogs=catalogs,
