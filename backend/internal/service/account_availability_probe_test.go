@@ -124,3 +124,34 @@ func TestGroupAutoDisableProbeHonorsCancellation(t *testing.T) {
 	require.True(t, strings.Contains(result.ErrorMessage, "deadline exceeded"))
 	require.Zero(t, repo.writes.Load())
 }
+
+func TestGroupAutoDisableDiscoversUnconfiguredTextModel(t *testing.T) {
+	var gets, posts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets.Add(1)
+			require.Equal(t, "/v1/models", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "{\"data\":[{\"id\":\"deepseek-v4.1-flash\"}]}")
+			return
+		}
+		posts.Add(1)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		require.Equal(t, "deepseek-v4.1-flash", body["model"])
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	a := &Account{ID: 88, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "fixture", "base_url": server.URL + "/v1", "api_protocol": APIProtocolChatCompletions}, Extra: map[string]any{UpstreamModelSyncEnabledKey: true}}
+	repo := &availabilityProbeFixtureRepo{account: a}
+	svc := NewAccountTestService(repo, nil, nil, nil, nil, &availabilityProbeHTTP{server.Client()}, rawChatCompletionsTestConfig(), nil)
+	p := &groupAutoDisableAccountProber{tests: svc}
+	ok, err := p.ProbeGroupAccount(context.Background(), &Group{Platform: PlatformDeepseek}, a)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.EqualValues(t, 1, gets.Load())
+	require.EqualValues(t, 1, posts.Load())
+	require.Zero(t, repo.writes.Load())
+	require.Nil(t, a.Credentials["model_mapping"])
+}

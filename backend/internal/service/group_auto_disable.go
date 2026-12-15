@@ -89,8 +89,26 @@ func (p *groupAutoDisableAccountProber) ProbeGroupAccount(ctx context.Context, g
 	}
 	sort.Strings(mapped)
 	candidates = append(candidates, mapped...)
+	// Follow-enabled accounts intentionally have no saved catalog. Discover
+	// request-local names, otherwise these healthy accounts would never probe.
+	if a.Type == AccountTypeAPIKey && (AutomaticModelSyncEnabled(a) || (len(candidates) == 0 && a.RoutesProtocolByInbound())) {
+		if p.tests.accountRepo != nil {
+			full, err := p.tests.accountRepo.GetByID(ctx, a.ID)
+			if err == nil && full != nil {
+				catalogCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				models, _, err := p.tests.fetchUpstreamModelList(catalogCtx, full)
+				cancel()
+				if err == nil {
+					sort.Strings(models)
+					candidates = append(candidates, models...)
+				}
+			}
+		}
+	}
 	candidates = append(candidates, a.providerDefaultTestModel())
 	switch a.Platform {
+	case PlatformDeepseek:
+		candidates = append(candidates, deepseekServableModels...)
 	case PlatformOpenAI:
 		candidates = append(candidates, openai.DefaultTestModel)
 	case PlatformGemini:
