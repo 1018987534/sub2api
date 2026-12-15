@@ -705,9 +705,6 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if err := syncGroupAutoRate(ctx, s.groupRepo, s.authCacheInvalidator, group); err != nil {
 		return nil, err
 	}
-	if err := syncGroupAutoDisable(ctx, s.groupRepo, s.authCacheInvalidator, group); err != nil {
-		return nil, err
-	}
 	return group, nil
 }
 
@@ -1233,9 +1230,6 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 
 	if err := syncGroupAutoRate(ctx, s.groupRepo, s.authCacheInvalidator, group); err != nil {
-		return nil, err
-	}
-	if err := syncGroupAutoDisable(ctx, s.groupRepo, s.authCacheInvalidator, group); err != nil {
 		return nil, err
 	}
 	return group, nil

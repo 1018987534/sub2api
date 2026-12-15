@@ -2,7 +2,11 @@ package repository
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/account"
@@ -12,23 +16,35 @@ import (
 
 var _ service.GroupAutoDisableRepository = (*groupRepository)(nil)
 
-func (r *groupRepository) AutoDisableEmptyGroups(ctx context.Context, groupID int64) ([]int64, error) {
+func autoDisablePool(ctx context.Context, client *dbent.Client, id int64) ([]service.Account, string, error) {
+	bindings, err := client.AccountGroup.Query().Where(accountgroup.GroupIDEQ(id), accountgroup.HasAccountWith(account.DeletedAtIsNil())).WithAccount().All(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	accounts := make([]service.Account, 0, len(bindings))
+	var versions []string
+	for _, binding := range bindings {
+		if a := accountEntityToService(binding.Edges.Account); a != nil {
+			accounts = append(accounts, *a)
+			versions = append(versions, fmt.Sprintf("%d:%s", a.ID, a.UpdatedAt.UTC().Format(time.RFC3339Nano)))
+		}
+	}
+	sort.Strings(versions)
+	return accounts, fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(versions, ",")))), nil
+}
+
+// Claim only four groups and commit the lease BEFORE any upstream network I/O.
+func (r *groupRepository) ClaimAutoDisableChecks(ctx context.Context, groupID int64) ([]service.GroupAutoDisableCheck, error) {
 	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+	if err != nil {
 		return nil, err
 	}
-	client := r.client
-	if tx != nil {
-		defer func() { _ = tx.Rollback() }()
-		client = tx.Client()
-	}
-	// Same group lock order as auto pricing and admin edits. Read accounts only
-	// after the lock; never acquire account locks while holding group locks.
-	rows, err := client.QueryContext(ctx, `SELECT id FROM groups
-		WHERE auto_disable_enabled AND status='active' AND deleted_at IS NULL
-		AND platform <> 'composite' AND ($1::bigint=0 OR id=$1)
+	defer func() { _ = tx.Rollback() }()
+	client := tx.Client()
+	rows, err := client.QueryContext(ctx, `SELECT id FROM groups WHERE auto_disable_enabled AND status='active' AND deleted_at IS NULL
+		AND platform<>'composite' AND ($1::bigint=0 OR id=$1)
 		AND (auto_disable_next_check_at IS NULL OR auto_disable_next_check_at<=NOW())
-		ORDER BY id FOR NO KEY UPDATE`, groupID)
+		ORDER BY id LIMIT 4 FOR NO KEY UPDATE SKIP LOCKED`, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -46,53 +62,105 @@ func (r *groupRepository) AutoDisableEmptyGroups(ctx context.Context, groupID in
 	if err != nil {
 		return nil, err
 	}
-	changed := make([]int64, 0)
+	checks := make([]service.GroupAutoDisableCheck, 0, len(ids))
 	for _, id := range ids {
-		entity, err := client.Group.Get(ctx, id)
+		g, err := client.Group.Get(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		bindings, err := client.AccountGroup.Query().Where(accountgroup.GroupIDEQ(id), accountgroup.HasAccountWith(account.DeletedAtIsNil())).WithAccount().All(ctx)
+		accounts, version, err := autoDisablePool(ctx, client, id)
 		if err != nil {
 			return nil, err
 		}
-		accounts := make([]service.Account, 0, len(bindings))
-		for _, binding := range bindings {
-			if a := accountEntityToService(binding.Edges.Account); a != nil {
-				accounts = append(accounts, *a)
-			}
-		}
-		if service.GroupHasUsableAccount(groupEntityToService(entity), accounts) {
-			if _, err := client.ExecContext(ctx, `UPDATE groups SET auto_disable_failure_count=0,
-				auto_disable_next_check_at=NOW()+INTERVAL '2 hours' WHERE id=$1`, id); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		failures := entity.AutoDisableFailureCount + 1
-		if failures < service.GroupAutoDisableFailureThreshold {
-			if _, err := client.ExecContext(ctx, `UPDATE groups SET auto_disable_failure_count=$2,
-				auto_disable_next_check_at=NOW()+INTERVAL '10 seconds' WHERE id=$1`, id, failures); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if _, err := client.ExecContext(ctx, `UPDATE groups SET status='inactive',updated_at=NOW(),
-			auto_disable_failure_count=$2,auto_disable_next_check_at=NULL
-			WHERE id=$1 AND auto_disable_enabled AND status='active' AND deleted_at IS NULL`, id, failures); err != nil {
+		lease, err := client.QueryContext(ctx, `UPDATE groups SET auto_disable_next_check_at=NOW()+INTERVAL '5 minutes' WHERE id=$1 RETURNING auto_disable_next_check_at`, id)
+		if err != nil {
 			return nil, err
 		}
-		// Auth invalidation is transactionally queued by the existing status
-		// trigger. Queue scheduler changes in the same commit, never on error.
-		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+		var until time.Time
+		if !lease.Next() {
+			_ = lease.Close()
+			return nil, fmt.Errorf("group availability lease was not returned")
+		}
+		err = lease.Scan(&until)
+		_ = lease.Close()
+		if err != nil {
 			return nil, err
 		}
-		changed = append(changed, id)
+		checks = append(checks, service.GroupAutoDisableCheck{Group: groupEntityToService(g), Accounts: accounts, LeaseUntil: until, PoolVersion: version})
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return checks, nil
+}
+
+// nil observation is an inconclusive local/probe error, NEVER a failed account
+// round. CAS lease + group/pool versions discard a stale in-flight result.
+func (r *groupRepository) RecordAutoDisableCheck(ctx context.Context, check service.GroupAutoDisableCheck, usable *bool) ([]int64, error) {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	client := tx.Client()
+	id := check.Group.ID
+	rows, err := client.QueryContext(ctx, `SELECT id FROM groups WHERE id=$1 AND auto_disable_enabled AND status='active' AND deleted_at IS NULL
+		AND auto_disable_next_check_at=$2 FOR NO KEY UPDATE`, id, check.LeaseUntil)
+	if err != nil {
+		return nil, err
+	}
+	live := rows.Next()
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if !live {
+		return nil, nil
+	}
+	g, err := client.Group.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	_, version, err := autoDisablePool(ctx, client, id)
+	if err != nil {
+		return nil, err
+	}
+	if version != check.PoolVersion || !g.UpdatedAt.Equal(check.Group.UpdatedAt) {
+		_, err = client.ExecContext(ctx, `UPDATE groups SET auto_disable_failure_count=0,auto_disable_next_check_at=NOW()+INTERVAL '10 seconds' WHERE id=$1`, id)
+		if err != nil {
 			return nil, err
 		}
+		return nil, tx.Commit()
 	}
-	return changed, nil
+	if usable == nil || *usable {
+		failures := g.AutoDisableFailureCount
+		if usable != nil {
+			failures = 0
+		}
+		_, err = client.ExecContext(ctx, `UPDATE groups SET auto_disable_failure_count=$2,auto_disable_next_check_at=NOW()+INTERVAL '2 hours' WHERE id=$1`, id, failures)
+		if err != nil {
+			return nil, err
+		}
+		return nil, tx.Commit()
+	}
+	failures := g.AutoDisableFailureCount + 1
+	if failures < service.GroupAutoDisableFailureThreshold {
+		_, err = client.ExecContext(ctx, `UPDATE groups SET auto_disable_failure_count=$2,auto_disable_next_check_at=NOW()+INTERVAL '10 seconds' WHERE id=$1`, id, failures)
+		if err != nil {
+			return nil, err
+		}
+		return nil, tx.Commit()
+	}
+	_, err = client.ExecContext(ctx, `UPDATE groups SET status='inactive',updated_at=NOW(),auto_disable_failure_count=$2,auto_disable_next_check_at=NULL WHERE id=$1`, id, failures)
+	if err != nil {
+		return nil, err
+	}
+	if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return []int64{id}, nil
 }

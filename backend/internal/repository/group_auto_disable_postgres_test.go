@@ -18,6 +18,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Repository-only fixture supplies a completed probe observation. Real HTTP
+// transport/parsing behavior is exercised in the service probe suite.
+func autoDisableRound(ctx context.Context, r *groupRepository, id int64) ([]int64, error) {
+	checks, err := r.ClaimAutoDisableChecks(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for _, c := range checks {
+		b := service.GroupHasUsableAccount(c.Group, c.Accounts)
+		changed, err := r.RecordAutoDisableCheck(ctx, c, &b)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, changed...)
+	}
+	return ids, nil
+}
 func TestGroupAutoDisablePostgres(t *testing.T) {
 	dsn := os.Getenv("SUB2API_GROUP_AUTO_RATE_TEST_DSN")
 	if dsn == "" {
@@ -60,7 +78,7 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			ids, err = repo.AutoDisableEmptyGroups(ctx, g.ID)
+			ids, err = autoDisableRound(ctx, repo, g.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -162,7 +180,7 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 	})
 	t.Run("two hour cadence rapid confirmation reset and durable schedule", func(t *testing.T) {
 		g := create(true)
-		ids, err := repo.AutoDisableEmptyGroups(ctx, g.ID)
+		ids, err := autoDisableRound(ctx, repo, g.ID)
 		require.NoError(t, err)
 		require.Empty(t, ids)
 		current, err := client.Group.Get(ctx, g.ID)
@@ -171,7 +189,7 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 		require.Equal(t, service.StatusActive, current.Status)
 		require.NotNil(t, current.AutoDisableNextCheckAt)
 		require.InDelta(t, 10, time.Until(*current.AutoDisableNextCheckAt).Seconds(), 1)
-		_, err = repo.AutoDisableEmptyGroups(ctx, g.ID)
+		_, err = autoDisableRound(ctx, repo, g.ID)
 		require.NoError(t, err)
 		current, err = client.Group.Get(ctx, g.ID)
 		require.NoError(t, err)
@@ -179,7 +197,7 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 		bind(g)
 		_, err = db.ExecContext(ctx, "UPDATE groups SET auto_disable_next_check_at=NULL WHERE id=$1", g.ID)
 		require.NoError(t, err)
-		_, err = repo.AutoDisableEmptyGroups(ctx, g.ID)
+		_, err = autoDisableRound(ctx, repo, g.ID)
 		require.NoError(t, err)
 		current, err = client.Group.Get(ctx, g.ID)
 		require.NoError(t, err)
@@ -187,7 +205,7 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 		require.NotNil(t, current.AutoDisableNextCheckAt)
 		require.InDelta(t, 7200, time.Until(*current.AutoDisableNextCheckAt).Seconds(), 1)
 		// Reconstruct the repository like a process restart; the due time remains authoritative.
-		_, err = newGroupRepositoryWithSQL(client, db).AutoDisableEmptyGroups(ctx, g.ID)
+		_, err = autoDisableRound(ctx, newGroupRepositoryWithSQL(client, db), g.ID)
 		require.NoError(t, err)
 		again, err := client.Group.Get(ctx, g.ID)
 		require.NoError(t, err)
@@ -200,7 +218,7 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 		errs := make(chan error, 5)
 		for i := 0; i < 5; i++ {
 			wg.Add(1)
-			go func() { defer wg.Done(); _, err := repo.AutoDisableEmptyGroups(ctx, g.ID); errs <- err }()
+			go func() { defer wg.Done(); _, err := autoDisableRound(ctx, repo, g.ID); errs <- err }()
 		}
 		wg.Wait()
 		close(errs)
@@ -221,7 +239,7 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 		g.Status = service.StatusActive
 		g.ResetAutoDisableCheck = true
 		require.NoError(t, repo.Update(ctx, g))
-		_, err = repo.AutoDisableEmptyGroups(ctx, g.ID)
+		_, err = autoDisableRound(ctx, repo, g.ID)
 		require.NoError(t, err)
 		current, err := client.Group.Get(ctx, g.ID)
 		require.NoError(t, err)
@@ -235,21 +253,78 @@ func TestGroupAutoDisablePostgres(t *testing.T) {
 		require.Zero(t, current.AutoDisableFailureCount)
 		require.Nil(t, current.AutoDisableNextCheckAt)
 	})
-	t.Run("caller rollback restores pristine status and queues", func(t *testing.T) {
+
+	t.Run("lease commits before probe and stale observations are discarded", func(t *testing.T) {
 		g := create(true)
-		tx, err := client.Tx(ctx)
+		a := bind(g)
+		checks, err := repo.ClaimAutoDisableChecks(ctx, g.ID)
 		require.NoError(t, err)
-		writer := newGroupRepositoryWithSQL(tx.Client(), tx.Client())
+		require.Len(t, checks, 1)
+		again, err := repo.ClaimAutoDisableChecks(ctx, g.ID)
+		require.NoError(t, err)
+		require.Empty(t, again)
+		_, err = db.ExecContext(ctx, "SET lock_timeout='500ms'")
+		require.NoError(t, err)
+		require.NoError(t, client.Account.UpdateOne(a).SetStatus(service.StatusError).Exec(ctx))
+		failed := false
+		ids, err := repo.RecordAutoDisableCheck(ctx, checks[0], &failed)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+		current, err := client.Group.Get(ctx, g.ID)
+		require.NoError(t, err)
+		require.Zero(t, current.AutoDisableFailureCount)
+		require.InDelta(t, 10, time.Until(*current.AutoDisableNextCheckAt).Seconds(), 1)
+		ids, err = repo.RecordAutoDisableCheck(ctx, checks[0], &failed)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+		require.Equal(t, service.StatusActive, read(g).Status)
+	})
+	t.Run("group edit and disabled switch cancel stale lease", func(t *testing.T) {
+		g := create(true)
+		checks, err := repo.ClaimAutoDisableChecks(ctx, g.ID)
+		require.NoError(t, err)
+		require.Len(t, checks, 1)
+		g.AutoDisableEnabled = false
+		require.NoError(t, repo.Update(ctx, g))
+		failed := false
+		ids, err := repo.RecordAutoDisableCheck(ctx, checks[0], &failed)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+		require.Equal(t, service.StatusActive, read(g).Status)
+	})
+	t.Run("inconclusive probe never increments failure", func(t *testing.T) {
+		g := create(true)
+		checks, err := repo.ClaimAutoDisableChecks(ctx, g.ID)
+		require.NoError(t, err)
+		require.Len(t, checks, 1)
+		ids, err := repo.RecordAutoDisableCheck(ctx, checks[0], nil)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+		current, err := client.Group.Get(ctx, g.ID)
+		require.NoError(t, err)
+		require.Zero(t, current.AutoDisableFailureCount)
+		require.InDelta(t, 7200, time.Until(*current.AutoDisableNextCheckAt).Seconds(), 1)
+	})
+	t.Run("outbox failure rolls back disable", func(t *testing.T) {
+		g := create(true)
 		for i := 0; i < 2; i++ {
-			_, err = writer.AutoDisableEmptyGroups(ctx, g.ID)
+			_, err = autoDisableRound(ctx, repo, g.ID)
 			require.NoError(t, err)
-			_, err = tx.Client().ExecContext(ctx, "UPDATE groups SET auto_disable_next_check_at=NULL WHERE id=$1", g.ID)
+			_, err = db.ExecContext(ctx, "UPDATE groups SET auto_disable_next_check_at=NULL WHERE id=$1", g.ID)
 			require.NoError(t, err)
 		}
-		ids, err := writer.AutoDisableEmptyGroups(ctx, g.ID)
+		checks, err := repo.ClaimAutoDisableChecks(ctx, g.ID)
 		require.NoError(t, err)
-		require.Equal(t, []int64{g.ID}, ids)
-		require.NoError(t, tx.Rollback())
+		require.Len(t, checks, 1)
+		_, err = db.ExecContext(ctx, "CREATE OR REPLACE FUNCTION reject_disable_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture outbox reject'; END $$; CREATE TRIGGER reject_disable_fixture BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION reject_disable_fixture()")
+		require.NoError(t, err)
+		defer db.ExecContext(ctx, "DROP TRIGGER reject_disable_fixture ON scheduler_outbox; DROP FUNCTION reject_disable_fixture()")
+		failed := false
+		_, err = repo.RecordAutoDisableCheck(ctx, checks[0], &failed)
+		require.ErrorContains(t, err, "fixture outbox reject")
 		require.Equal(t, service.StatusActive, read(g).Status)
+		current, err := client.Group.Get(ctx, g.ID)
+		require.NoError(t, err)
+		require.Equal(t, 2, current.AutoDisableFailureCount)
 	})
 }
