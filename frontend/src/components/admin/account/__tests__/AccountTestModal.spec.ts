@@ -119,6 +119,28 @@ describe('AccountTestModal', () => {
     vi.restoreAllMocks()
   })
 
+  it('shows upstream discovery errors and retries with the current upstream models', async () => {
+    getAvailableModels.mockRejectedValueOnce({ message: '获取上游模型列表失败，请重试或检查上游配置' })
+    const wrapper = mountModal({ id: 44, name: 'ds-mdkj-官key', platform: 'deepseek', type: 'apikey', status: 'active' })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    const alert = wrapper.get('[role="alert"]')
+    expect(alert.text()).toContain('获取上游模型列表失败')
+    const startButton = wrapper.findAll('button').find((button) => button.text().includes('admin.accounts.startTest'))!
+    expect(startButton.attributes('disabled')).toBeDefined()
+
+    getAvailableModels.mockResolvedValueOnce([{ id: 'deepseek-chat', display_name: 'deepseek-chat' }])
+    await alert.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(startButton.attributes('disabled')).toBeUndefined()
+    await startButton.trigger('click')
+    await flushPromises()
+    const [, request] = (global.fetch as any).mock.calls[0]
+    expect(JSON.parse(request.body).model_id).toBe('deepseek-chat')
+  })
+
   it('gemini 图片模型测试会携带提示词并渲染图片预览', async () => {
     const wrapper = mountModal()
     await wrapper.setProps({ show: true })

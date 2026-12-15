@@ -6,13 +6,41 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"sort"
 	"strings"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"golang.org/x/sync/errgroup"
 )
 
 const liveModelListingTimeout = 5 * time.Second
+
+// ListAccountModelIDs serves the test picker from the same live discovery used by
+// client catalogs. It never persists the result or falls back to a platform list.
+func (s *AccountModelSyncService) ListAccountModelIDs(ctx context.Context, account *Account) ([]string, error) {
+	if s == nil || s.fetch == nil {
+		return nil, infraerrors.ServiceUnavailable("UPSTREAM_MODEL_SYNC_UNAVAILABLE", "模型查询服务不可用")
+	}
+	if !AutomaticModelSyncEnabled(account) {
+		return nil, ErrModelSyncChanged
+	}
+	ctx, cancel := context.WithTimeout(ctx, liveModelListingTimeout)
+	defer cancel()
+	models, err := s.discoverForListing(ctx, account)
+	if err != nil {
+		return nil, infraerrors.New(502, "UPSTREAM_MODEL_LIST_FAILED", "获取上游模型列表失败，请重试或检查上游配置")
+	}
+	mapping, _, _ := followedModelMapping(account, models)
+	ids := make([]string, 0, len(mapping))
+	for id := range mapping {
+		if id = strings.TrimSpace(id); id != "" && !strings.ContainsAny(id, "*?") {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
 
 func (s *BatchImagePublicService) SetAccountModelSyncService(syncer *AccountModelSyncService) {
 	if s != nil {

@@ -118,6 +118,24 @@ describe('AccountTestModal', () => {
     localStorage.clear()
   })
 
+  it('shows model discovery failure and reloads the upstream list on retry', async () => {
+    getAvailableModelsMock.mockRejectedValueOnce({ message: '获取上游模型列表失败，请重试或检查上游配置' })
+    const wrapper = mount(AccountTestModal, {
+      props: { show: false, account: { ...buildAccount(), platform: 'deepseek', type: 'apikey' } },
+      global: { stubs: { BaseDialog: BaseDialogStub, Select: SelectStub, TextArea: TextAreaStub, Icon: true } }
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('获取上游模型列表失败')
+    expect(wrapper.findAll('option')).toHaveLength(0)
+
+    getAvailableModelsMock.mockResolvedValueOnce([{ id: 'deepseek-chat', display_name: 'deepseek-chat' }])
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('option').attributes('value')).toBe('deepseek-chat')
+  })
+
   it('posts compact mode for OpenAI compact probe', async () => {
     const wrapper = mount(AccountTestModal, {
       props: {
