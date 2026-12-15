@@ -926,6 +926,48 @@ func (_c *GroupCreate) SetNillableAutoRateEnabled(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetAutoDisableEnabled sets the "auto_disable_enabled" field.
+func (_c *GroupCreate) SetAutoDisableEnabled(v bool) *GroupCreate {
+	_c.mutation.SetAutoDisableEnabled(v)
+	return _c
+}
+
+// SetNillableAutoDisableEnabled sets the "auto_disable_enabled" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAutoDisableEnabled(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetAutoDisableEnabled(*v)
+	}
+	return _c
+}
+
+// SetAutoDisableFailureCount sets the "auto_disable_failure_count" field.
+func (_c *GroupCreate) SetAutoDisableFailureCount(v int) *GroupCreate {
+	_c.mutation.SetAutoDisableFailureCount(v)
+	return _c
+}
+
+// SetNillableAutoDisableFailureCount sets the "auto_disable_failure_count" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAutoDisableFailureCount(v *int) *GroupCreate {
+	if v != nil {
+		_c.SetAutoDisableFailureCount(*v)
+	}
+	return _c
+}
+
+// SetAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field.
+func (_c *GroupCreate) SetAutoDisableNextCheckAt(v time.Time) *GroupCreate {
+	_c.mutation.SetAutoDisableNextCheckAt(v)
+	return _c
+}
+
+// SetNillableAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableAutoDisableNextCheckAt(v *time.Time) *GroupCreate {
+	if v != nil {
+		_c.SetAutoDisableNextCheckAt(*v)
+	}
+	return _c
+}
+
 // SetProfitMinMargin sets the "profit_min_margin" field.
 func (_c *GroupCreate) SetProfitMinMargin(v float64) *GroupCreate {
 	_c.mutation.SetProfitMinMargin(v)
@@ -1281,6 +1323,14 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultAutoRateEnabled
 		_c.mutation.SetAutoRateEnabled(v)
 	}
+	if _, ok := _c.mutation.AutoDisableEnabled(); !ok {
+		v := group.DefaultAutoDisableEnabled
+		_c.mutation.SetAutoDisableEnabled(v)
+	}
+	if _, ok := _c.mutation.AutoDisableFailureCount(); !ok {
+		v := group.DefaultAutoDisableFailureCount
+		_c.mutation.SetAutoDisableFailureCount(v)
+	}
 	if _, ok := _c.mutation.ProfitMinMargin(); !ok {
 		v := group.DefaultProfitMinMargin
 		_c.mutation.SetProfitMinMargin(v)
@@ -1505,6 +1555,12 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.AutoRateEnabled(); !ok {
 		return &ValidationError{Name: "auto_rate_enabled", err: errors.New(`ent: missing required field "Group.auto_rate_enabled"`)}
+	}
+	if _, ok := _c.mutation.AutoDisableEnabled(); !ok {
+		return &ValidationError{Name: "auto_disable_enabled", err: errors.New(`ent: missing required field "Group.auto_disable_enabled"`)}
+	}
+	if _, ok := _c.mutation.AutoDisableFailureCount(); !ok {
+		return &ValidationError{Name: "auto_disable_failure_count", err: errors.New(`ent: missing required field "Group.auto_disable_failure_count"`)}
 	}
 	if _, ok := _c.mutation.ProfitMinMargin(); !ok {
 		return &ValidationError{Name: "profit_min_margin", err: errors.New(`ent: missing required field "Group.profit_min_margin"`)}
@@ -1813,6 +1869,18 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.AutoRateEnabled(); ok {
 		_spec.SetField(group.FieldAutoRateEnabled, field.TypeBool, value)
 		_node.AutoRateEnabled = value
+	}
+	if value, ok := _c.mutation.AutoDisableEnabled(); ok {
+		_spec.SetField(group.FieldAutoDisableEnabled, field.TypeBool, value)
+		_node.AutoDisableEnabled = value
+	}
+	if value, ok := _c.mutation.AutoDisableFailureCount(); ok {
+		_spec.SetField(group.FieldAutoDisableFailureCount, field.TypeInt, value)
+		_node.AutoDisableFailureCount = value
+	}
+	if value, ok := _c.mutation.AutoDisableNextCheckAt(); ok {
+		_spec.SetField(group.FieldAutoDisableNextCheckAt, field.TypeTime, value)
+		_node.AutoDisableNextCheckAt = &value
 	}
 	if value, ok := _c.mutation.ProfitMinMargin(); ok {
 		_spec.SetField(group.FieldProfitMinMargin, field.TypeFloat64, value)
@@ -3047,6 +3115,54 @@ func (u *GroupUpsert) SetAutoRateEnabled(v bool) *GroupUpsert {
 // UpdateAutoRateEnabled sets the "auto_rate_enabled" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateAutoRateEnabled() *GroupUpsert {
 	u.SetExcluded(group.FieldAutoRateEnabled)
+	return u
+}
+
+// SetAutoDisableEnabled sets the "auto_disable_enabled" field.
+func (u *GroupUpsert) SetAutoDisableEnabled(v bool) *GroupUpsert {
+	u.Set(group.FieldAutoDisableEnabled, v)
+	return u
+}
+
+// UpdateAutoDisableEnabled sets the "auto_disable_enabled" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAutoDisableEnabled() *GroupUpsert {
+	u.SetExcluded(group.FieldAutoDisableEnabled)
+	return u
+}
+
+// SetAutoDisableFailureCount sets the "auto_disable_failure_count" field.
+func (u *GroupUpsert) SetAutoDisableFailureCount(v int) *GroupUpsert {
+	u.Set(group.FieldAutoDisableFailureCount, v)
+	return u
+}
+
+// UpdateAutoDisableFailureCount sets the "auto_disable_failure_count" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAutoDisableFailureCount() *GroupUpsert {
+	u.SetExcluded(group.FieldAutoDisableFailureCount)
+	return u
+}
+
+// AddAutoDisableFailureCount adds v to the "auto_disable_failure_count" field.
+func (u *GroupUpsert) AddAutoDisableFailureCount(v int) *GroupUpsert {
+	u.Add(group.FieldAutoDisableFailureCount, v)
+	return u
+}
+
+// SetAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field.
+func (u *GroupUpsert) SetAutoDisableNextCheckAt(v time.Time) *GroupUpsert {
+	u.Set(group.FieldAutoDisableNextCheckAt, v)
+	return u
+}
+
+// UpdateAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAutoDisableNextCheckAt() *GroupUpsert {
+	u.SetExcluded(group.FieldAutoDisableNextCheckAt)
+	return u
+}
+
+// ClearAutoDisableNextCheckAt clears the value of the "auto_disable_next_check_at" field.
+func (u *GroupUpsert) ClearAutoDisableNextCheckAt() *GroupUpsert {
+	u.SetNull(group.FieldAutoDisableNextCheckAt)
 	return u
 }
 
@@ -4395,6 +4511,62 @@ func (u *GroupUpsertOne) SetAutoRateEnabled(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateAutoRateEnabled() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAutoRateEnabled()
+	})
+}
+
+// SetAutoDisableEnabled sets the "auto_disable_enabled" field.
+func (u *GroupUpsertOne) SetAutoDisableEnabled(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoDisableEnabled(v)
+	})
+}
+
+// UpdateAutoDisableEnabled sets the "auto_disable_enabled" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAutoDisableEnabled() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoDisableEnabled()
+	})
+}
+
+// SetAutoDisableFailureCount sets the "auto_disable_failure_count" field.
+func (u *GroupUpsertOne) SetAutoDisableFailureCount(v int) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoDisableFailureCount(v)
+	})
+}
+
+// AddAutoDisableFailureCount adds v to the "auto_disable_failure_count" field.
+func (u *GroupUpsertOne) AddAutoDisableFailureCount(v int) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddAutoDisableFailureCount(v)
+	})
+}
+
+// UpdateAutoDisableFailureCount sets the "auto_disable_failure_count" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAutoDisableFailureCount() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoDisableFailureCount()
+	})
+}
+
+// SetAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field.
+func (u *GroupUpsertOne) SetAutoDisableNextCheckAt(v time.Time) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoDisableNextCheckAt(v)
+	})
+}
+
+// UpdateAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAutoDisableNextCheckAt() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoDisableNextCheckAt()
+	})
+}
+
+// ClearAutoDisableNextCheckAt clears the value of the "auto_disable_next_check_at" field.
+func (u *GroupUpsertOne) ClearAutoDisableNextCheckAt() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearAutoDisableNextCheckAt()
 	})
 }
 
@@ -5918,6 +6090,62 @@ func (u *GroupUpsertBulk) SetAutoRateEnabled(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateAutoRateEnabled() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateAutoRateEnabled()
+	})
+}
+
+// SetAutoDisableEnabled sets the "auto_disable_enabled" field.
+func (u *GroupUpsertBulk) SetAutoDisableEnabled(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoDisableEnabled(v)
+	})
+}
+
+// UpdateAutoDisableEnabled sets the "auto_disable_enabled" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAutoDisableEnabled() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoDisableEnabled()
+	})
+}
+
+// SetAutoDisableFailureCount sets the "auto_disable_failure_count" field.
+func (u *GroupUpsertBulk) SetAutoDisableFailureCount(v int) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoDisableFailureCount(v)
+	})
+}
+
+// AddAutoDisableFailureCount adds v to the "auto_disable_failure_count" field.
+func (u *GroupUpsertBulk) AddAutoDisableFailureCount(v int) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddAutoDisableFailureCount(v)
+	})
+}
+
+// UpdateAutoDisableFailureCount sets the "auto_disable_failure_count" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAutoDisableFailureCount() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoDisableFailureCount()
+	})
+}
+
+// SetAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field.
+func (u *GroupUpsertBulk) SetAutoDisableNextCheckAt(v time.Time) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAutoDisableNextCheckAt(v)
+	})
+}
+
+// UpdateAutoDisableNextCheckAt sets the "auto_disable_next_check_at" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAutoDisableNextCheckAt() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAutoDisableNextCheckAt()
+	})
+}
+
+// ClearAutoDisableNextCheckAt clears the value of the "auto_disable_next_check_at" field.
+func (u *GroupUpsertBulk) ClearAutoDisableNextCheckAt() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearAutoDisableNextCheckAt()
 	})
 }
 

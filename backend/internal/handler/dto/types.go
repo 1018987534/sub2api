@@ -184,6 +184,7 @@ type AdminGroup struct {
 	// 运营方的上游成本上限，属于内部经营信息，不得下放到 dto.Group。
 	ProfitControlEnabled bool                          `json:"profit_control_enabled"`
 	AutoRateEnabled      bool                          `json:"auto_rate_enabled"`
+	AutoDisableEnabled   bool                          `json:"auto_disable_enabled"`
 	ProfitMinMargin      float64                       `json:"profit_min_margin"`
 	ProfitSafetyBuffer   float64                       `json:"profit_safety_buffer"`
 	MinCacheRate         float64                       `json:"min_cache_rate"`

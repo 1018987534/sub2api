@@ -100,6 +100,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // quotaFlusher
 		nil, // upstreamBillingProbe
 		service.NewGroupAutoRateService(nil, nil),
+		service.NewGroupAutoDisableService(nil, nil),
 		nil, // accountModelSync
 		nil, // ollamaCloudUsage
 		nil, // opencodeGoUsage

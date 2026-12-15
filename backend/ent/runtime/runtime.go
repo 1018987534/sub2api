@@ -1251,16 +1251,24 @@ func init() {
 	groupDescAutoRateEnabled := groupFields[64].Descriptor()
 	// group.DefaultAutoRateEnabled holds the default value on creation for the auto_rate_enabled field.
 	group.DefaultAutoRateEnabled = groupDescAutoRateEnabled.Default.(bool)
+	// groupDescAutoDisableEnabled is the schema descriptor for auto_disable_enabled field.
+	groupDescAutoDisableEnabled := groupFields[65].Descriptor()
+	// group.DefaultAutoDisableEnabled holds the default value on creation for the auto_disable_enabled field.
+	group.DefaultAutoDisableEnabled = groupDescAutoDisableEnabled.Default.(bool)
+	// groupDescAutoDisableFailureCount is the schema descriptor for auto_disable_failure_count field.
+	groupDescAutoDisableFailureCount := groupFields[66].Descriptor()
+	// group.DefaultAutoDisableFailureCount holds the default value on creation for the auto_disable_failure_count field.
+	group.DefaultAutoDisableFailureCount = groupDescAutoDisableFailureCount.Default.(int)
 	// groupDescProfitMinMargin is the schema descriptor for profit_min_margin field.
-	groupDescProfitMinMargin := groupFields[65].Descriptor()
+	groupDescProfitMinMargin := groupFields[68].Descriptor()
 	// group.DefaultProfitMinMargin holds the default value on creation for the profit_min_margin field.
 	group.DefaultProfitMinMargin = groupDescProfitMinMargin.Default.(float64)
 	// groupDescProfitSafetyBuffer is the schema descriptor for profit_safety_buffer field.
-	groupDescProfitSafetyBuffer := groupFields[66].Descriptor()
+	groupDescProfitSafetyBuffer := groupFields[69].Descriptor()
 	// group.DefaultProfitSafetyBuffer holds the default value on creation for the profit_safety_buffer field.
 	group.DefaultProfitSafetyBuffer = groupDescProfitSafetyBuffer.Default.(float64)
 	// groupDescMinCacheRate is the schema descriptor for min_cache_rate field.
-	groupDescMinCacheRate := groupFields[67].Descriptor()
+	groupDescMinCacheRate := groupFields[70].Descriptor()
 	// group.DefaultMinCacheRate holds the default value on creation for the min_cache_rate field.
 	group.DefaultMinCacheRate = groupDescMinCacheRate.Default.(float64)
 	idempotencyrecordMixin := schema.IdempotencyRecord{}.Mixin()

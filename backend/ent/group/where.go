@@ -350,6 +350,21 @@ func AutoRateEnabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldAutoRateEnabled, v))
 }
 
+// AutoDisableEnabled applies equality check predicate on the "auto_disable_enabled" field. It's identical to AutoDisableEnabledEQ.
+func AutoDisableEnabled(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoDisableEnabled, v))
+}
+
+// AutoDisableFailureCount applies equality check predicate on the "auto_disable_failure_count" field. It's identical to AutoDisableFailureCountEQ.
+func AutoDisableFailureCount(v int) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoDisableFailureCount, v))
+}
+
+// AutoDisableNextCheckAt applies equality check predicate on the "auto_disable_next_check_at" field. It's identical to AutoDisableNextCheckAtEQ.
+func AutoDisableNextCheckAt(v time.Time) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoDisableNextCheckAt, v))
+}
+
 // ProfitMinMargin applies equality check predicate on the "profit_min_margin" field. It's identical to ProfitMinMarginEQ.
 func ProfitMinMargin(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldProfitMinMargin, v))
@@ -2618,6 +2633,106 @@ func AutoRateEnabledEQ(v bool) predicate.Group {
 // AutoRateEnabledNEQ applies the NEQ predicate on the "auto_rate_enabled" field.
 func AutoRateEnabledNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldAutoRateEnabled, v))
+}
+
+// AutoDisableEnabledEQ applies the EQ predicate on the "auto_disable_enabled" field.
+func AutoDisableEnabledEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoDisableEnabled, v))
+}
+
+// AutoDisableEnabledNEQ applies the NEQ predicate on the "auto_disable_enabled" field.
+func AutoDisableEnabledNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAutoDisableEnabled, v))
+}
+
+// AutoDisableFailureCountEQ applies the EQ predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountEQ(v int) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoDisableFailureCount, v))
+}
+
+// AutoDisableFailureCountNEQ applies the NEQ predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountNEQ(v int) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAutoDisableFailureCount, v))
+}
+
+// AutoDisableFailureCountIn applies the In predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountIn(vs ...int) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldAutoDisableFailureCount, vs...))
+}
+
+// AutoDisableFailureCountNotIn applies the NotIn predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountNotIn(vs ...int) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldAutoDisableFailureCount, vs...))
+}
+
+// AutoDisableFailureCountGT applies the GT predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountGT(v int) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldAutoDisableFailureCount, v))
+}
+
+// AutoDisableFailureCountGTE applies the GTE predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountGTE(v int) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldAutoDisableFailureCount, v))
+}
+
+// AutoDisableFailureCountLT applies the LT predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountLT(v int) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldAutoDisableFailureCount, v))
+}
+
+// AutoDisableFailureCountLTE applies the LTE predicate on the "auto_disable_failure_count" field.
+func AutoDisableFailureCountLTE(v int) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldAutoDisableFailureCount, v))
+}
+
+// AutoDisableNextCheckAtEQ applies the EQ predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtEQ(v time.Time) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAutoDisableNextCheckAt, v))
+}
+
+// AutoDisableNextCheckAtNEQ applies the NEQ predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtNEQ(v time.Time) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAutoDisableNextCheckAt, v))
+}
+
+// AutoDisableNextCheckAtIn applies the In predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtIn(vs ...time.Time) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldAutoDisableNextCheckAt, vs...))
+}
+
+// AutoDisableNextCheckAtNotIn applies the NotIn predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtNotIn(vs ...time.Time) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldAutoDisableNextCheckAt, vs...))
+}
+
+// AutoDisableNextCheckAtGT applies the GT predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtGT(v time.Time) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldAutoDisableNextCheckAt, v))
+}
+
+// AutoDisableNextCheckAtGTE applies the GTE predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtGTE(v time.Time) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldAutoDisableNextCheckAt, v))
+}
+
+// AutoDisableNextCheckAtLT applies the LT predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtLT(v time.Time) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldAutoDisableNextCheckAt, v))
+}
+
+// AutoDisableNextCheckAtLTE applies the LTE predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtLTE(v time.Time) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldAutoDisableNextCheckAt, v))
+}
+
+// AutoDisableNextCheckAtIsNil applies the IsNil predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldAutoDisableNextCheckAt))
+}
+
+// AutoDisableNextCheckAtNotNil applies the NotNil predicate on the "auto_disable_next_check_at" field.
+func AutoDisableNextCheckAtNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldAutoDisableNextCheckAt))
 }
 
 // ProfitMinMarginEQ applies the EQ predicate on the "profit_min_margin" field.

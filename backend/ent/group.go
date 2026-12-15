@@ -156,6 +156,12 @@ type Group struct {
 	ProfitControlEnabled bool `json:"profit_control_enabled,omitempty"`
 	// 按绑定账号最高成本倍率及分组毛利率和安全缓冲自动调整默认倍率
 	AutoRateEnabled bool `json:"auto_rate_enabled,omitempty"`
+	// 无可调度账号时自动停用分组；不自动恢复启用
+	AutoDisableEnabled bool `json:"auto_disable_enabled,omitempty"`
+	// AutoDisableFailureCount holds the value of the "auto_disable_failure_count" field.
+	AutoDisableFailureCount int `json:"auto_disable_failure_count,omitempty"`
+	// AutoDisableNextCheckAt holds the value of the "auto_disable_next_check_at" field.
+	AutoDisableNextCheckAt *time.Time `json:"auto_disable_next_check_at,omitempty"`
 	// 最低毛利率，小数（0.30=30%）；账号准入条件为 U <= D*(1-margin-buffer)
 	ProfitMinMargin float64 `json:"profit_min_margin,omitempty"`
 	// 安全缓冲，小数；与 margin 相加后从下游倍率中扣除，默认 0
@@ -270,15 +276,15 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case group.FieldI18n, group.FieldVideoModelPrices, group.FieldModelPricing, group.FieldModelRouting, group.FieldSupportedModelScopes, group.FieldMessagesDispatchModelConfig, group.FieldModelAllowlist, group.FieldCodexModelsManifestConfig, group.FieldReasoningEffortMappings:
 			values[i] = new([]byte)
-		case group.FieldPeakRateEnabled, group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldAllowBatchImageGeneration, group.FieldImageCountBilling, group.FieldImageRateIndependent, group.FieldVideoRateIndependent, group.FieldLongContextPricingEnabled, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldForceOpenaiUltrafast, group.FieldFreeOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldProfitControlEnabled, group.FieldAutoRateEnabled:
+		case group.FieldPeakRateEnabled, group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldAllowBatchImageGeneration, group.FieldImageCountBilling, group.FieldImageRateIndependent, group.FieldVideoRateIndependent, group.FieldLongContextPricingEnabled, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldForceOpenaiUltrafast, group.FieldFreeOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldProfitControlEnabled, group.FieldAutoRateEnabled, group.FieldAutoDisableEnabled:
 			values[i] = new(sql.NullBool)
 		case group.FieldRateMultiplier, group.FieldPeakRateMultiplier, group.FieldDailyLimitUsd, group.FieldWeeklyLimitUsd, group.FieldMonthlyLimitUsd, group.FieldImageRateMultiplier, group.FieldImagePrice1k, group.FieldImagePrice2k, group.FieldImagePrice4k, group.FieldBatchImageDiscountMultiplier, group.FieldBatchImageHoldMultiplier, group.FieldVideoRateMultiplier, group.FieldVideoPrice480p, group.FieldVideoPrice720p, group.FieldVideoPrice1080p, group.FieldWebSearchPricePerCall, group.FieldSearchPricePer1k, group.FieldAudioRealtimePricePerMin, group.FieldAudioTtsPricePerMillionChars, group.FieldAudioSttPricePerHour, group.FieldProfitMinMargin, group.FieldProfitSafetyBuffer, group.FieldMinCacheRate:
 			values[i] = new(sql.NullFloat64)
-		case group.FieldID, group.FieldDefaultValidityDays, group.FieldFallbackGroupID, group.FieldFallbackGroupIDOnInvalidRequest, group.FieldSortOrder, group.FieldRpmLimit:
+		case group.FieldID, group.FieldDefaultValidityDays, group.FieldFallbackGroupID, group.FieldFallbackGroupIDOnInvalidRequest, group.FieldSortOrder, group.FieldRpmLimit, group.FieldAutoDisableFailureCount:
 			values[i] = new(sql.NullInt64)
 		case group.FieldName, group.FieldDescription, group.FieldPeakStart, group.FieldPeakEnd, group.FieldStatus, group.FieldDuplicateOperationID, group.FieldPlatform, group.FieldSubscriptionType, group.FieldDefaultMappedModel, group.FieldMaxReasoningEffort, group.FieldMaxReasoningEffortOverLimit:
 			values[i] = new(sql.NullString)
-		case group.FieldCreatedAt, group.FieldUpdatedAt, group.FieldDeletedAt:
+		case group.FieldCreatedAt, group.FieldUpdatedAt, group.FieldDeletedAt, group.FieldAutoDisableNextCheckAt:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -746,6 +752,25 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.AutoRateEnabled = value.Bool
 			}
+		case group.FieldAutoDisableEnabled:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field auto_disable_enabled", values[i])
+			} else if value.Valid {
+				_m.AutoDisableEnabled = value.Bool
+			}
+		case group.FieldAutoDisableFailureCount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field auto_disable_failure_count", values[i])
+			} else if value.Valid {
+				_m.AutoDisableFailureCount = int(value.Int64)
+			}
+		case group.FieldAutoDisableNextCheckAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field auto_disable_next_check_at", values[i])
+			} else if value.Valid {
+				_m.AutoDisableNextCheckAt = new(time.Time)
+				*_m.AutoDisableNextCheckAt = value.Time
+			}
 		case group.FieldProfitMinMargin:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field profit_min_margin", values[i])
@@ -1081,6 +1106,17 @@ func (_m *Group) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("auto_rate_enabled=")
 	builder.WriteString(fmt.Sprintf("%v", _m.AutoRateEnabled))
+	builder.WriteString(", ")
+	builder.WriteString("auto_disable_enabled=")
+	builder.WriteString(fmt.Sprintf("%v", _m.AutoDisableEnabled))
+	builder.WriteString(", ")
+	builder.WriteString("auto_disable_failure_count=")
+	builder.WriteString(fmt.Sprintf("%v", _m.AutoDisableFailureCount))
+	builder.WriteString(", ")
+	if v := _m.AutoDisableNextCheckAt; v != nil {
+		builder.WriteString("auto_disable_next_check_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("profit_min_margin=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ProfitMinMargin))

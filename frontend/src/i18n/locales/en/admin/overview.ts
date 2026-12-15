@@ -1279,6 +1279,11 @@ export default {
         peakMultiplier: 'Peak multiplier',
         multiplierHint: 'Applies to token billing multiplier; image tokens in token billing are also affected. 0 means peak token requests are billed at 0x.'
       },
+      autoDisable: {
+        enable: 'Auto-disable when no accounts are usable',
+        badge: 'Auto-disable',
+        hint: 'Off by default. Checks account scheduling state once when enabled, then every 2 hours. If none are usable, retries every 10 seconds and disables only after 3 consecutive failures. Any usable result resets failures. Recovery never re-enables the group; enable it manually.'
+      },
       autoRate: {
         enable: 'Adjust group multiplier automatically',
         badge: 'Auto',

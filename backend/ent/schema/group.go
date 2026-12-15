@@ -309,6 +309,11 @@ func (Group) Fields() []ent.Field {
 		field.Bool("auto_rate_enabled").
 			Default(false).
 			Comment("按绑定账号最高成本倍率及分组毛利率和安全缓冲自动调整默认倍率"),
+		field.Bool("auto_disable_enabled").
+			Default(false).
+			Comment("无可调度账号时自动停用分组；不自动恢复启用"),
+		field.Int("auto_disable_failure_count").Default(0),
+		field.Time("auto_disable_next_check_at").Optional().Nillable(),
 		field.Float("profit_min_margin").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(0).
