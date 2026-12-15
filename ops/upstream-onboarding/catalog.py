@@ -120,7 +120,7 @@ def compare_bill_pair(data):
     exact_model = local.get('model') == upstream.get('model') == expected['model']
     relation = data.get('model_relation') or {}
     alias_chain = bool(relation and relation.get('requested') == expected['model']
-                       and local.get('requested_model') == relation.get('requested')
+                       and local.get('requested_model', local.get('model')) == relation.get('requested')
                        and local.get('model') == relation.get('requested')
                        and local.get('upstream_model') == relation.get('sent')
                        and local.get('upstream_response_model') == relation.get('response')

@@ -251,7 +251,7 @@ func (s *AccountTestService) testCNProviderAnthropicConnection(c *gin.Context, a
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid Anthropic base URL: %s", err.Error()))
 	}
-	if hint := cnAnthropicBaseURLMisconfigHint(baseURL, account.routesByModel() || account.IsOllamaCloud()); hint != "" {
+	if hint := cnAnthropicBaseURLMisconfigHint(baseURL, account.IsMultiProtocolAPIKey() || account.routesByModel() || account.IsOllamaCloud()); hint != "" {
 		return s.sendErrorAndEnd(c, hint)
 	}
 	apiURL := nativeAnthropicMessagesURL(account, baseURL)

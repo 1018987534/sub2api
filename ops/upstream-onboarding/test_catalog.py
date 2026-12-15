@@ -56,6 +56,8 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(result['aligned'])
         self.assertFalse(result['exact_model_name_match'])
         self.assertTrue(result['observed_alias_chain'])
+        del pair['local']['requested_model']  # Admin DTO exposes RequestedModel as model.
+        self.assertTrue(compare_bill_pair(pair)['aligned'])
         # A provider may expose an alias unchanged on the wire and bill its
         # canonical response model; do not rewrite either original bill.
         pair['local']['upstream_model'] = 'fixture'
