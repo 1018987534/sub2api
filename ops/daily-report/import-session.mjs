@@ -1,4 +1,4 @@
-// Optional one-time import from the same site's authorized IAB login. Read stdin only.
+// Optional one-time import from the same site's authorized same-device managed-browser login. Read stdin only.
 // Input: {origin,account,access_token,refresh_token?,expires_in?}. Never pass secrets in argv.
 import {readFileSync} from 'node:fs';
 import {SessionStore,originOf,http,SafeError} from './upstream.mjs';
