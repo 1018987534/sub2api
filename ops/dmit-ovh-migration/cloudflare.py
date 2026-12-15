@@ -114,6 +114,7 @@ class Edge:
         try:
             snapshot = json.loads(bindings["ROUTING_CONFIG_SNAPSHOT"]["text"])
             nodes = snapshot["nodes"]
+            mode = snapshot.get("routing_mode", nodes[0].get("routing_mode", "regional")) if nodes else "regional"
             allowed = {"vmiss-us-01": "https://" + ORIGIN_HOSTS[0],
                        "vmiss-us-02": "https://" + ORIGIN_HOSTS[1],
                        "ovh-us-01": "https://" + ORIGIN_HOSTS[3]}
@@ -121,9 +122,11 @@ class Edge:
                 type(snapshot.get("schema_version")) is int and snapshot["schema_version"] == 1 and snapshot.get("config_url") == RUNTIME and \
                 type(snapshot.get("updated_at")) is int and snapshot["updated_at"] >= 0 and \
                 isinstance(nodes, list) and 0 < len(nodes) <= len(allowed) and \
+                mode in ("regional", "ovh_only") and \
                 len({node["id"] for node in nodes}) == len(nodes) and all(
                     allowed.get(node["id"]) == node["origin"] and type(node["effective_weight"]) is int and
-                    0 <= node["effective_weight"] <= 100 for node in nodes)
+                    0 <= node["effective_weight"] <= 100 and
+                    node.get("routing_mode", mode) == mode for node in nodes)
         except (KeyError, TypeError, ValueError):
             valid = False
         if not valid:
@@ -132,7 +135,9 @@ class Edge:
             fields = ("id", "origin", "target_weight", "effective_weight", "ovh_geo_effective_percent",
                       "auto_disabled", "monitor_stale", "origin_ready", "overflow_fallback")
             def signature(value):
-                return sorted(({field: node.get(field) for field in fields} for node in value["nodes"]),
+                return sorted(({**{field: node.get(field) for field in fields},
+                                "routing_mode": node.get("routing_mode", value.get("routing_mode", "regional"))}
+                               for node in value["nodes"]),
                               key=lambda node: node["id"])
             if signature(snapshot) != signature(expected_snapshot):
                 raise Stop("candidate routing snapshot differs from the current routing runtime")

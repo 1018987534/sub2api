@@ -1123,6 +1123,17 @@ export default {
         saveFailed: 'Failed to save overload cooldown settings'
       },
       gatewayRouting: {
+        modeTitle: 'Traffic mode',
+        modes: { regional: 'Current routing', ovh_only: 'All traffic to OVH' },
+        modeHints: {
+          regional: 'Mainland China and unknown regions use ordinary node weights; overseas requests use the OVH share below.',
+          ovh_only: 'All regions use OVH. Nodes 01 and 02 receive no new traffic. Saved weights are restored when switching back; OVH failures do not fall back to ordinary nodes.'
+        },
+        modeSaveHint: 'Mode buttons save immediately. Save the parameters below separately. Existing connections finish; new requests use the mode after the runtime refresh.',
+        modeSaved: 'Traffic mode saved; it takes effect after the runtime refresh',
+        modeStandby: 'OVH-only mode · weights retained',
+        ovhAllRequests: 'All requests',
+        ovhOnlyRecoveryHint: 'All requests go directly to OVH. The overseas share is inactive. OVH failures return their actual error; routing resumes when OVH recovers.',
         title: 'Multi-node Responses Routing',
         description: 'Adjust target node weights and derive effective weights from live traffic monitoring',
         refresh: 'Refresh runtime',

@@ -1117,6 +1117,17 @@ export default {
         saveFailed: '保存过载冷却设置失败'
       },
       gatewayRouting: {
+        modeTitle: '流量模式',
+        modes: { regional: '当前分流', ovh_only: '全部走 OVH' },
+        modeHints: {
+          regional: '国内及地区未知请求按普通节点比例分流；海外请求按下方 OVH 比例分流。',
+          ovh_only: '国内、海外及地区未知请求全部走 OVH，01、02 不接收新流量。原比例保留，切回即可恢复；OVH 故障期间不会自动改走普通节点。'
+        },
+        modeSaveHint: '点击按钮即保存模式；下方参数仍需单独保存。已建立的连接继续完成，新请求在运行态刷新后使用新模式。',
+        modeSaved: '流量模式已保存，将在运行态刷新后生效',
+        modeStandby: '全 OVH 模式 · 比例已保留',
+        ovhAllRequests: '全部请求',
+        ovhOnlyRecoveryHint: '当前全部请求直达 OVH，海外比例暂不参与选路。OVH 不可用时返回实际错误，恢复后继续接流。',
         title: '多节点 Responses 分流',
         description: '直接调整各节点目标权重，并根据监控流量自动计算当前生效权重',
         refresh: '刷新运行态',
