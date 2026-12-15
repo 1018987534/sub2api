@@ -407,6 +407,17 @@ def verify_ledger(check, start, end):
         'user_api_asset_scan_complete':capability.get('asset_scan_complete',False)}
 
 
+def host_cache_fingerprint(current, bills):
+    # New providers/bills must invalidate a trace whose source-side ID filter
+    # predates them, even when the immutable local usage snapshot is identical.
+    bill_ids=sorted({alias(r.get('request_id')) for p in bills['providers'] for r in p.get('rows',[]) if alias(r.get('request_id'))})
+    return hashlib.sha256((dump({'start':current['start'],'end':current['end'],
+        'ids':[a['id'] for a in current['accounts']],
+        'requests':[(r.get('id'),r.get('request_id')) for r in current['usage']],
+        'supplier_request_ids_sha256':hashlib.sha256(dump(bill_ids).encode()).hexdigest()})+
+        (HERE/'fullflow_remote.py').read_text()).encode()).hexdigest()
+
+
 def complete_followthrough(*, project, current, bills, result, skills, ssh, output, live=True, evidence_input=None):
     output.mkdir(parents=True, exist_ok=True)
     provider_origins={p['origin'] for p in bills['providers']}
@@ -426,9 +437,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
             if updated.is_file():saved['_updated_bills']=json.loads(updated.read_text())
             return saved
     stages, host, upstream = [], {}, {}
-    host_key=hashlib.sha256((dump({'start':current['start'],'end':current['end'],
-        'ids':[a['id'] for a in current['accounts']],
-        'requests':[(r.get('id'),r.get('request_id')) for r in current['usage']]})+(HERE/'fullflow_remote.py').read_text()).encode()).hexdigest()
+    host_key=host_cache_fingerprint(current,bills)
     upstream_key=hashlib.sha256((dump({'start':current['start'],'end':current['end'],
         'providers':[(p['origin'],p.get('account_ref'),p['status']) for p in bills['providers']]})+
         (HERE/'fullflow_upstream.mjs').read_text()).encode()).hexdigest()

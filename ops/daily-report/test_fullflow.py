@@ -428,3 +428,12 @@ class ModelAndCauseTests(unittest.TestCase):
         counts,_=f.analyze_counts(context(rows),envelope([bill(model='b')]),identity(),[])
         self.assertEqual(counts[0]['residual_local'][0]['id'],1)
         self.assertEqual(counts[0]['aggregate_signature_common_rows'],1)
+
+    def test_new_supplier_bill_identifiers_invalidate_historical_trace_cache(self):
+        c=context();b=envelope();before=f.host_cache_fingerprint(c,b)
+        added=deepcopy(b);added['providers'][0]['rows'].append(bill(2,request_id='client:new-supplier-request'))
+        self.assertNotEqual(f.host_cache_fingerprint(c,added),before)
+        self.assertEqual(f.host_cache_fingerprint(c,envelope()),before)
+        added['providers'][0]['rows'].reverse()
+        ordered=deepcopy(added);ordered['providers'][0]['rows'].reverse()
+        self.assertEqual(f.host_cache_fingerprint(c,added),f.host_cache_fingerprint(c,ordered))
