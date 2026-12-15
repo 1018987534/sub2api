@@ -134,7 +134,8 @@ def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=
             return json.loads(gzip.decompress(base64.b64decode(data['payload'])))
         return data
     # A slow/unavailable historical log source must not erase verified key ownership.
-    metadata=dict(metadata) if metadata is not None else stage({**params,'request_ids':[],'include_traces':False},60)
+    metadata_params={k:v for k,v in params.items() if k not in ('request_filter','request_ids','focus_only')}
+    metadata=dict(metadata) if metadata is not None else stage({**metadata_params,'request_ids':[],'include_traces':False},120)
     try:
         traced=stage({**params,'log_only':True},300)
         metadata.update({k:traced[k] for k in ('traces','log_coverage','non_usage_activities') if k in traced})
