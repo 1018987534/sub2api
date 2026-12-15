@@ -43,6 +43,17 @@ def run(params):
 
 
 SAFE_ID = re.compile(r'^(?:client:|local:)?(?:[a-fA-F0-9-]{16,128}|req_[A-Za-z0-9_-]{1,120})$')
+def literal_id_matcher(values):
+    """Scan host-local text once and retain only complete approved request IDs."""
+    wanted={re.sub(r'^(?:client:|local:)', '', str(v)).encode():
+            re.sub(r'^(?:client:|local:)', '', str(v)) for v in values if SAFE_ID.fullmatch(str(v))}
+    pattern=re.compile(rb'(?<![A-Za-z0-9_-])(?:client:|local:)?([a-fA-F0-9-]{16,128}|req_[A-Za-z0-9_-]{1,120})(?![A-Za-z0-9_-])')
+    def matches(text):
+        if isinstance(text,str):text=text.encode()
+        return {wanted[m[1]] for m in pattern.finditer(text) if m[1] in wanted}
+    return matches
+
+
 EVENTS = {'request completed', 'request.completed', 'http.request', 'http.request_completed',
     'request_completed', 'upstream.service_tier_observed', 'billing.service_tier_resolution',
     'openai.slow_stream_latency', 'openai.upstream_sse_error', 'openai.upstream_failover',
@@ -214,14 +225,20 @@ def collect_traces(params, sql, command, accounts, columns, summary):
         errors.append({'source':'persisted_error_attempt','error_type':type(error).__name__})
     literal_error_refs=0
     safe_focus=[v for v in focus_ids if SAFE_ID.fullmatch(v)]
+    literal_hits=literal_id_matcher(safe_focus)
     if safe_focus:
-        literals=','.join("('"+v.replace("'","''")+"')" for v in safe_focus)
-        query="SELECT json_build_object('error_id',e.id,'request_id',e.request_id,'client_request_id',e.client_request_id,'supplier_bill_reference',i.value,'account_id',e.account_id,'at',e.created_at) FROM ops_error_logs e CROSS JOIN (VALUES "+literals+") i(value) WHERE e.created_at>='"+start+"' AND e.created_at<'"+end+"' AND concat_ws(' ',e.error_message,e.error_body,e.upstream_error_message,e.upstream_error_detail,e.upstream_errors::text) LIKE '%'||i.value||'%';"
+        # Read the fixed window once. Error bodies stay in host memory and are
+        # discarded before exporting identifier-only evidence; never N x M LIKE.
+        query="SELECT json_build_object('error_id',e.id,'request_id',e.request_id,'client_request_id',e.client_request_id,'account_id',e.account_id,'at',e.created_at,'_literal_text',concat_ws(' ',e.error_message,e.error_body,e.upstream_error_message,e.upstream_error_detail,e.upstream_errors::text)) FROM ops_error_logs e WHERE e.created_at>='"+start+"' AND e.created_at<'"+end+"' LIMIT 500001;"
         try:
-            for line in sql(query).splitlines():
-                row=json.loads(line);row['source']='literal_supplier_reference_in_persisted_error';row['event']='literal_supplier_reference'
-                # References are retained distinctly from upstream response-header IDs.
-                traces.append(row);literal_error_refs+=1
+            raw_rows=sql(query).splitlines()
+            if len(raw_rows)>500000:raise RuntimeError('LITERAL_WINDOW_ROW_LIMIT')
+            for line in raw_rows:
+                row=json.loads(line);text=row.pop('_literal_text','')
+                for value in sorted(literal_hits(text)):
+                    traces.append({**row,'supplier_bill_reference':value,
+                        'source':'literal_supplier_reference_in_persisted_error','event':'literal_supplier_reference'})
+                    literal_error_refs+=1
         except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
             errors.append({'source':'literal_supplier_reference_in_persisted_error','error_type':type(error).__name__})
     activities=[]
@@ -256,7 +273,7 @@ def collect_traces(params, sql, command, accounts, columns, summary):
             if not path.is_file(): continue
             available.append({'name':path.name,'bytes':path.stat().st_size})
             if re.fullmatch(r'sub2api(?:-.*)?\.log(?:\.gz)?',path.name): paths[str(path)]=(False,path.name)
-    focus_bytes={v:v.encode() for v in safe_focus};native_literal_refs=0
+    native_literal_refs=0
     for name,(docker,label) in sorted(paths.items()):
         path=Path(name)
         if not path.is_file():continue
@@ -297,7 +314,7 @@ def collect_traces(params, sql, command, accounts, columns, summary):
                 event=str(e.get('msg') or e.get('message') or '')
                 if event in EVENTS:events[event]+=1
                 add(safe_traces(e,at,rec['source'],scope,aliases))
-                hits=[value for value,raw_id in focus_bytes.items() if raw_id in line]
+                hits=literal_hits(line)
                 if hits:
                     context_rows=safe_traces(e,at,rec['source'],scope,set())
                     for value in hits:
