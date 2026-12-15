@@ -29,7 +29,7 @@ class RoutingSnapshotCandidateTests(unittest.TestCase):
         self.check(self.candidate())
 
     def test_rejects_candidates_that_could_start_without_a_safe_snapshot(self):
-        for broken in ("store", "snapshot", "empty", "origin", "url", "boolean weight", "retired node"):
+        for broken in ("store", "snapshot", "empty", "origin", "url", "boolean weight", "retired node", "mode"):
             with self.subTest(broken=broken):
                 candidate = copy.deepcopy(self.candidate())
                 bindings = candidate["resources"]["bindings"]
@@ -43,6 +43,7 @@ class RoutingSnapshotCandidateTests(unittest.TestCase):
                     if broken == "origin": snapshot["nodes"][0]["origin"] = "https://unapproved.example"
                     if broken == "url": snapshot["config_url"] = "https://other.example/runtime"
                     if broken == "boolean weight": snapshot["nodes"][0]["effective_weight"] = True
+                    if broken == "mode": snapshot["routing_mode"] = "invalid"
                     if broken == "retired node":
                         snapshot["nodes"][0].update(id="dmit-us-01", origin="https://gateway3-origin.xiaohondou.com")
                     item["text"] = json.dumps(snapshot)
@@ -58,3 +59,10 @@ class RoutingSnapshotCandidateTests(unittest.TestCase):
                 current["nodes"][0][field] = value
                 with self.assertRaisesRegex(Stop, "current routing runtime"):
                     self.check(candidate, current)
+
+    def test_routing_mode_must_match_current_runtime(self):
+        candidate = self.candidate()
+        current = json.loads(candidate["resources"]["bindings"][-1]["text"])
+        current["routing_mode"] = "ovh_only"
+        with self.assertRaisesRegex(Stop, "current routing runtime"):
+            self.check(candidate, current)

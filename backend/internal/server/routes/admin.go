@@ -665,6 +665,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// 多节点 Responses 权重与流量自动摘流
 		adminSettings.GET("/gateway-routing", h.Admin.Setting.GetGatewayRoutingSettings)
 		adminSettings.PUT("/gateway-routing", h.Admin.Setting.UpdateGatewayRoutingSettings)
+		adminSettings.PUT("/gateway-routing/mode", h.Admin.Setting.UpdateGatewayRoutingMode)
 		// 请求整流器配置
 		adminSettings.GET("/rectifier", h.Admin.Setting.GetRectifierSettings)
 		adminSettings.PUT("/rectifier", h.Admin.Setting.UpdateRectifierSettings)

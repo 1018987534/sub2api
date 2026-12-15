@@ -179,7 +179,7 @@
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
-                :disabled="gatewayRoutingLoading"
+                :disabled="gatewayRoutingLoading || gatewayRoutingSaving"
                 :title="t('admin.settings.gatewayRouting.refresh')"
                 @click="loadGatewayRoutingSettings"
               >
@@ -204,6 +204,30 @@
               </div>
 
               <template v-else>
+                <section aria-labelledby="gateway-routing-mode-heading" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+                  <h3 id="gateway-routing-mode-heading" class="font-medium text-gray-900 dark:text-white">
+                    {{ t("admin.settings.gatewayRouting.modeTitle") }}
+                  </h3>
+                  <div class="mt-3 flex flex-wrap gap-2" role="group" :aria-label="t('admin.settings.gatewayRouting.modeTitle')">
+                    <button
+                      v-for="mode in (['regional', 'ovh_only'] as const)"
+                      :id="`gateway-routing-mode-${mode}`"
+                      :key="mode"
+                      type="button"
+                      class="btn btn-sm"
+                      :class="gatewayRoutingMode === mode ? 'btn-primary' : 'btn-secondary'"
+                      :aria-pressed="gatewayRoutingMode === mode"
+                      :disabled="gatewayRoutingSaving || gatewayRoutingLoading || gatewayRoutingMode === mode || (mode === 'ovh_only' && !gatewayRoutingOVHNode)"
+                      @click="switchGatewayRoutingMode(mode)"
+                    >
+                      {{ t(`admin.settings.gatewayRouting.modes.${mode}`) }}
+                    </button>
+                  </div>
+                  <p class="mt-3 text-sm text-gray-600 dark:text-gray-300" aria-live="polite">
+                    {{ t(`admin.settings.gatewayRouting.modeHints.${gatewayRoutingMode}`) }}
+                  </p>
+                  <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.gatewayRouting.modeSaveHint") }}</p>
+                </section>
                 <div
                   v-if="gatewayRoutingRuntime?.monitor_stale"
                   class="flex items-start gap-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300"
@@ -432,16 +456,16 @@
                 <section v-if="gatewayRoutingOVHNode" aria-labelledby="gateway-ovh-heading" class="border-t border-gray-100 pt-4 dark:border-dark-700">
                   <div class="flex flex-wrap items-center gap-2">
                     <h3 id="gateway-ovh-heading" class="font-medium text-gray-900 dark:text-white">
-                      {{ gatewayRoutingOVHNode.id }} · {{ t("admin.settings.gatewayRouting.ovhOnly") }}
+                      {{ gatewayRoutingOVHNode.id }} · {{ t(`admin.settings.gatewayRouting.${gatewayRoutingMode === 'ovh_only' ? 'ovhAllRequests' : 'ovhOnly'}`) }}
                     </h3>
                     <span :class="gatewayRoutingStatusClass(gatewayRoutingOVHNodeID)">
                       {{ gatewayRoutingStatusLabel(gatewayRoutingOVHNodeID) }}
                     </span>
                   </div>
                   <div class="mt-1 break-all font-mono text-xs text-gray-500 dark:text-gray-400">{{ gatewayRoutingOVHNode.origin }}</div>
-                  <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.gatewayRouting.ovhRecoveryHint") }}</p>
+                  <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t(`admin.settings.gatewayRouting.${gatewayRoutingMode === 'ovh_only' ? 'ovhOnlyRecoveryHint' : 'ovhRecoveryHint'}`) }}</p>
                   <div class="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                    <div>
+                    <div v-if="gatewayRoutingMode !== 'ovh_only'">
                       <label for="gateway-ovh-geo-percent" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
                         {{ t("admin.settings.gatewayRouting.ovhGeoPercent") }}
                       </label>
@@ -9616,6 +9640,7 @@ const ollamaCloudUsageForm = reactive({
 
 const gatewayRoutingLoading = ref(true);
 const gatewayRoutingSaving = ref(false);
+const gatewayRoutingMode = ref<"regional" | "ovh_only">("regional");
 const gatewayRoutingOVHNodeID = "ovh-us-01";
 const gatewayRoutingForm = reactive<GatewayRoutingSettings>({
   monitor_url: "",
@@ -12681,6 +12706,7 @@ function applyGatewayRoutingResponse(response: {
   settings: GatewayRoutingSettings;
   runtime: GatewayRoutingRuntime;
 }) {
+  gatewayRoutingMode.value = response.settings.routing_mode ?? "regional";
   gatewayRoutingForm.monitor_url = response.settings.monitor_url;
   gatewayRoutingForm.traffic_protection_enabled =
     response.settings.traffic_protection_enabled;
@@ -12720,6 +12746,22 @@ async function loadGatewayRoutingSettings() {
   }
 }
 
+async function switchGatewayRoutingMode(mode: "regional" | "ovh_only") {
+  if (gatewayRoutingSaving.value || mode === gatewayRoutingMode.value) return;
+  gatewayRoutingSaving.value = true;
+  try {
+    const response = await adminAPI.settings.updateGatewayRoutingMode(mode);
+    // Update only mode/runtime: unsaved edits to the regional form stay local.
+    gatewayRoutingMode.value = response.settings.routing_mode ?? "regional";
+    gatewayRoutingRuntime.value = response.runtime;
+    appStore.showSuccess(t("admin.settings.gatewayRouting.modeSaved"));
+  } catch (error: unknown) {
+    appStore.showError(extractApiErrorMessage(error, t("admin.settings.gatewayRouting.saveFailed")));
+  } finally {
+    gatewayRoutingSaving.value = false;
+  }
+}
+
 async function saveGatewayRoutingSettings() {
   const cooldown = gatewayRoutingForm.packet_loss_cooldown_minutes;
   if (!Number.isInteger(cooldown) || cooldown < 1 || cooldown > 120) {
@@ -12743,6 +12785,7 @@ async function saveGatewayRoutingSettings() {
   try {
     applyGatewayRoutingResponse(
       await adminAPI.settings.updateGatewayRoutingSettings({
+        routing_mode: gatewayRoutingMode.value,
         monitor_url: gatewayRoutingForm.monitor_url,
         traffic_protection_enabled:
           gatewayRoutingForm.traffic_protection_enabled,
@@ -12812,6 +12855,12 @@ function gatewayRoutingConcurrencyLabel(nodeID: string): string {
 
 function gatewayRoutingStatusLabel(nodeID: string): string {
   const status = gatewayRoutingRuntimeByID.value[nodeID]?.status || "monitor_stale";
+  if (gatewayRoutingMode.value === "ovh_only" && nodeID !== gatewayRoutingOVHNodeID) {
+    return t("admin.settings.gatewayRouting.modeStandby");
+  }
+  if (gatewayRoutingMode.value === "ovh_only" && ["active", "unlimited", "manual_disabled"].includes(status)) {
+    return t("admin.settings.gatewayRouting.ovhAllRequests");
+  }
   if (nodeID === gatewayRoutingOVHNodeID && status === "manual_disabled") {
     return t("admin.settings.gatewayRouting.ovhGeoDisabled");
   }
@@ -12844,6 +12893,9 @@ function gatewayRoutingPacketLossLabel(nodeID: string): string {
 function gatewayRoutingStatusClass(nodeID: string): string {
   const status = gatewayRoutingRuntimeByID.value[nodeID]?.status;
   const base = "inline-flex whitespace-nowrap rounded px-2 py-1 text-xs font-medium";
+  if (gatewayRoutingMode.value === "ovh_only" && nodeID !== gatewayRoutingOVHNodeID) {
+    return `${base} bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-400`;
+  }
   if (status?.startsWith("auto_disabled") || status === "manual_disabled") {
     return `${base} bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-300`;
   }

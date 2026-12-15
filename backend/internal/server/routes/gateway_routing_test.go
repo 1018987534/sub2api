@@ -46,6 +46,7 @@ func TestGatewayRoutingRuntimeRouteRequiresDedicatedToken(t *testing.T) {
 		router := gin.New()
 		cfg := &config.Config{GatewayRoutingRuntimeToken: "expected-token"}
 		provider := gatewayRoutingRuntimeStub{runtime: &service.GatewayRoutingRuntime{
+			RoutingMode: "ovh_only",
 			Nodes: []service.GatewayRoutingNodeRuntime{{
 				ID:              "node-1",
 				Origin:          "https://node-1.example",
@@ -60,5 +61,6 @@ func TestGatewayRoutingRuntimeRouteRequiresDedicatedToken(t *testing.T) {
 		require.Equal(t, http.StatusOK, recorder.Code)
 		require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
 		require.Contains(t, recorder.Body.String(), `"effective_weight":5`)
+		require.Contains(t, recorder.Body.String(), `"routing_mode":"ovh_only"`)
 	})
 }
