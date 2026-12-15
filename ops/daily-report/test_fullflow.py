@@ -212,6 +212,52 @@ class HistoricalTraceTests(unittest.TestCase):
             self.assertIn('python3 -c',call.args[0][-1])
             self.assertLess(len(call.args[0][-1]),50000)
 
+    def test_large_supplier_trace_streams_complete_source_without_long_arguments(self):
+        import ast, base64, gzip, random, shlex, uuid
+        rng=random.Random(20261215)
+        ids=[str(uuid.UUID(int=rng.getrandbits(128),version=4)) for _ in range(5000)]
+        rows=[bill(i,request_id='client:'+value,input_tokens=i+1) for i,value in enumerate(ids)]
+        calls=[]
+        def stage(command,payload,timeout=900):
+            self.assertLessEqual(len(command[-1].encode()),60000)
+            if payload:
+                source=gzip.decompress(base64.b64decode(payload)).decode()
+                invocation=next(n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.Call)
+                    and isinstance(n.func,ast.Name) and n.func.id=='run')
+                params=ast.literal_eval(invocation.args[0])
+                self.assertEqual(params['request_ids'],sorted(ids))
+                self.assertEqual(params['start'],context()['start'])
+                self.assertEqual(params['end'],context()['end'])
+                self.assertIn('sys.stdin.buffer.read()',shlex.split(command[-1])[-1])
+                calls.append(len(params['request_ids']))
+            return {'accounts':[],'traces':[],'log_coverage':{'status':'collected'}}
+        with patch.object(f,'run_json',side_effect=stage):
+            f.collect_host(context([local(input_tokens=999999)]),envelope(rows),Path('/unused'),'unused')
+        self.assertEqual(calls,[5000])
+
+    def test_literal_scan_reads_fixed_window_once_and_never_exports_error_body(self):
+        import fullflow_remote as remote
+        import random, uuid
+        rng=random.Random(20261215)
+        ids=[str(uuid.UUID(int=rng.getrandbits(128),version=4)) for _ in range(5000)]
+        text='BODY_CANARY '+ids[0]+' client:'+ids[-1]+' '+ids[1]+'suffix'
+        queries=[]
+        def sql(query):
+            queries.append(query)
+            self.assertNotIn('CROSS JOIN (VALUES',query)
+            if 'to_regclass' in query:return 'f'
+            if "'_literal_text'" in query:
+                return json.dumps({'error_id':7,'request_id':ids[2],'client_request_id':ids[3],
+                    'account_id':7,'at':'2026-12-13T10:00:00+08:00','_literal_text':text})
+            return ''
+        result=remote.collect_traces({**{k:context()[k] for k in ('start','end')},
+            'account_ids':[7],'request_ids':ids,'focus_only':False},sql,lambda args:'',[],[],'{}')
+        references={row['supplier_bill_reference'] for row in result['traces']}
+        self.assertEqual(references,{ids[0],ids[-1]})
+        self.assertEqual(result['log_coverage']['status'],'collected')
+        self.assertNotIn('BODY_CANARY',json.dumps(result))
+        self.assertLess(max(map(len,queries)),2000)
+
     def test_large_log_keeps_early_window_identifiers(self):
         import fullflow_remote as remote
         from types import SimpleNamespace

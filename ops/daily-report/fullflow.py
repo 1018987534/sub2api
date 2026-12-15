@@ -119,9 +119,17 @@ def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=
         source = (HERE / 'fullflow_remote.py').read_text() + chr(10)
         source += 'try:' + chr(10) + ' import base64; print(json.dumps({"encoding":"gzip-base64","payload":base64.b64encode(gzip.compress(json.dumps(run(' + repr(parameters) + '),separators=(",",":")).encode(),compresslevel=1)).decode()}))' + chr(10)
         source += 'except Exception as e:' + chr(10) + " import traceback; tb=traceback.extract_tb(e.__traceback__);print(json.dumps({'status':'failed','stage':'host_evidence','error_type':type(e).__name__,'error_code':str(e) if str(e).isupper() and len(str(e))<80 else None,'error_line':tb[-1].lineno if tb else None}));raise SystemExit(2)" + chr(10)
-        remote='sudo -n python3 -c '+shlex.quote("import base64,gzip;exec(gzip.decompress(base64.b64decode('"+base64.b64encode(gzip.compress(source.encode())).decode()+"')))")
+        encoded=base64.b64encode(gzip.compress(source.encode())).decode()
+        remote='sudo -n python3 -c '+shlex.quote("import base64,gzip;exec(gzip.decompress(base64.b64decode('"+encoded+"')))")
+        payload=''
+        # Linux execve limits a single argument to 128 KiB. Large UUID filters
+        # go through the same inherited stdin transport used by collect_remote;
+        # never truncate the fixed-window identifiers to fit a shell argument.
+        if len(remote.encode())>60000:
+            remote='sudo -n python3 -c '+shlex.quote('import base64,gzip,sys;exec(gzip.decompress(base64.b64decode(sys.stdin.buffer.read())))')
+            payload=encoded
         data=run_json(['node', str(skills / 'pwd-xiaofanqie-login/scripts/ssh-login.mjs'),
-            'run', ssh, remote], '', timeout=timeout)
+            'run', ssh, remote], payload, timeout=timeout)
         if data.get('encoding') == 'gzip-base64':
             return json.loads(gzip.decompress(base64.b64decode(data['payload'])))
         return data
