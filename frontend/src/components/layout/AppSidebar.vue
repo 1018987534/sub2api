@@ -874,6 +874,7 @@ const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagUserSubscriptionsMenu = () => flagSubscription() && appStore.cachedPublicSettings?.hide_user_subscriptions_menu !== true
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const flagMCP = makeSidebarFlag(FeatureFlags.mcp)
+const flagBalanceNotifications = makeSidebarFlag(FeatureFlags.balanceNotifications)
 const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
@@ -901,6 +902,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
     { path: '/lottery', label: t('nav.lottery'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: flagLottery },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
+    { path: '/balance-notifications', label: t('profile.balanceNotify.title'), icon: BellIcon, featureFlag: flagBalanceNotifications },
     { path: '/feedback', label: t('nav.feedback'), icon: FeedbackIcon },
     { path: '/support', label: t('nav.support'), icon: CustomerSupportIcon },
     { path: '/image-studio', label: t('nav.imageStudio'), icon: AIImageIcon },
