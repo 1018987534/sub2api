@@ -82,7 +82,7 @@ test('one collector recovers all sessions before the first bill despite public l
     assert.deepEqual(result.providers.map(x=>x.status),['collected','collected']);
   }finally{f.close()}
 });
-test('encrypted IAB handoff validates origin, vault identity, server identity and authenticated encryption',async()=>{
+test('encrypted same-device managed-browser handoff validates origin, vault identity, server identity and authenticated encryption',async()=>{
   const f=fixture();try{
     const handoff=createHandoff(host,f.store),key=randomBytes(32),iv=randomBytes(12);
     const cipher=createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from(host));

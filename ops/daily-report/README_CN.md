@@ -55,11 +55,11 @@ analysis.json.followthrough.quantity_reviews与unattributed-bills.csv保留每�
 
 同一固定窗口已有全部已用Key的归属证明、且相应账单来源已完成时，不为无关身份重试登录；显式--retry-unverified仍可补采额外身份。
 
-## 已授权IAB会话补齐
+## 已授权托管浏览器会话补齐
 
-接口正常续期或登录不能完成时，在同一获准IAB页面处理实际门型。已授权的普通登录直接完成；已获本次确认的同一条款不重复询问，平台强制当次确认的动作仍遵守该要求。不读取或复制外部Chrome存储。
+接口正常续期或登录不能完成时，在同一获准托管浏览器页面处理实际门型。已授权的普通登录直接完成；已获本次确认的同一条款不重复询问，平台强制当次确认的动作仍遵守该要求。先按browser-protocol-first读取独立runtime状态，标准MCP优先，工具未暴露用同一CLI/Node；每次绑定owner、精确tabId与expectedUrl。不因宿主聊天或侧栏缺失判浏览器不可用，不重启共享活跃runtime，不读取或复制真实Chrome或跨浏览器/设备登录态。
 
-session-handoff.mjs create --origin HTTPS来源生成本设备临时私钥和安全browser_expression；表达式只在该来源已登录的IAB页通过原生CDP执行，验证auth/me后只输出RSA-OAEP＋AES-GCM密文。随后用import子命令读取密文stdin，传入相同--origin、--private-key及已知--account-ref；脚本独立核对密码库身份和服务器身份后才加密写缓存，回执只包含脱敏引用及验证状态。完成后删除本次临时私钥和密文，保留正式加密会话，再运行核账.command补采。密码、Token与浏览器明文存储值不得进入工具日志、报告或Git。
+session-handoff.mjs create --origin HTTPS来源生成本设备临时私钥和安全browser_expression；表达式只在该来源已登录的托管命名页通过同一实现的Node/CDP执行，验证auth/me后只输出RSA-OAEP＋AES-GCM密文。随后用import子命令读取密文stdin，传入相同--origin、--private-key及已知--account-ref；脚本独立核对密码库身份和服务器身份后才加密写缓存，回执只包含脱敏引用及验证状态。完成后删除本次临时私钥和密文，保留正式加密会话，再运行核账.command补采。密码、Token与浏览器明文存储值不得进入工具日志、报告或Git。
 
 刷新票据可能由服务器滚动替换；浏览器有效会话与旧脚本缓存不同步时，不代表聊天上下文丢失，也不据此认定服务器Bug。analysis.json.unverified保留安全认证阶段供新窗口续做；新窗口先尝试恢复后再给最终核账结论。
 

@@ -1,4 +1,4 @@
-// Same-origin IAB recovery. Only public keys and encrypted envelopes cross the tool boundary.
+// Same-origin managed-browser recovery. Only public keys and encrypted envelopes cross the tool boundary.
 import {createHash,createDecipheriv,privateDecrypt,generateKeyPairSync,constants} from 'node:crypto';
 import {readFileSync,writeFileSync,mkdtempSync,statSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -16,7 +16,7 @@ export function browserExpression(origin,publicKey){
     if(!response.ok)return{origin,status:'VERIFY_REJECTED'};
     const body=await response.json(),me=body.data??body;
     const session={origin,adapter:'sub2api',account:me.email??me.username,access_token:access,refresh_token:refresh,
-      expires_at:localStorage.getItem('token_expires_at'),verified_at:new Date().toISOString(),source:'authorized-live-iab'};
+      expires_at:localStorage.getItem('token_expires_at'),verified_at:new Date().toISOString(),source:'authorized-live-managed-browser'};
     const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt']);
     const iv=crypto.getRandomValues(new Uint8Array(12));
     const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(origin)},key,new TextEncoder().encode(JSON.stringify(session)));
@@ -29,7 +29,7 @@ export function browserExpression(origin,publicKey){
 
 export function createHandoff(origin,store=new SessionStore()){
   origin=originOf(origin);
-  const directory=mkdtempSync(join(store.root,'iab-handoff-'));
+  const directory=mkdtempSync(join(store.root,'managed-handoff-'));
   const pair=generateKeyPairSync('rsa',{modulusLength:2048});
   const privateKeyPath=join(directory,'private.pem');
   writeFileSync(privateKeyPath,pair.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600,flag:'wx'});
@@ -67,7 +67,7 @@ export async function importHandoff(envelope,{origin,accountRef,privateKeyPath,v
     if(!Number.isFinite(expiry)||expiry<=0){
       try{expiry=Number(JSON.parse(Buffer.from(session.access_token.split('.')[1],'base64url')).exp)*1000}catch{expiry=0}
     }
-    const saved={access_token:session.access_token,refresh_token:session.refresh_token,verified_at:new Date().toISOString(),source:'authorized-live-iab'};
+    const saved={access_token:session.access_token,refresh_token:session.refresh_token,verified_at:new Date().toISOString(),source:'authorized-live-managed-browser'};
     if(expiry>0)saved.expires_at=new Date(expiry<1e12?expiry*1000:expiry).toISOString();
     store.write(id,saved);
     if(store.read(id)?.access_token!==saved.access_token)throw new SafeError('SESSION_READBACK_FAILED');
