@@ -635,6 +635,7 @@ def report_html(result, dates, business):
 
     if not conclusions["abnormal"]:
         body += '<p>无。</p>'
+    displayed_cause_keys=set()
     for supplier in conclusions["abnormal"]:
         body += '<h3>' + esc(supplier["name"]) + '</h3>'
         rows = []
@@ -665,7 +666,21 @@ def report_html(result, dates, business):
                 labels = {'exact_failed_attempt':'原始请求号关联失败尝试', 'background_activity_candidate':'后台测试/恢复候选',
                           'error_or_retry_candidate':'报错/重试时段候选', 'unexplained':'仍无因果线索'}
                 for category,n in causes.get('categories',{}).items():
-                    body += '<p>' + esc(labels.get(category,category)) + '：' + str(n) + '笔（该Key全部模型）；按账号、型号与有界时段筛选的候选不是精确账单归属，更不等于已确认多扣。</p>'
+                    body += '<p>' + esc(labels.get(category,category)) + '：' + str(n) + '笔；按账号、型号与有界时段筛选的候选不是精确账单归属，更不等于已确认多扣。</p>'
+                cause_key=(review['origin'],review.get('key_id'))
+                if cause_key not in displayed_cause_keys:
+                    displayed_cause_keys.add(cause_key)
+                    tags={'STREAM_INCOMPLETE':'断流','CONNECTION_RESET':'连接重置','STREAM_AFTER_OUTPUT':'输出后失败',
+                          'TIMEOUT':'超时','CONTEXT_CANCELLED':'请求取消','EOF':'提前结束','SHUTDOWN':'退出/排空信号'}
+                    clusters=causes.get('error_clusters',[])
+                    if clusters:
+                        body += '<h4>该Key的故障簇线索</h4>'
+                        body += daily.table([{'北京时间':stamp(c['start']).astimezone(TZ).strftime('%H:%M:%S')+'—'+stamp(c['end']).astimezone(TZ).strftime('%H:%M:%S'),
+                            '实际错误':c['error_rows'],'同期账单候选':c['contextual_bill_rows'],
+                            '原因标签':'、'.join(tags.get(t,t)+' '+str(n) for t,n in c['cause_tags'].items()) or '见错误尝试状态码',
+                            '错误型号分布':daily.dump(c['error_models']),
+                            '型号数量吻合':'是（汇总证据）' if c['aggregate_model_counts_equal'] else '否'} for c in clusters])
+                        body += '<p>故障簇按本站原始错误建立；同期账单仍为候选，数量吻合不证明逐笔关联或重复扣款。</p>'
                 continue
             reasons = {"COMPONENT_SUM_MISMATCH": "账单分项与基础合计不一致", "FREE_TIER_PRICE_UNVERIFIED": "缺少可复算的普通档单价",
                        "BILLING_FIELDS_MISSING": "账单计费字段不完整", "TOKEN_DIFFERENCE": "账单与本站Token不一致",
