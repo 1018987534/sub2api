@@ -143,3 +143,11 @@ test('one complete Shanghai day sends the same inclusive start/end date, never t
   });
   assert.equal(r.rows.length,1);assert.equal(r.rows[0].id,1);
 });
+test('model provenance survives normalization without changing billed model or money',()=>{
+  const row=normalizeSub2({id:1,model:'billed',requested_model:'requested',upstream_model:'sent',
+    upstream_response_model:'billed',upstream_model_mismatch:true,model_mapping_chain:'requested→sent→billed',
+    actual_cost:'1.2',total_cost:'0.6',rate_multiplier:'2',authorization:'PRIVATE',prompt:'PRIVATE'});
+  assert.equal(row.model,'billed');assert.equal(row.upstream_model,'sent');
+  assert.equal(row.upstream_response_model,'billed');assert.equal(row.actual_cost,'1.2');
+  assert.equal(row.model_mapping_chain,'requested→sent→billed');assert(!JSON.stringify(row).includes('PRIVATE'));
+});

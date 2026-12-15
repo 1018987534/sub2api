@@ -83,7 +83,7 @@ export function http(origin,path,{method='GET',body,headers={}}={}){
   return{data,cookies};
 }
 const pick=(obj,keys)=>Object.fromEntries(keys.filter(k=>obj?.[k]!==undefined).map(k=>[k,obj[k]]));
-const rowKeys='id request_id created_at model service_tier input_tokens output_tokens cache_creation_tokens cache_read_tokens input_cost output_cost cache_creation_cost cache_read_cost total_cost actual_cost rate_multiplier group_id api_key_id long_context_billing_applied billing_mode billing_type image_count status_code'.split(' ');
+const rowKeys='id request_id created_at model requested_model upstream_model upstream_response_model upstream_model_mismatch model_mapping_chain service_tier input_tokens output_tokens cache_creation_tokens cache_read_tokens input_cost output_cost cache_creation_cost cache_read_cost total_cost actual_cost rate_multiplier group_id api_key_id long_context_billing_applied billing_mode billing_type image_count status_code'.split(' ');
 export function normalizeSub2(row){return pick(row,rowKeys);}
 function payload(reply){return reply.data?.data??reply.data;}
 function authHeaders(adapter,s){return adapter==='sub2api'?{Authorization:'Bearer '+s.access_token}:{Cookie:s.cookie,'New-Api-User':String(s.user_id)};}

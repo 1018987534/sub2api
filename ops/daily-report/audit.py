@@ -53,6 +53,15 @@ def provider_inventory(data, config=None):
             if origin(url) and origin(url) not in excluded:
                 result[origin(url)] = {"origin": origin(url), "supplier_id": str(s["id"]),
                                        "name": s["name"], "local_account_ids": []}
+    # Audit-only origins cover retained/unassociated keys without changing any
+    # production supplier, account membership or scheduler configuration.
+    for source in config.get("audit_sources", []):
+        url = origin(source.get("origin"))
+        if not url or url in excluded:
+            raise ValueError("Invalid audit-only source origin")
+        if url not in result:
+            result[url] = {"origin": url, "supplier_id": str(source["supplier_id"]),
+                           "name": source["name"], "local_account_ids": [], "audit_only": True}
     issues = []
     for a in data.get("accounts", []):
         if a.get("type") != "apikey" or a.get("deleted_at"):
@@ -72,7 +81,7 @@ def provider_inventory(data, config=None):
             continue
         if url not in result:
             result[url] = {"origin": url, "supplier_id": sid, "name": s.get("name", url), "local_account_ids": []}
-        if result[url]["supplier_id"] != sid:
+        if result[url]["supplier_id"] != sid and not result[url].get("audit_only"):
             issues.append({"code": "SUPPLIER_ASSOCIATION_MISMATCH", "account_id": a["id"],
                            "origin": url, "registered_supplier_id": sid,
                            "gateway_supplier_id": result[url]["supplier_id"]})
@@ -496,8 +505,8 @@ def collect_snapshot(day, output, skills, ssh, refresh=False, window=None):
         data = daily.load(path)
         age = (datetime.now(TZ) - stamp(data["collected_at"])).total_seconds()
         completed = stamp(data["end"]) - stamp(data["start"]) == timedelta(days=1)
-        fixed = window and all(data.get(k) == window[k] for k in ("date", "start", "end")) and data.get("core_errors_version") == 2
-        if window and all(data.get(k) == window[k] for k in ("date", "start", "end")) and not fixed:
+        fixed = window and all(data.get(k) == window[k] for k in ("date", "start", "end")) and data.get("core_errors_version") == 2 and data.get("model_evidence_version") == 1
+        if window and all(data.get(k) == window[k] for k in ("date", "start", "end")) and not fixed and data.get("core_errors_version") != 2:
             context = daily.collect_remote(SimpleNamespace(ssh=ssh), skills, day, audit_only=True,
                 cutoff_hour=window["hours"], core_errors=True, context_only=True)
             if any(context.get(k) != window[k] for k in ("date", "start", "end")) or context.get("coverage", {}).get("sql_read_only") != "on":
@@ -535,7 +544,7 @@ def used_identity_proof_covers_window(current, bills, proof):
 
 def billing_conclusions(result):
     """Supplier verdicts and model-level bill arithmetic, not operational metrics."""
-    names = {"1": "哈基米", "5": "TNT", "3": "小白", "7": "聪明 AI", "10": "元点", "11": "黄桃（HT）", "6": "CCCX"}
+    names = {"2": "Qiao", "1": "哈基米", "5": "TNT", "3": "小白", "7": "聪明 AI", "10": "元点", "11": "黄桃（HT）", "6": "CCCX"}
     order = {sid: index for index, sid in enumerate(names)}
     verdicts = {"normal": [], "abnormal": [], "skipped": [], "unverified": [],
                 "scope": "正常仅指上游可查账单未发现扣费计算异常；无日志跳过，不等于零消费。"}
@@ -614,9 +623,19 @@ def report_html(result, dates, business):
         body += '<p>' + esc('、'.join(conclusions["skipped"])) + '无可查日志，跳过，不算异常。</p>'
     if conclusions["unverified"]:
         body += '<p>' + esc('、'.join(conclusions["unverified"])) + '尚未取得可查账单，不能判断扣费。</p>'
+    transforms = result.get('followthrough',{}).get('model_transformations',[])
+    if transforms:
+        body += '<h3>模型转换识别</h3>'
+        body += daily.table([{'上游':x['origin'],'Key':x['key_id'],'客户请求':x['requested_model'],
+            '实际发送':x['sent_model'],'响应型号':x.get('response_model') or '未保存',
+            '转换证据':'上游响应型号变化' if x.get('conversion_type')=='upstream_response_model_change' else '本站发送前映射',
+            '计量比较型号':x['comparison_model'],'记录数':x['rows']} for x in transforms])
+        body += '<p>只使用逐请求已保存的模型链；不设跨供应商全局型号豁免，账单算式仍独立核算。计量对齐不冒充原始请求号匹配。</p>'
     body += '</section><section id="exceptions"><h2>异常模型与证据</h2>'
+
     if not conclusions["abnormal"]:
         body += '<p>无。</p>'
+    displayed_cause_keys=set()
     for supplier in conclusions["abnormal"]:
         body += '<h3>' + esc(supplier["name"]) + '</h3>'
         rows = []
@@ -637,12 +656,31 @@ def report_html(result, dates, business):
         for review in supplier["reviews"]:
             if review['code']=='UNATTRIBUTED_SUPPLIER_BILL':
                 attributed=review.get('status')=='billed_failed_local_attempts'
-                body += '<p><strong>' + esc(review['model']) + '：上游账单数比本站多' + str(review['rows']) + '笔，残差候选样本实收' + money(review['charged']) + '上游积分；' + ('已关联本站失败尝试，不等于已确认多扣。' if attributed else '归属无法证实，不是已确认多扣。') + '</strong></p>'
+                body += '<p><strong>' + esc(review['model']) + '：计量残差候选' + str(review['rows']) + '笔（该Key净数量差' + str(review.get('net_key_count_difference','未知')) + '），候选样本实收' + money(review['charged']) + '上游积分；' + ('已关联本站失败尝试，不等于已确认多扣。' if attributed else '归属无法证实，不是已确认多扣。') + '</strong></p>'
                 body += '<p>' + ('账单已通过原始请求标识关联失败请求；失败消费不等于计费算式错误。' if attributed else '计费算式未发现异常，但完整保留日志、错误重试链没有可连接两站的原始请求号；无法证明应收为零，所以不捏造多扣金额，也不列为正常。') + '</p>'
                 body += '<p>以下为按计量多重集合选出的残差候选，不冒充精确识别出的未匹配账单；它们的实收也不当作已确认多扣。</p><details data-report-evidence><summary>查看数量残差候选账单</summary><ul>'
                 for bill in review.get('bills',[]):
                     body += '<li>账单#' + esc(bill['id']) + '，北京时间' + esc(str(bill['created_at'])[:19].replace('T',' ')) + '，实收' + money(bill['actual_cost']) + '上游积分；请求号' + esc(bill.get('request_id')) + '。</li>'
                 body += '</ul></details>'
+                causes = review.get('root_cause_analysis', {})
+                labels = {'exact_failed_attempt':'原始请求号关联失败尝试', 'background_activity_candidate':'后台测试/恢复候选',
+                          'error_or_retry_candidate':'报错/重试时段候选', 'unexplained':'仍无因果线索'}
+                for category,n in causes.get('categories',{}).items():
+                    body += '<p>' + esc(labels.get(category,category)) + '：' + str(n) + '笔；按账号、型号与有界时段筛选的候选不是精确账单归属，更不等于已确认多扣。</p>'
+                cause_key=(review['origin'],review.get('key_id'))
+                if cause_key not in displayed_cause_keys:
+                    displayed_cause_keys.add(cause_key)
+                    tags={'STREAM_INCOMPLETE':'断流','CONNECTION_RESET':'连接重置','STREAM_AFTER_OUTPUT':'输出后失败',
+                          'TIMEOUT':'超时','CONTEXT_CANCELLED':'请求取消','EOF':'提前结束','SHUTDOWN':'退出/排空信号'}
+                    clusters=causes.get('error_clusters',[])
+                    if clusters:
+                        body += '<h4>该Key的故障簇线索</h4>'
+                        body += daily.table([{'北京时间':stamp(c['start']).astimezone(TZ).strftime('%H:%M:%S')+'—'+stamp(c['end']).astimezone(TZ).strftime('%H:%M:%S'),
+                            '实际错误':c['error_rows'],'同期账单候选':c['contextual_bill_rows'],
+                            '原因标签':'、'.join(tags.get(t,t)+' '+str(n) for t,n in c['cause_tags'].items()) or '见错误尝试状态码',
+                            '错误型号分布':daily.dump(c['error_models']),
+                            '型号数量吻合':'是（汇总证据）' if c['aggregate_model_counts_equal'] else '否'} for c in clusters])
+                        body += '<p>故障簇按本站原始错误建立；同期账单仍为候选，数量吻合不证明逐笔关联或重复扣款。</p>'
                 continue
             reasons = {"COMPONENT_SUM_MISMATCH": "账单分项与基础合计不一致", "FREE_TIER_PRICE_UNVERIFIED": "缺少可复算的普通档单价",
                        "BILLING_FIELDS_MISSING": "账单计费字段不完整", "TOKEN_DIFFERENCE": "账单与本站Token不一致",
@@ -734,7 +772,7 @@ def execute(args):
             pending = output / ".upstream-pending.json"
             checkpoint = output / (day + window_suffix + "-采集检查点.jsonl")
             resume = []
-            if retry_unverified and source_bills and source_bills.get("start") == start and source_bills.get("end") == end:
+            if not args.refresh and source_bills and source_bills.get("start") == start and source_bills.get("end") == end:
                 resume.extend([p for p in source_bills["providers"] if p["status"] == "collected"])
             if checkpoint.is_file():
                 lines = checkpoint.read_text().splitlines()
@@ -791,6 +829,9 @@ def execute(args):
             'key_id':q['key_id'],'model':q['model'],'status':q['status'],
             'currency':q['currency'],'expected_cost':None,'overcharge_confirmed':False,'exact_unmatched_bill':False,**bill}
             for q in followthrough.get('quantity_reviews',[]) for bill in q.get('bills',[])])
+        daily.csv_write(dest / 'root-causes.csv',[{'supplier':q['name'],'origin':q['origin'],
+            'key_id':q['key_id'],'model':q['model'],'net_key_count_difference':q.get('net_key_count_difference'),**row}
+            for q in followthrough.get('quantity_reviews',[]) for row in q.get('root_cause_analysis',{}).get('rows',[])])
         atomic_json(dest / "stability.json", {key: errors[key] for key in ("stability", "image_specialist")})
         atomic_json(dest / "summary.json", {k: v for k, v in result.items() if k not in ("matches", "findings")})
         atomic_json(dest / "findings.json", result["findings"])

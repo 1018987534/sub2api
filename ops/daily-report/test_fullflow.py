@@ -336,3 +336,104 @@ class FocusedResidualContinuationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class ModelAndCauseTests(unittest.TestCase):
+    def test_sent_model_removes_false_residual_not_exact_identity(self):
+        c=context([local(model='requested',upstream_model='billed')])
+        counts,links=f.analyze_counts(c,envelope([bill(model='billed')]),identity(),[])
+        self.assertEqual(counts[0]['residual_upstream'],[])
+        self.assertEqual(counts[0]['model_alignment_additional_common_rows'],1)
+        self.assertEqual(counts[0]['model_transformations'][0]['requested_model'],'requested')
+        self.assertEqual(links,[])
+
+    def test_observed_upstream_conversion_requires_saved_mismatch(self):
+        row=local(model='requested',upstream_model='sent',upstream_response_model='billed',upstream_model_mismatch=True)
+        self.assertEqual(f.metering_model(row),'billed')
+        row['upstream_model_mismatch']=False
+        self.assertEqual(f.metering_model(row),'sent')
+
+    def test_alias_does_not_bleed_into_another_account_or_raw_bill(self):
+        c=context([local(model='requested')])
+        counts,_=f.analyze_counts(c,envelope([bill(model='billed',upstream_model='requested')]),identity(),[])
+        self.assertEqual(counts[0]['aggregate_signature_common_rows'],0)
+        self.assertEqual(counts[0]['status'],'requires_causal_evidence')
+
+    def test_model_alignment_never_hides_nonzero_charge_or_token_difference(self):
+        c=context([local(upstream_model='billed')])
+        counts,_=f.analyze_counts(c,envelope([bill(model='billed',output_tokens=99)]),identity(),[])
+        self.assertEqual(len(counts[0]['residual_upstream']),1)
+
+    def test_contextual_error_is_not_an_exact_join_or_refund(self):
+        c=context();c['errors']=[{'id':91,'account_id':7,'model':'model','request_id':'different',
+            'created_at':'2026-12-13T10:00:00+08:00','diagnostic_tags':['STREAM_INCOMPLETE']}]
+        count={'production_accounts':[7],'residual_upstream':[bill(duration_ms=1000)],'residual_local':[], 'residual_error_links':[]}
+        cause=f.residual_causes(count,c,{})['rows'][0]
+        self.assertEqual(cause['category'],'error_or_retry_candidate')
+        self.assertFalse(cause['overcharge_confirmed']);self.assertIsNone(cause['difference'])
+        self.assertEqual(cause['attribution'],'context_only_not_exact_bill_attribution')
+        self.assertIsNone(cause['exact_error_id'])
+
+    def test_other_account_or_model_is_not_a_cause_candidate(self):
+        c=context();c['errors']=[{'id':91,'account_id':8,'model':'model','created_at':'2026-12-13T10:00:00+08:00'}]
+        count={'production_accounts':[7],'residual_upstream':[bill(duration_ms=1000)],'residual_local':[]}
+        self.assertEqual(f.residual_causes(count,c,{})['rows'][0]['category'],'unexplained')
+
+    def test_background_probe_is_only_context_until_request_id_proves_it(self):
+        count={'production_accounts':[7],'residual_upstream':[bill(duration_ms=1000)],'residual_local':[]}
+        host={'non_usage_activities':[{'rows':[{'id':1,'account_id':7,'model':'model',
+            'started_at':'2026-12-13T09:59:59+08:00','finished_at':'2026-12-13T10:00:01+08:00'}]}]}
+        cause=f.residual_causes(count,context(),host)['rows'][0]
+        self.assertEqual(cause['category'],'background_activity_candidate')
+        self.assertFalse(cause['overcharge_confirmed'])
+
+    def test_causal_error_raw_text_stays_host_local(self):
+        import fullflow_remote as remote
+        rows=remote.causal_error_rows(lambda q:json.dumps({'id':1,'_body':'PRIVATE stream_failed_after_output connection reset'}),'START','END','7')
+        self.assertNotIn('PRIVATE',json.dumps(rows));self.assertNotIn('_body',rows[0])
+        self.assertIn('CONNECTION_RESET',rows[0]['cause_tags'])
+
+    def test_billed_key_without_successful_usage_is_still_checked(self):
+        c=context();c['usage']=[]
+        ids=identity();ids[0]['usage_rows']=0
+        counts,_=f.analyze_counts(c,envelope(),ids,[])
+        self.assertEqual(counts[0]['local_rows'],0)
+        self.assertEqual(counts[0]['difference'],1)
+        self.assertEqual(len(counts[0]['residual_upstream']),1)
+
+    def test_manual_test_route_body_query_and_other_account_are_not_exported(self):
+        import fullflow_remote as remote
+        at=f.instant('2026-12-13T10:00:00+08:00')
+        e={'path':'/api/v1/admin/accounts/7/test?private=SECRET','method':'POST','latency_ms':1000,
+            'request_id':'req_test','requested_model':'model','prompt':'SECRET','authorization':'SECRET'}
+        row=remote.manual_test_activity(e,at,{7})
+        self.assertEqual(row['account_id'],7);self.assertEqual(row['model'],'model')
+        self.assertNotIn('SECRET',json.dumps(row))
+        self.assertIsNone(remote.manual_test_activity(e,at,{8}))
+
+    def test_cluster_equality_remains_aggregate_not_exact_attribution(self):
+        c=context();c['errors']=[{'id':91,'account_id':7,'model':'model','created_at':'2026-12-13T10:00:00+08:00'}]
+        count={'production_accounts':[7],'residual_upstream':[bill(duration_ms=1000)],'residual_local':[]}
+        cluster=f.residual_causes(count,c,{})['error_clusters'][0]
+        self.assertTrue(cluster['aggregate_model_counts_equal']);self.assertFalse(cluster['exact_bill_attribution'])
+
+    def test_supplier_can_bill_received_alias_despite_different_response_model(self):
+        c=context([local(model='alias',upstream_model=None,upstream_response_model='underlying',upstream_model_mismatch=True)])
+        counts,_=f.analyze_counts(c,envelope([bill(model='alias')]),identity(),[])
+        self.assertEqual(counts[0]['residual_upstream'],[])
+        self.assertEqual(counts[0]['aggregate_signature_common_rows'],1)
+        self.assertEqual(counts[0]['model_transformations'][0]['comparison_model'],'alias')
+
+    def test_strict_model_match_has_priority_over_another_rows_alias_candidate(self):
+        rows=[local(1,model='a',upstream_model='b'),local(2,model='b')]
+        counts,_=f.analyze_counts(context(rows),envelope([bill(model='b')]),identity(),[])
+        self.assertEqual(counts[0]['residual_local'][0]['id'],1)
+        self.assertEqual(counts[0]['aggregate_signature_common_rows'],1)
+
+    def test_new_supplier_bill_identifiers_invalidate_historical_trace_cache(self):
+        c=context();b=envelope();before=f.host_cache_fingerprint(c,b)
+        added=deepcopy(b);added['providers'][0]['rows'].append(bill(2,request_id='client:new-supplier-request'))
+        self.assertNotEqual(f.host_cache_fingerprint(c,added),before)
+        self.assertEqual(f.host_cache_fingerprint(c,envelope()),before)
+        added['providers'][0]['rows'].reverse()
+        ordered=deepcopy(added);ordered['providers'][0]['rows'].reverse()
+        self.assertEqual(f.host_cache_fingerprint(c,added),f.host_cache_fingerprint(c,ordered))

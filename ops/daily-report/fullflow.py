@@ -106,7 +106,7 @@ def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=
         'account_ids': [a['id'] for a in current['accounts'] if a.get('type') == 'apikey'],
         'request_ids': []}
     params['request_filter']=request_filter(alias(r.get('request_id')) for p in bills['providers'] for r in p.get('rows',[]))
-    remaining=Counter(signature(r) for p in bills['providers'] for r in p.get('rows',[]))-Counter(signature(r) for r in current['usage'])
+    remaining=Counter(signature(r) for p in bills['providers'] for r in p.get('rows',[]))-Counter(signature(r, local=True) for r in current['usage'])
     for provider in bills['providers']:
         for row in provider.get('rows',[]):
             sig=signature(row)
@@ -145,9 +145,41 @@ def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=
     return metadata
 
 
-def signature(row):
+def metering_model(row):
+    """Use recorded per-request model evidence, never a global alias exception.
+
+    Sent model and observed response model are distinct. A confirmed response
+    mismatch can explain a supplier-side conversion but is not model identity
+    proof, exact bill attribution, or permission to skip the bill's price check.
+    """
+    if row.get('upstream_model_mismatch') is True and row.get('upstream_response_model'):
+        return row['upstream_response_model']
+    return row.get('upstream_model') or row.get('model')
+
+
+def signature(row, *, local=False):
     # A multiset calculation is diagnostic only. It NEVER establishes a request link.
-    return (row.get('model'), *(int(row.get(k) or 0) for k in TOKENS), int(row.get('image_count') or 0))
+    return (metering_model(row) if local else row.get('model'), *(int(row.get(k) or 0) for k in TOKENS), int(row.get('image_count') or 0))
+
+
+def align_model_signatures(local, supplier):
+    """Keep exact billed-model matches first, then per-request sent/response evidence.
+
+    Suppliers may bill by the received alias even when their response names a
+    different model. Do not destroy an existing strict match by forcing the
+    response name. Every supplier signature is consumed at most once, per Key.
+    """
+    remaining=Counter(signature(r) for r in supplier)
+    selected={}
+    for stage in range(3):
+        for i,row in enumerate(local):
+            if i in selected:continue
+            model=row.get('model') if stage==0 else row.get('upstream_model') if stage==1 else row.get('upstream_response_model') if row.get('upstream_model_mismatch') is True else None
+            if not model:continue
+            candidate=(model,*signature(row)[1:])
+            if remaining[candidate]>0:
+                selected[i]=candidate;remaining[candidate]-=1
+    return {id(row):selected.get(i,signature(row,local=True)) for i,row in enumerate(local)}
 
 
 def zero_free(row):
@@ -155,7 +187,8 @@ def zero_free(row):
 
 
 def safe_row(row):
-    fields = ('id', 'account_id', 'request_id', 'upstream_request_id', 'created_at', 'model',
+    fields = ('id', 'account_id', 'request_id', 'upstream_request_id', 'created_at', 'model', 'requested_model', 'upstream_model',
+        'upstream_response_model', 'upstream_model_mismatch', 'model_mapping_chain',
         *TOKENS, 'image_count', 'actual_cost', 'total_cost', 'duration_ms', 'status_code')
     return {k: row[k] for k in fields if k in row}
 
@@ -225,28 +258,33 @@ def exact_links(local, bills, traces):
 
 def analyze_counts(current, bills, identities, traces):
     groups = defaultdict(list)
+    billed={(p['origin'],p.get('account_ref'),r.get('api_key_id')) for p in bills['providers'] for r in p.get('rows',[])}
     for a in identities:
-        if not a['usage_rows'] or a['match'] not in ('exact_origin_key', 'registered_gateway_key'): continue
-        k = a['upstream'][0]; groups[(k['origin'], k['account_ref'], k['key_id'])].append(a['account_id'])
+        if a['match'] not in ('exact_origin_key', 'registered_gateway_key'): continue
+        k = a['upstream'][0]
+        if a['usage_rows'] or (k['origin'],k['account_ref'],k['key_id']) in billed:
+            groups[(k['origin'], k['account_ref'], k['key_id'])].append(a['account_id'])
     result, all_exact = [], []
     for (o, ref, key), accounts in sorted(groups.items()):
         local = [r for r in current['usage'] if r['account_id'] in accounts]
         supplier = [r for p in bills['providers'] if p['origin'] == o and p.get('account_ref') == ref for r in p.get('rows', []) if r.get('api_key_id') == key]
         zeros = [r for r in local if zero_free(r)]
-        lc, bc = Counter(map(signature, local)), Counter(map(signature, supplier))
+        raw_lc = Counter(map(signature, local))
+        model_signatures=align_model_signatures(local,supplier)
+        lc, bc = Counter(model_signatures[id(r)] for r in local), Counter(map(signature, supplier))
         left_l, left_b = lc-bc, bc-lc
-        def residual(rows, counts):
+        def residual(rows, counts, *, local=False):
             remaining = counts.copy(); out = []
             for r in rows:
-                s = signature(r)
+                s = model_signatures[id(r)] if local else signature(r)
                 if remaining[s] > 0: out.append(safe_row(r)); remaining[s] -= 1
             return out
-        extra_local, extra_bills = residual(local, left_l), residual(supplier, left_b)
+        extra_local, extra_bills = residual(local, left_l, local=True), residual(supplier, left_b)
         exact, unknown = exact_links(local, supplier, traces)
         all_exact.extend({**m, 'origin': o, 'account_ref': ref, 'key_id': key} for m in exact)
         nonzero_local = [r for r in local if not zero_free(r)]
-        zero_explains = bool(zeros) and len(local)-len(supplier) == len(zeros) and Counter(map(signature, nonzero_local)) == bc
-        status = 'zero_cost_zero_metering_records' if zero_explains else 'counts_equal' if len(local)==len(supplier) else 'requires_causal_evidence'
+        zero_explains = bool(zeros) and len(local)-len(supplier) == len(zeros) and Counter(model_signatures[id(r)] for r in nonzero_local) == bc
+        status = 'zero_cost_zero_metering_records' if zero_explains else 'counts_equal' if not extra_local and not extra_bills else 'requires_causal_evidence'
         terminal_errors = [e for e in current.get('errors', []) if e.get('account_id') in accounts]
         error_candidates=[]
         for error in current.get('errors',[]):
@@ -259,12 +297,85 @@ def analyze_counts(current, bills, identities, traces):
             'zero_cost_records': [safe_row(r) for r in zeros] if zero_explains else [],
             'exactly_linked_bills': len(exact), 'unlinked_bills': len(unknown),
             'aggregate_signature_common_rows': sum((lc & bc).values()),
+            'raw_model_signature_common_rows': sum((raw_lc & bc).values()),
+            'model_alignment_additional_common_rows': sum((lc & bc).values())-sum((raw_lc & bc).values()),
+            'model_transformations': [{'requested_model': req, 'sent_model': sent,
+                'response_model': response, 'comparison_model': compared, 'rows': n,
+                'recorded_response_mismatch':mismatch,
+                'conversion_type':'upstream_response_model_change' if mismatch and response and response!=sent else 'local_model_mapping',
+                'evidence': 'persisted_per_request_model_fields', 'exact_bill_attribution': False}
+                for (req,sent,response,compared,mismatch),n in sorted(Counter(
+                    (r.get('requested_model') or r.get('model'), r.get('upstream_model') or r.get('model'),
+                     r.get('upstream_response_model') or '', model_signatures[id(r)][0],r.get('upstream_model_mismatch') is True)
+                    for r in local if metering_model(r)!=r.get('model') or r.get('upstream_model_mismatch') is True).items())],
             'residual_local': extra_local, 'residual_upstream': extra_bills,
             'residual_error_links':[{**{k:v for k,v in link.items() if k!='local_usage_id'},'local_error_id':link['local_usage_id']} for link in error_links],
             'error_distribution': dict(Counter(str((e.get('error_type'), e.get('upstream_status_code'))) for e in terminal_errors)),
             'interpretation': 'Token/model/image multisets explain count differences only; not exact request attribution, actual balance debit or proof of overcharge.'}
         result.append(row)
     return result, all_exact
+
+
+def residual_causes(count, current, host):
+    """Explain error/background clusters without promoting proximity to a join."""
+    accounts = set(count['production_accounts'])
+    tagged = {r['id']: r for r in host.get('causal_errors', [])}
+    errors = []
+    for row in current.get('errors', []):
+        if row.get('account_id') in accounts or any(a.get('account_id') in accounts for a in row.get('attempts', [])):
+            errors.append({**row, **tagged.get(row['id'], {})})
+    activities = [r for source in host.get('non_usage_activities', []) for r in source.get('rows', []) if r.get('account_id') in accounts]
+    exact = {r['bill_id']: r['local_error_id'] for r in count.get('residual_error_links', [])}
+    rows = []
+    for bill in count['residual_upstream']:
+        finished = instant(bill['created_at']); duration = int(bill.get('duration_ms') or 0) / 1000
+        candidates = []
+        for error in errors:
+            if (error.get('upstream_model') or error.get('model')) != bill.get('model'): continue
+            delta = (finished - instant(error['created_at'])).total_seconds()
+            # This bounded interval is explicitly contextual, never an exact match.
+            if -max(5, duration) <= delta <= max(5, duration):
+                candidates.append({'error_id': error['id'], 'request_id': error.get('request_id'),
+                    'created_at': error['created_at'], 'status_code': error.get('status_code'),
+                    'upstream_status_code': error.get('upstream_status_code'),
+                    'cause_tags': error.get('cause_tags', error.get('diagnostic_tags', [])),
+                    'attempts': [{k:a[k] for k in ('account_id','kind','upstream_status_code','at_unix_ms') if k in a}
+                        for a in error.get('attempts', []) if a.get('account_id') in accounts]})
+        activity = []
+        for item in activities:
+            if item.get('model') != bill.get('model') or not item.get('started_at'): continue
+            low = instant(item['started_at']); high = instant(item.get('finished_at') or item['started_at'])
+            if low.timestamp()-2 <= finished.timestamp() <= high.timestamp()+2:
+                activity.append({k:item[k] for k in ('source','id','account_id','model','started_at','finished_at','status','outcome') if k in item})
+        category = 'exact_failed_attempt' if bill['id'] in exact else 'background_activity_candidate' if activity else 'error_or_retry_candidate' if candidates else 'unexplained'
+        rows.append({'bill_id':bill['id'], 'model':bill.get('model'), 'charged':bill.get('actual_cost'),
+            'category':category,'exact_error_id':exact.get(bill['id']),
+            'error_candidates':candidates,'background_candidates':activity,
+            'attribution':'exact_request_identifier' if bill['id'] in exact else 'context_only_not_exact_bill_attribution',
+            'overcharge_confirmed':False,'expected':None,'difference':None})
+    selected={e['error_id'] for r in rows for e in r['error_candidates']}
+    selected_errors=sorted((e for e in errors if e['id'] in selected),key=lambda e:instant(e['created_at']))
+    clusters=[]
+    for error in selected_errors:
+        if not clusters or (instant(error['created_at'])-instant(clusters[-1][-1]['created_at'])).total_seconds()>60:
+            clusters.append([])
+        clusters[-1].append(error)
+    cluster_rows=[]
+    for cluster in clusters:
+        ids={e['id'] for e in cluster}
+        bills_in_cluster=[b for b in rows if any(e['error_id'] in ids for e in b['error_candidates'])]
+        local_models=Counter(e.get('upstream_model') or e.get('model') for e in cluster)
+        bill_models=Counter(b['model'] for b in bills_in_cluster)
+        cluster_rows.append({'start':cluster[0]['created_at'],'end':cluster[-1]['created_at'],
+            'error_ids':sorted(ids),'error_models':dict(local_models),'contextual_bill_models':dict(bill_models),
+            'error_rows':len(cluster),'contextual_bill_rows':len(bills_in_cluster),
+            'cause_tags':dict(Counter(t for e in cluster for t in e.get('cause_tags',e.get('diagnostic_tags',[])))),
+            'aggregate_model_counts_equal':local_models==bill_models,
+            'exact_bill_attribution':False})
+    return {'rows':rows,'categories':dict(Counter(r['category'] for r in rows)), 'error_clusters':cluster_rows,
+        'local_residual_rows':len(count['residual_local']),
+        'boundary_crossing_candidates':sum(instant(r['created_at']).timestamp()-int(r.get('duration_ms') or 0)/1000 < instant(current['start']).timestamp() for r in count['residual_upstream']),
+        'interpretation':'Error/background candidates use account, model and a bounded request interval only; they do not prove an exact request join, duplicate debit or refundable overcharge.'}
 
 
 def verify_ledger(check, start, end):
@@ -296,6 +407,17 @@ def verify_ledger(check, start, end):
         'user_api_asset_scan_complete':capability.get('asset_scan_complete',False)}
 
 
+def host_cache_fingerprint(current, bills):
+    # New providers/bills must invalidate a trace whose source-side ID filter
+    # predates them, even when the immutable local usage snapshot is identical.
+    bill_ids=sorted({alias(r.get('request_id')) for p in bills['providers'] for r in p.get('rows',[]) if alias(r.get('request_id'))})
+    return hashlib.sha256((dump({'start':current['start'],'end':current['end'],
+        'ids':[a['id'] for a in current['accounts']],
+        'requests':[(r.get('id'),r.get('request_id')) for r in current['usage']],
+        'supplier_request_ids_sha256':hashlib.sha256(dump(bill_ids).encode()).hexdigest()})+
+        (HERE/'fullflow_remote.py').read_text()).encode()).hexdigest()
+
+
 def complete_followthrough(*, project, current, bills, result, skills, ssh, output, live=True, evidence_input=None):
     output.mkdir(parents=True, exist_ok=True)
     provider_origins={p['origin'] for p in bills['providers']}
@@ -303,7 +425,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
     scoped_ids={a['id'] for a in scoped_accounts}
     current={**current,'accounts':scoped_accounts,
         'usage':[r for r in current['usage'] if r.get('account_id') in scoped_ids],
-        'errors':[r for r in current.get('errors',[]) if r.get('account_id') in scoped_ids]}
+        'errors':[r for r in current.get('errors',[]) if r.get('account_id') in scoped_ids or any(a.get('account_id') in scoped_ids for a in r.get('attempts',[]))]}
     fingerprint = hashlib.sha256((dump({'version':VERSION,'current':current,'bills':bills}) +
         ''.join((HERE/p).read_text() for p in ('fullflow.py','fullflow_remote.py','fullflow_upstream.mjs'))).encode()).hexdigest()
     cache = output/'followthrough.json'
@@ -315,9 +437,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
             if updated.is_file():saved['_updated_bills']=json.loads(updated.read_text())
             return saved
     stages, host, upstream = [], {}, {}
-    host_key=hashlib.sha256((dump({'start':current['start'],'end':current['end'],
-        'ids':[a['id'] for a in current['accounts']],
-        'requests':[(r.get('id'),r.get('request_id')) for r in current['usage']]})+(HERE/'fullflow_remote.py').read_text()).encode()).hexdigest()
+    host_key=host_cache_fingerprint(current,bills)
     upstream_key=hashlib.sha256((dump({'start':current['start'],'end':current['end'],
         'providers':[(p['origin'],p.get('account_ref'),p['status']) for p in bills['providers']]})+
         (HERE/'fullflow_upstream.mjs').read_text()).encode()).hexdigest()
@@ -359,6 +479,9 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         if previous.is_file():
             old=json.loads(previous.read_text())
             sources=[{'origin':r['billing_origin'],'key_id':r['upstream_key_id']} for r in old.get('count_differences',[])]
+        known_origins={x['origin'] for x in sources}
+        sources.extend({'origin':p['origin'],'key_id':r['api_key_id']} for p in bills['providers'] if p['origin'] not in known_origins for r in p.get('rows',[]) if r.get('api_key_id'))
+        sources=list({(s['origin'],s['key_id']):s for s in sources}.values())
         if not sources:
             sources=[{'origin':p['origin'],'key_id':r.get('api_key_id')} for p in bills['providers'] for r in p.get('rows',[]) if r.get('api_key_id')]
             sources=list({(s['origin'],s['key_id']):s for s in sources}.values())
@@ -408,6 +531,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
             counts,exact=analyze_counts(current,updated,identities,host.get('traces',[]))
         else:
             stages.append({'phase':'focused_residual_trace','status':'failed','reason':focused.get('log_coverage',{}).get('reason','focused_trace_failed')})
+    for count in counts:count['root_cause_analysis']=residual_causes(count,current,host)
     trace_complete=host.get('log_coverage',{}).get('status')=='collected'
     quantity_reviews=[]
     brands={p['origin']:p.get('name') for p in bills['providers']}
@@ -421,11 +545,15 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         for model,rows in models.items():
             quantity_reviews.append({'origin':count['origin'],'name':brands.get(count['origin']),
                 'key_id':count['key_id'],'model':model,'rows':len(rows),
+                'net_key_count_difference':count['difference'],
                 'charged':str(sum((Decimal(str(r.get('actual_cost') or 0)) for r in rows),Decimal(0))),
                 'currency':'supplier_credits','expected':None,'difference':None,
                 'status':count['status'],'bills':rows,
                 'residual_selection':'multiset_representatives_not_exact_unmatched_bills',
                 'error_links':count.get('residual_error_links',[]),
+                'root_cause_analysis':{**count['root_cause_analysis'],
+                    'rows':[r for r in count['root_cause_analysis']['rows'] if r['model']==model],
+                    'categories':dict(Counter(r['category'] for r in count['root_cause_analysis']['rows'] if r['model']==model))},
                 'conclusion':'上游账单算式未发现异常；本站缺对应计量，已查保留日志及错误链但没有精确跨站请求号。不能证明属于多扣，也不能判为已对平。'})
     balances=[verify_ledger(c,current['start'],current['end']) for c in upstream.get('checks',[])]
     active=[a for a in identities if a['usage_rows']]
@@ -441,6 +569,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         'balance_checks':balances,'balance_source_evidence':upstream.get('checks',[]),
         'trace_coverage':host.get('log_coverage',{}),'database_request_evidence':host.get('database',{}),
         'trace_schema':host.get('schema',[]),'bill_refresh':refreshed,
+        'causal_error_evidence':host.get('causal_errors',[]),
         'non_usage_activities':host.get('non_usage_activities',[]),'quantity_reviews':quantity_reviews,
         'limits':['No token/time heuristic is used as a request match.','An absent ledger or boundary balance is not treated as successful balance verification.']}
     save(output/'followthrough-evidence.json',evidence)
@@ -452,8 +581,14 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         'identity':{'used_production_records':len(active),'verified_used_records':sum(a['match'] in ('exact_origin_key','registered_gateway_key') for a in active)},
         'counts':{'keys_checked':len(counts),'different_keys':len(discrepancies),
             'zero_metering_explained_keys':sum(c['status']=='zero_cost_zero_metering_records' for c in discrepancies),
+            'model_aligned_additional_common_rows':sum(c['model_alignment_additional_common_rows'] for c in counts),
             'discrepancies':[{k:c[k] for k in ('origin','key_id','production_accounts','local_rows','bill_rows','difference','status','zero_cost_zero_metering_rows','aggregate_signature_common_rows')} for c in discrepancies]},
         'quantity_reviews':quantity_reviews,
+        'root_cause_summary':dict(sum((Counter(c['root_cause_analysis']['categories']) for c in counts),Counter())),
+        'model_transformations':[{**t, 'origin':c['origin'],'key_id':c['key_id'],
+            'production_accounts':c['production_accounts'],
+            'key_additional_common_rows':c['model_alignment_additional_common_rows']}
+            for c in counts for t in c.get('model_transformations',[])],
         'request_matching':{'exact_bill_links':len(exact),'unlinked_bills':sum(c['unlinked_bills'] for c in counts),
             'stored_upstream_request_ids':host.get('database',{}).get('upstream_request_ids'),
             'log_events_checked':host.get('log_coverage',{}).get('exported_events',0)},

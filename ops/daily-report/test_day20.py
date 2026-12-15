@@ -40,7 +40,7 @@ def snapshot(rows=None, errors=None):
     rows, errors = rows or [], errors or []
     return {"schema_version": 1, "date": "2026-12-10", "timezone": "Asia/Shanghai",
             "start": "2026-12-10T00:00:00+08:00", "end": "2026-12-10T20:00:00+08:00",
-            "collected_at": "2026-12-10T20:00:02+08:00", "core_errors_version": 2,
+            "collected_at": "2026-12-10T20:00:02+08:00", "core_errors_version": 2, "model_evidence_version": 1,
             "coverage": {"sql_read_only": "on"}, "db_snapshot": [{"usage_count": len(rows), "error_count": len(errors)}],
             "usage": rows, "errors": errors, "groups": [{"id": 61, "name": "生图专用"}, {"id": 74, "name": "Gemini"}],
             "accounts": [{"id": 5, "type": "apikey", "supplier_id": "1", "base_origin": "https://billing.example"}],
@@ -93,6 +93,12 @@ class Day20Tests(unittest.TestCase):
             p.write_bytes(gzip.compress(json.dumps(snapshot()).encode()))
             with patch.object(audit.daily, "collect_remote", side_effect=AssertionError("cache must be reused")):
                 audit.collect_snapshot(w["date"], Path(tmp), HERE, "HOST", window=w)
+            legacy = snapshot(); legacy.pop("model_evidence_version")
+            p.write_bytes(gzip.compress(json.dumps(legacy).encode()))
+            with patch.object(audit.daily, "collect_remote", return_value=snapshot()) as call:
+                fresh = audit.collect_snapshot(w["date"], Path(tmp), HERE, "HOST", window=w)
+                self.assertEqual(call.call_args.kwargs, {"audit_only": True, "cutoff_hour": 20, "core_errors": True})
+                self.assertEqual(fresh['model_evidence_version'],1)
             old = snapshot(); old["end"] = "2026-12-11T00:00:00+08:00"
             p.write_bytes(gzip.compress(json.dumps(old).encode()))
             with patch.object(audit.daily, "collect_remote", return_value=snapshot()) as call:
