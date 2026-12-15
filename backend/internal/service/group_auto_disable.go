@@ -150,7 +150,9 @@ func (p *groupAutoDisableAccountProber) ProbeGroupAccount(ctx context.Context, g
 			return true, nil
 		}
 		if ctx.Err() != nil {
-			return false, ctx.Err()
+			// RunAvailabilityProbe already reached the upstream. Its timeout is
+			// a failed observation; RunOnce separately rejects parent shutdown.
+			return false, nil
 		}
 		if attempts >= 3 {
 			break

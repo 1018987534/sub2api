@@ -155,3 +155,17 @@ func TestGroupAutoDisableDiscoversUnconfiguredTextModel(t *testing.T) {
 	require.Zero(t, repo.writes.Load())
 	require.Nil(t, a.Credentials["model_mapping"])
 }
+
+func TestGroupAutoDisableUpstreamDeadlineCountsAsFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body); <-r.Context().Done() }))
+	defer server.Close()
+	a := &Account{ID: 89, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": server.URL, "api_protocol": APIProtocolChatCompletions}}
+	repo := &availabilityProbeFixtureRepo{account: a}
+	svc := NewAccountTestService(repo, nil, nil, nil, nil, &availabilityProbeHTTP{server.Client()}, rawChatCompletionsTestConfig(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	ok, err := (&groupAutoDisableAccountProber{tests: svc}).ProbeGroupAccount(ctx, &Group{DefaultMappedModel: "deepseek-flash"}, a)
+	require.NoError(t, err, "an attempted upstream deadline must count toward consecutive failures")
+	require.False(t, ok)
+	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+}
