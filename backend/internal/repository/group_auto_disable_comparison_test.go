@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -39,16 +40,23 @@ func TestGroupAutoDisableComparison(t *testing.T) {
 	g := &service.Group{Name: fmt.Sprintf("auto-disable-comparison-%d", os.Getpid()), Platform: service.PlatformDeepseek, RateMultiplier: 1, Status: service.StatusActive}
 	require.NoError(t, repo.Create(ctx, g))
 	defer func() { _, _ = db.ExecContext(ctx, "DELETE FROM groups WHERE id=$1", g.ID) }()
-	writer, supported := any(repo).(interface {
-		AutoDisableEmptyGroups(context.Context, int64) ([]int64, error)
-	})
+
+	claim := reflect.ValueOf(repo).MethodByName("ClaimAutoDisableChecks")
+	record := reflect.ValueOf(repo).MethodByName("RecordAutoDisableCheck")
+	supported := claim.IsValid() && record.IsValid()
 	run := func() {
 		if supported {
 			for i := 0; i < 3; i++ {
 				_, err := db.ExecContext(ctx, "UPDATE groups SET auto_disable_next_check_at=NULL WHERE id=$1", g.ID)
 				require.NoError(t, err)
-				_, err = writer.AutoDisableEmptyGroups(ctx, g.ID)
-				require.NoError(t, err)
+				result := claim.Call([]reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(g.ID)})
+				require.True(t, result[1].IsNil())
+				checks := result[0]
+				for n := 0; n < checks.Len(); n++ {
+					failed := false
+					out := record.Call([]reflect.Value{reflect.ValueOf(ctx), checks.Index(n), reflect.ValueOf(&failed)})
+					require.True(t, out[1].IsNil())
+				}
 			}
 		}
 	}

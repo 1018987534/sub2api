@@ -26,22 +26,22 @@ func TestAdminGroupAutoDisablePartialUpdateAndReenable(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, g.AutoDisableEnabled)
 	require.False(t, g.ResetAutoDisableCheck)
-	require.Equal(t, []int64{7}, r.checked)
+	require.Empty(t, r.checked, "saving a group must not block on network probes")
 	require.Empty(t, r.calls, "automatic disabling must not change automatic pricing")
 	off := false
 	g, err = s.UpdateGroup(context.Background(), 7, &UpdateGroupInput{AutoDisableEnabled: &off})
 	require.NoError(t, err)
 	require.False(t, g.AutoDisableEnabled)
 	require.True(t, g.ResetAutoDisableCheck)
-	require.Len(t, r.checked, 1)
+	require.Empty(t, r.checked)
 	r.group.Status = "inactive"
 	on := true
 	g, err = s.UpdateGroup(context.Background(), 7, &UpdateGroupInput{AutoDisableEnabled: &on})
 	require.NoError(t, err)
 	require.Equal(t, "inactive", g.Status)
-	require.Len(t, r.checked, 1, "turning on monitoring must not enable the group")
+	require.Empty(t, r.checked, "turning on monitoring must not enable the group")
 	g, err = s.UpdateGroup(context.Background(), 7, &UpdateGroupInput{Status: StatusActive})
 	require.NoError(t, err)
 	require.True(t, g.ResetAutoDisableCheck)
-	require.Len(t, r.checked, 2)
+	require.Empty(t, r.checked)
 }

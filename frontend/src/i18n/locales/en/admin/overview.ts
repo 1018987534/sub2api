@@ -1282,7 +1282,7 @@ export default {
       autoDisable: {
         enable: 'Auto-disable when no accounts are usable',
         badge: 'Auto-disable',
-        hint: 'Off by default. Checks account scheduling state once when enabled, then every 2 hours. If none are usable, retries every 10 seconds and disables only after 3 consecutive failures. Any usable result resets failures. Recovery never re-enables the group; enable it manually.'
+        hint: 'Off by default. Sends real upstream probes when enabled, then every 2 hours (small upstream usage may apply). If none are usable, retries every 10 seconds and disables only after 3 consecutive failures. Any usable result resets failures. Recovery never re-enables the group; enable it manually.'
       },
       autoRate: {
         enable: 'Adjust group multiplier automatically',
