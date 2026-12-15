@@ -926,6 +926,8 @@ export default {
     balanceNotify: {
       title: 'Balance Low Notification',
       description: 'Send email alert when account balance falls below threshold',
+      unavailable: 'Low balance notifications have not been enabled by the administrator',
+      loadFailed: 'Failed to load notification settings. Please try again.',
       enabled: 'Enable Balance Low Notification',
       threshold: 'Custom Threshold',
       thresholdHint: 'Leave empty to use system default',

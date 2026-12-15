@@ -372,6 +372,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/balance-notifications',
+    name: 'BalanceNotifications',
+    component: () => import('@/views/user/BalanceNotificationsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Balance Notifications',
+      titleKey: 'profile.balanceNotify.title',
+      descriptionKey: 'profile.balanceNotify.description'
+    }
+  },
+  {
     path: '/feedback',
     name: 'Feedback',
     component: () => import('@/views/user/FeedbackView.vue'),

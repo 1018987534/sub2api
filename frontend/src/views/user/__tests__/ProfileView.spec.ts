@@ -83,6 +83,7 @@ describe('ProfileView', () => {
           ProfileBalanceNotifyCard: { template: '<div data-testid="profile-balance-notify-card" />' },
           ProfilePasswordForm: { template: '<div data-testid="profile-password-form" />' },
           ProfileTotpCard: { template: '<div data-testid="profile-totp-card" />' },
+          ProfilePasskeyCard: { template: '<div data-testid="profile-passkey-card" />' },
           Icon: true
         }
       }
@@ -95,5 +96,20 @@ describe('ProfileView', () => {
     expect(wrapper.get('[data-testid="profile-shell"]').html()).toContain('profile-info-card')
     expect(wrapper.get('[data-testid="profile-shell"]').html()).toContain('profile-password-form')
     expect(wrapper.get('[data-testid="profile-shell"]').html()).toContain('profile-totp-card')
+    expect(wrapper.find('[data-testid="profile-balance-notify-card"]').exists()).toBe(false)
+  })
+
+  it('keeps notification settings out of the profile even when notifications are enabled', async () => {
+    fetchPublicSettingsMock.mockResolvedValue({ balance_low_notify_enabled: true })
+    const wrapper = mount(ProfileView, {
+      global: { stubs: {
+        AppLayout: { template: '<div><slot /></div>' },
+        ProfileInfoCard: true, ProfilePasswordForm: true, ProfileTotpCard: true, ProfilePasskeyCard: true,
+        ProfileBalanceNotifyCard: { template: '<div data-testid="profile-balance-notify-card" />' }
+      } }
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="profile-balance-notify-card"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })
