@@ -333,6 +333,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		eventShouldFlush = false
 	}
 	sendErrorEvent := func(code, message string) {
+		message = CustomerFacingErrorMessage(message)
+		code = CustomerFacingErrorCode(code)
 		if errorEventSent || clientDisconnected || failureDelivered {
 			return
 		}

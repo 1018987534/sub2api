@@ -40,6 +40,7 @@ func isOpenAIDeterministicClientError(statusCode int) bool {
 // prompt that does not fit the model's context window, so clients can tell it
 // apart from other rejected requests (for example to compact and resend).
 func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, message string) {
+	message = CustomerFacingErrorMessage(message)
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    "invalid_request_error",
@@ -52,10 +53,10 @@ func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, messa
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
 	errorPayload := gin.H{"type": openAIUpstreamClientErrorFallbackType}
 	if errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String()); errType != "" {
-		errorPayload["type"] = errType
+		errorPayload["type"] = CustomerFacingErrorType(errType)
 	}
 	if code := strings.TrimSpace(extractUpstreamErrorCode(body)); code != "" {
-		errorPayload["code"] = code
+		errorPayload["code"] = CustomerFacingErrorCode(code)
 	}
 	if param := strings.TrimSpace(gjson.GetBytes(body, "error.param").String()); param != "" {
 		errorPayload["param"] = param
@@ -64,7 +65,7 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 	if message == "" {
 		message = openAIUpstreamClientErrorFallbackMessage
 	}
-	errorPayload["message"] = message
+	errorPayload["message"] = CustomerFacingErrorMessage(message)
 
 	c.JSON(statusCode, gin.H{"error": errorPayload})
 }

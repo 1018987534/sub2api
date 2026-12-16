@@ -662,6 +662,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 // responsesErrorResponse writes an error in OpenAI Responses API format.
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
+	message = service.CustomerFacingErrorMessage(message)
+	code = service.CustomerFacingErrorCode(code)
+
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    code,

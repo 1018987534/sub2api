@@ -2005,6 +2005,9 @@ func resolveOpenAIMessagesMetadataSession(c *gin.Context, sessionHash, promptCac
 
 // anthropicErrorResponse writes an error in Anthropic Messages API format.
 func (h *OpenAIGatewayHandler) anthropicErrorResponse(c *gin.Context, status int, errType, message string) {
+	message = service.CustomerFacingErrorMessage(message)
+	errType = service.CustomerFacingErrorType(errType)
+
 	c.JSON(status, gin.H{
 		"type": "error",
 		"error": gin.H{
@@ -2017,6 +2020,9 @@ func (h *OpenAIGatewayHandler) anthropicErrorResponse(c *gin.Context, status int
 // anthropicStreamingAwareError handles errors that may occur during streaming,
 // using Anthropic SSE error format.
 func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, status int, errType, message string, streamStarted bool) {
+	message = service.CustomerFacingErrorMessage(message)
+	errType = service.CustomerFacingErrorType(errType)
+
 	if streamStarted {
 		flusher, ok := c.Writer.(http.Flusher)
 		if ok {
@@ -4575,6 +4581,14 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 	streamStarted bool,
 	countTowardsSLA bool,
 ) {
+	rawErrType := errType
+	rawMessage := message
+	rawCode := code
+
+	message = service.CustomerFacingErrorMessage(message)
+	errType = service.CustomerFacingErrorType(errType)
+	code = service.CustomerFacingErrorCode(code)
+
 	// body-signal compact 心跳可能已把响应头提交为 200：先停心跳（建立
 	// happens-before，接管 ResponseWriter），并升级为流内错误处理。
 	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
@@ -4582,9 +4596,9 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 	}
 	if streamStarted {
 		if countTowardsSLA {
-			service.MarkOpsStreamFailure(c, errType, code, message, status)
+			service.MarkOpsStreamFailure(c, rawErrType, rawCode, rawMessage, status)
 		} else {
-			service.MarkOpsStreamError(c, errType, message, status)
+			service.MarkOpsStreamError(c, rawErrType, rawMessage, status)
 		}
 		// /v1/responses 的严格 SDK（Codex CLI）要求终止事件必须属于
 		// response.completed/failed/incomplete/cancelled 集合。
@@ -4604,7 +4618,7 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 			}
 			payload, err := json.Marshal(gin.H{"error": errorObject})
 			if err != nil {
-				payload = []byte(`{"error":{"type":"upstream_error","message":"Upstream request failed"}}`)
+				payload = []byte(`{"error":{"type":"api_error","message":"Request failed"}}`)
 			}
 			errorEvent := "event: error\ndata: " + string(payload) + "\n\n"
 			if _, err := fmt.Fprint(c.Writer, errorEvent); err != nil {
@@ -4862,6 +4876,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIWSUserSlot(ctx context.Context, subj
 }
 
 func closeOpenAIClientWS(conn *coderws.Conn, status coderws.StatusCode, reason string) {
+	reason = service.CustomerFacingErrorMessage(reason)
 	if conn == nil {
 		return
 	}

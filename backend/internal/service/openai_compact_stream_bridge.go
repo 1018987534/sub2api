@@ -110,6 +110,9 @@ func writeOpenAICompactSSEFailure(c *gin.Context, statusCode int, errorBody []by
 // 不被识别，会退化为 "stream closed before response.completed" 盲重连）。
 // 同时标记流内错误，保证挂在 200 流上的失败仍进入 ops 错误看板。
 func writeOpenAICompactSSEFailureMessage(c *gin.Context, statusCode int, errType, message string) {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	writeOpenAICompactSSEFailureEvent(c, statusCode, errType, errType, message)
 }
 
@@ -123,6 +126,9 @@ func writeOpenAICompactSSEFailureMessage(c *gin.Context, statusCode int, errType
 // Codex 把它们判为致命错误并直接终止会话，所有写 response.failed 的路径都改写为
 // 可重试的 openAICapacityShedRetryableClientCode（见该常量注释）。
 func writeOpenAICompactSSEFailureWithCode(c *gin.Context, statusCode int, code, message string) {
+	message = CustomerFacingErrorMessage(message)
+	code = CustomerFacingErrorCode(code)
+
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "":
 		code = "upstream_error"

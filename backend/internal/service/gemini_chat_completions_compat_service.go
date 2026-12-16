@@ -78,6 +78,9 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 }
 
 func (s *GeminiMessagesCompatService) writeGeminiOpenAIError(c *gin.Context, protocol geminiOpenAIProtocol, status int, errType, message string) error {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	if protocol == geminiOpenAIProtocolResponses {
 		return s.writeGeminiResponsesError(c, status, errType, errType, "", message)
 	}
@@ -1081,6 +1084,9 @@ func (s *GeminiMessagesCompatService) writeGeminiOpenAIMappedError(
 }
 
 func (s *GeminiMessagesCompatService) writeChatCompletionsError(c *gin.Context, status int, errType, message string) error {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,

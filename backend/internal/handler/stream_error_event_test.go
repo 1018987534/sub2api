@@ -181,11 +181,11 @@ func TestOpenAIHandleStreamingAwareError_ResponsesStreamingJSONEscaping(t *testi
 		errType string
 		message string
 	}{
-		{"双引号", "server_error", `upstream returned "invalid" response`},
-		{"反斜杠", "server_error", `path C:\Users\test\file.txt not found`},
+		{"双引号", "server_error", `request contains "invalid" value`},
+		{"反斜杠", "server_error", `path C:\Users\test\file not found`},
 		{"双引号+反斜杠", "upstream_error", `error parsing "key\value": unexpected token`},
 		{"换行与制表", "server_error", "line1\nline2\ttab"},
-		{"普通", "upstream_error", "Upstream service temporarily unavailable"},
+		{"普通", "upstream_error", "Service temporarily unavailable"},
 	}
 
 	for _, tc := range cases {
@@ -218,8 +218,8 @@ func TestGatewayHandleStreamingAwareError_ResponsesStreamingEmitsResponseFailed(
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "upstream gone", true)
 
 	_, errObj := parseResponsesFailedSSE(t, w.Body.String())
-	assert.Equal(t, "upstream_error", errObj["code"])
-	assert.Equal(t, "upstream gone", errObj["message"])
+	assert.Equal(t, "server_error", errObj["code"])
+	assert.Equal(t, "The service could not complete this request. Please try again later.", errObj["message"])
 }
 
 func TestGatewayAdmissionError_SynchronousIncludesGatewayCode(t *testing.T) {

@@ -656,6 +656,9 @@ func mergeCollectedPartsToResponse(response map[string]any, collectedParts []map
 const antigravityStatusClientClosed = 499
 
 func (s *AntigravityGatewayService) writeClaudeError(c *gin.Context, status int, errType, message string) error {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"type":  "error",
@@ -750,6 +753,8 @@ func (s *AntigravityGatewayService) writeMappedClaudeError(c *gin.Context, accou
 }
 
 func (s *AntigravityGatewayService) writeGoogleError(c *gin.Context, status int, message string) error {
+	message = CustomerFacingErrorMessage(message)
+
 	MarkResponseCommitted(c)
 	statusStr := "UNKNOWN"
 	switch status {

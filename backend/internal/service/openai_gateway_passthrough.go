@@ -862,6 +862,8 @@ func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, up
 // writeOpenAIPassthroughErrorEnvelope 以本地 JSON 信封 + 净化后的头策略写出
 // 错误响应；message 由调用方决定（净化通用文案或脱敏后的上游消息）。
 func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, upstreamHeaders http.Header, message string) {
+	message = CustomerFacingErrorMessage(message)
+
 	if c == nil {
 		return
 	}
@@ -922,7 +924,7 @@ func sanitizeOpenAIPassthroughClientErrorText(account *Account, text string) str
 	if host == "" {
 		return sanitized
 	}
-	return replaceCaseInsensitive(sanitized, host, "[upstream]")
+	return replaceCaseInsensitive(sanitized, host, "[service]")
 }
 
 // replaceCaseInsensitive 把 input 中所有大小写不敏感匹配 target 的片段替换为
@@ -1006,10 +1008,10 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	if errType == "" {
 		errType = "upstream_error"
 	}
-	errorPayload := gin.H{"type": errType}
+	errorPayload := gin.H{"type": CustomerFacingErrorType(errType)}
 	code := openAIPassthroughClientErrorCode(account, body)
 	if code != "" {
-		errorPayload["code"] = code
+		errorPayload["code"] = CustomerFacingErrorCode(code)
 	}
 	if param := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.param")); param != "" {
 		errorPayload["param"] = param
@@ -1021,7 +1023,7 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	if message == "" {
 		message = "Upstream request failed"
 	}
-	errorPayload["message"] = message
+	errorPayload["message"] = CustomerFacingErrorMessage(message)
 
 	// compact 心跳已把响应头提交为 200 时，错误只能以 response.failed 终止事件
 	// 回传。通用桥接会把 code 固定为 upstream_error，这里直接带上结构化 code，
@@ -1854,7 +1856,7 @@ func openAIStreamFailedEventPassthroughBody(payload []byte, failedMessage string
 		errorPayload["type"] = errType
 	}
 	if code := strings.TrimSpace(gjson.Get(responseError.Raw, "code").String()); code != "" {
-		errorPayload["code"] = code
+		errorPayload["code"] = CustomerFacingErrorCode(code)
 	}
 	if param := strings.TrimSpace(gjson.Get(responseError.Raw, "param").String()); param != "" {
 		errorPayload["param"] = param
@@ -1864,7 +1866,7 @@ func openAIStreamFailedEventPassthroughBody(payload []byte, failedMessage string
 		message = strings.TrimSpace(failedMessage)
 	}
 	if message != "" {
-		errorPayload["message"] = message
+		errorPayload["message"] = CustomerFacingErrorMessage(message)
 	}
 	if len(errorPayload) == 0 {
 		return payload

@@ -113,7 +113,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentRedactsUp
 		require.NotContains(t, body, "secret-upstream.example")
 		require.NotContains(t, body, "secret123")
 		require.NotContains(t, body, "sk-test-secret-key")
-		require.Contains(t, gjson.Get(body, "error.message").String(), "[upstream]")
+		require.Contains(t, gjson.Get(body, "error.message").String(), "[service]")
 		require.Contains(t, gjson.Get(body, "error.message").String(), "[redacted]")
 	})
 
@@ -381,24 +381,24 @@ func TestReplaceCaseInsensitive_ByteLengthChangingCaseFolding(t *testing.T) {
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
 			var out string
-			require.NotPanics(t, func() { out = replaceCaseInsensitive(input, host, "[upstream]") })
+			require.NotPanics(t, func() { out = replaceCaseInsensitive(input, host, "[service]") })
 			require.NotContains(t, strings.ToLower(out), host)
-			require.Contains(t, out, "[upstream]")
+			require.Contains(t, out, "[service]")
 			// 主机名以外的字节必须原样保留。
 			require.Equal(t,
-				strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(input, "h.example", "[upstream]"), "H.Example", "[upstream]"), "H.EXAMPLE", "[upstream]"),
+				strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(input, "h.example", "[service]"), "H.Example", "[service]"), "H.EXAMPLE", "[service]"),
 				out,
 			)
 		})
 	}
 
-	require.Equal(t, "no match here", replaceCaseInsensitive("no match here", host, "[upstream]"))
-	require.Equal(t, "", replaceCaseInsensitive("", host, "[upstream]"))
-	require.Equal(t, "text", replaceCaseInsensitive("text", "", "[upstream]"))
+	require.Equal(t, "no match here", replaceCaseInsensitive("no match here", host, "[service]"))
+	require.Equal(t, "", replaceCaseInsensitive("", host, "[service]"))
+	require.Equal(t, "text", replaceCaseInsensitive("text", "", "[service]"))
 	// 正则元字符按字面量匹配，"." 不得匹配任意字符。
-	require.Equal(t, "hxexample", replaceCaseInsensitive("hxexample", host, "[upstream]"))
+	require.Equal(t, "hxexample", replaceCaseInsensitive("hxexample", host, "[service]"))
 	// target 无法编译时宁可丢弃整段文本。
-	require.Equal(t, "", replaceCaseInsensitive("text \xff here", "\xff", "[upstream]"))
+	require.Equal(t, "", replaceCaseInsensitive("text \xff here", "\xff", "[service]"))
 }
 
 func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *testing.T) {
@@ -420,7 +420,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 				require.Equal(t, http.StatusBadRequest, rec.Code)
 				body := rec.Body.String()
 				require.NotContains(t, strings.ToLower(body), "h.example")
-				require.Contains(t, gjson.Get(body, "error.message").String(), "[upstream]")
+				require.Contains(t, gjson.Get(body, "error.message").String(), "[service]")
 				require.Equal(t, "context_length_exceeded", gjson.Get(body, "error.code").String())
 			})
 		}
@@ -488,7 +488,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		body := rec.Body.String()
 		require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
-		require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
+		require.Equal(t, "The service could not complete this request. Please try again later.", gjson.Get(body, "error.message").String())
 		require.False(t, gjson.Get(body, "error.code").Exists())
 		require.False(t, gjson.Get(body, "error.param").Exists())
 		require.NotContains(t, body, "secret-upstream.example")
