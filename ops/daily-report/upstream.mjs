@@ -101,7 +101,7 @@ async function exactVaultLogin(vault,origin,account,callback){
     await callback({username:account,password:values[0]});return{usable:true,matches:rows.length};
   },{scope:{kind:'login',origin,account}});
 }
-export async function getSession({origin,account,adapter,store,vault,httpCall=http,interactiveRequired=false,loginHints={}}){
+export async function getSession({origin,account,adapter,store,vault,httpCall=http,interactiveRequired=false,loginHints={},forceRefresh=false}){
   const id=store.identity(origin,account,adapter),release=store.lock(id);
   const state={cache:'missing',access:'missing',refresh:'not_attempted',login:'not_attempted',
     captcha_configured:Boolean(loginHints.captcha_configured),agreement_configured:Boolean(loginHints.agreement_configured)};
@@ -113,8 +113,11 @@ export async function getSession({origin,account,adapter,store,vault,httpCall=ht
     };
     if(saved){
       state.cache='present';
-      try{verify(saved);state.access='valid';return{session:saved,action:'reused',auth_state:state};}
-      catch(e){state.access=e.message==='AUTH_EXPIRED'?'expired':'verification_failed';if(e.message!=='AUTH_EXPIRED')throw e;}
+      if(forceRefresh)state.access='expired';
+      else{
+        try{verify(saved);state.access='valid';return{session:saved,action:'reused',auth_state:state};}
+        catch(e){state.access=e.message==='AUTH_EXPIRED'?'expired':'verification_failed';if(e.message!=='AUTH_EXPIRED')throw e;}
+      }
       if(adapter==='sub2api'&&saved.refresh_token){
         state.refresh='attempted';
         try{
@@ -230,7 +233,7 @@ export async function collectProviders(input,{vault,store=new SessionStore(),cal
           const{session,action,auth_state}=await getSession({origin,account,adapter,store,vault,httpCall:call,loginHints});
           const index=results.length;
           results.push({...provider,adapter,account_ref:ref,status:'session_ready',session_action:action,auth_state,rows:[]});
-          plans.push({index,origin,adapter,session,status});
+          plans.push({index,origin,adapter,session,status,account,loginHints});
         }catch(e){results.push({...provider,adapter,account_ref:ref,status:'unverified',reason:e instanceof SafeError?e.message:'CREDENTIAL_FLOW_FAILED',auth_state:e.auth_state??null,rows:[]});}
       }
     }catch(e){results.push({...provider,status:'unverified',reason:e instanceof SafeError?e.message:'CREDENTIAL_FLOW_FAILED',rows:[]});}
@@ -238,11 +241,27 @@ export async function collectProviders(input,{vault,store=new SessionStore(),cal
   }
   for(const provider of input.providers){
     for(const plan of plans.filter(x=>x.origin===provider.origin)){
-      const {index,origin,adapter,session,status}=plan;
+      const {index,origin,adapter,status,account,loginHints}=plan;
+      let {session}=plan;
+      const readBills=()=>adapter==='sub2api'?readSub2(origin,session,input.start,input.end,call):readNewApi(origin,session,input.start,input.end,status,call);
       try{
-        const bill=adapter==='sub2api'?readSub2(origin,session,input.start,input.end,call):readNewApi(origin,session,input.start,input.end,status,call);
+        let bill;
+        try{bill=readBills();}
+        catch(e){
+          if(e.message!=='AUTH_EXPIRED')throw e;
+          // Access may expire after the all-source session preflight or mid-page.
+          // Renew once, verify the same identity, then restart this window cleanly.
+          const recovered=await getSession({origin,account,adapter,store,vault,httpCall:call,loginHints,forceRefresh:true});
+          session=recovered.session;
+          results[index]={...results[index],session_action:recovered.action,auth_state:{...recovered.auth_state,billing:'retried_after_expiry'}};
+          bill=readBills();
+        }
         results[index]={...results[index],status:'collected',...bill};
-      }catch(e){results[index]={...results[index],status:'unverified',reason:e instanceof SafeError?e.message:'BILLING_COLLECTION_FAILED',rows:[]};}
+      }catch(e){
+        let auth_state=e.auth_state??results[index].auth_state;
+        if(e.message==='AUTH_EXPIRED')auth_state={...auth_state,access:'expired'};
+        results[index]={...results[index],status:'unverified',reason:e instanceof SafeError?e.message:'BILLING_COLLECTION_FAILED',auth_state,rows:[]};
+      }
     }
     checkpoint(results.filter(x=>x.origin===provider.origin));
     progress({origin:provider.origin,phase:'bills',status:results.filter(x=>x.origin===provider.origin).map(x=>x.status),bill_rows:results.filter(x=>x.origin===provider.origin).reduce((n,x)=>n+x.rows.length,0)});

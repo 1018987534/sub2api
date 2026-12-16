@@ -151,3 +151,56 @@ test('model provenance survives normalization without changing billed model or m
   assert.equal(row.upstream_response_model,'billed');assert.equal(row.actual_cost,'1.2');
   assert.equal(row.model_mapping_chain,'requested→sent→billed');assert(!JSON.stringify(row).includes('PRIVATE'));
 });
+
+async function billingExpiryFixture(mode){
+  const f=fixture();let refreshes=0,logins=0;const pages=[];
+  const id=f.store.identity(host,account,'sub2api');
+  f.store.write(id,{access_token:'old',refresh_token:'refresh'});
+  try{
+    const result=await collectProviders({providers:[{origin:host}],start:'2026-12-16T00:00:00+08:00',end:'2026-12-16T20:00:00+08:00'},
+      {store:f.store,vault:{async withVault(cb){return cb(()=>[{type:1,login:{username:account,password:'fixture-password',uris:[{uri:host}]}}]);},
+        async withWebsiteLogin(_url,cb,options){assert.equal(options.account,account);logins++;await cb({username:account,password:'fixture-password'});return{usable:true,matches:1};}},
+      call:(_origin,path,options)=>{
+        if(path.includes('/settings/public'))return{data:{code:0,data:{turnstile_enabled:true}}};
+        if(path.endsWith('/auth/me'))return{data:{data:{email:mode==='identity_mismatch'&&options.headers.Authorization==='Bearer new'?'other@example.com':account}}};
+        if(path.endsWith('/auth/refresh')){refreshes++;if(['rejected','challenge'].includes(mode))throw new SafeError('AUTH_EXPIRED');return{data:{data:{access_token:'new',refresh_token:'rotated'}}};}
+        if(path.endsWith('/auth/login')){if(mode==='challenge')throw new SafeError('HUMAN_AUTH_REQUIRED');return{data:{data:{access_token:'new'}}};}
+        if(path.includes('/usage?')){
+          const page=Number(new URL(host+path).searchParams.get('page')),old=options.headers.Authorization==='Bearer old';pages.push([old?'old':'new',page]);
+          if(mode==='forbidden')throw new SafeError('HUMAN_AUTH_OR_FORBIDDEN');
+          if((old&&page===2)||(!old&&mode==='expired_again'))throw new SafeError('AUTH_EXPIRED');
+          const items=page===1?[{id:1,created_at:'2026-12-16T01:00:00+08:00'}]:[{id:2,created_at:'2026-12-16T19:59:59+08:00'},{id:3,created_at:'2026-12-16T20:00:00+08:00'}];
+          return{data:{data:{items,total:3}}};
+        }
+        return{data:{data:[]}};
+      }});
+    return{provider:result.providers[0],refreshes,logins,pages,saved:f.store.read(id)};
+  }finally{f.close();}
+}
+test('billing expiry after a valid preflight refreshes once and restarts pages without duplicates or cutoff leakage',async()=>{
+  const r=await billingExpiryFixture('refresh');
+  assert.equal(r.provider.status,'collected');assert.deepEqual(r.provider.rows.map(x=>x.id),[1,2]);
+  assert.deepEqual(r.pages,[['old',1],['old',2],['new',1],['new',2]]);assert.equal(r.refreshes,1);assert.equal(r.logins,0);
+  assert.equal(r.provider.auth_state.refresh,'succeeded');assert.equal(r.provider.auth_state.billing,'retried_after_expiry');assert.equal(r.saved.access_token,'new');
+});
+test('billing expiry with rejected refresh performs one exact login',async()=>{
+  const r=await billingExpiryFixture('rejected');assert.equal(r.provider.status,'collected');assert.equal(r.refreshes,1);assert.equal(r.logins,1);
+  assert.equal(r.provider.auth_state.refresh,'rejected');assert.equal(r.provider.auth_state.login,'succeeded');
+});
+test('billing expiry stops at an actual login challenge and preserves the encrypted cache',async()=>{
+  const r=await billingExpiryFixture('challenge');assert.equal(r.provider.status,'unverified');assert.equal(r.provider.reason,'HUMAN_AUTH_REQUIRED');
+  assert.equal(r.refreshes,1);assert.equal(r.logins,1);assert.equal(r.provider.auth_state.login,'challenge_or_refusal');assert.equal(r.saved.access_token,'old');
+  assert.equal(r.pages.length,2);assert(!JSON.stringify(r.provider).includes('fixture-password'));
+});
+test('billing retry remains bounded and reports access expired after a second 401',async()=>{
+  const r=await billingExpiryFixture('expired_again');assert.equal(r.provider.status,'unverified');assert.equal(r.provider.reason,'AUTH_EXPIRED');
+  assert.equal(r.refreshes,1);assert.equal(r.logins,0);assert.equal(r.pages.length,3);assert.equal(r.provider.auth_state.access,'expired');assert.deepEqual(r.provider.rows,[]);
+});
+test('billing recovery rejects a refreshed identity mismatch without replacing the cache',async()=>{
+  const r=await billingExpiryFixture('identity_mismatch');assert.equal(r.provider.status,'unverified');assert.equal(r.provider.reason,'IDENTITY_MISMATCH');
+  assert.equal(r.refreshes,1);assert.equal(r.logins,0);assert.equal(r.saved.access_token,'old');assert.equal(r.pages.length,2);
+});
+test('billing 403 is not treated as expiry or retried through login',async()=>{
+  const r=await billingExpiryFixture('forbidden');assert.equal(r.provider.status,'unverified');assert.equal(r.provider.reason,'HUMAN_AUTH_OR_FORBIDDEN');
+  assert.equal(r.refreshes,0);assert.equal(r.logins,0);assert.equal(r.pages.length,1);
+});
