@@ -56,7 +56,7 @@
 
 后台降智恢复、定时账号测试与批量出图记录另外查询；没有明确标识时，即使时间、型号、数量吻合也不冒充逐笔账单归属。公开资源发现会跨过翻译bootstrap并扫描真正应用入口；管理员余额接口仅检查当前登录者自己的历史，不请求其他用户数据。明确角色403单列，不误报为需要重新登录或本人验证。
 
-analysis.json.followthrough.quantity_reviews与unattributed-bills.csv保留每笔来源缺口。存在这类未解释收费的供应商不再列入“正常”；正文列模型、笔数、实收和全部差异账单，应收和多扣金额没有证据就保留空值。execution_status=completed只表示检查已执行，coverage_status=evidence_gaps仍会如实保留历史证据无法重建的结论。
+analysis.json.followthrough.quantity_reviews与unattributed-bills.csv保留每笔来源缺口。2026-12-16用户更新：按每家上游当天合计数量残差（跨Key、模型和网关、重复账单去重），≤20条（含20条）直接不列出、不算问题；仅因这类容差不移出正常名单。超过20条才列待核差异及模型、笔数、实收和代表账单，应收和多扣金额没有证据就保留空值。阈值只适用于核账数量误差，金额/公式异常和真实核心/生图错误仍按原规则报告；全部CSV/JSON证据保留，不把容差当作精确匹配成功。execution_status=completed只表示检查已执行，coverage_status=evidence_gaps仍会如实保留历史证据无法重建的结论。
 
 同一固定窗口已有全部已用Key的归属证明、且相应账单来源已完成时，不为无关身份重试登录；显式--retry-unverified仍可补采额外身份。
 

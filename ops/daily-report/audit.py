@@ -547,7 +547,10 @@ def billing_conclusions(result):
     names = {"2": "Qiao", "1": "哈基米", "5": "TNT", "3": "小白", "7": "聪明 AI", "10": "元点", "11": "黄桃（HT）", "6": "CCCX"}
     order = {sid: index for index, sid in enumerate(names)}
     verdicts = {"normal": [], "abnormal": [], "skipped": [], "unverified": [],
-                "scope": "正常仅指上游可查账单未发现扣费计算异常；无日志跳过，不等于零消费。"}
+                "scope": "正常仅指上游可查账单未发现扣费计算异常；无日志跳过，不等于零消费。",
+                "quantity_reporting_policy": {"scope": "supplier_per_day", "tolerance_rows_inclusive": 20,
+                    "applies_to": "quantity_residuals_only", "details_retained": True,
+                    "instruction": "每家上游当天数量残差合计≤20条不列出、不算问题；金额异常与核心/生图错误不适用。"}}
     providers = result["providers"]
     units = {(p["origin"], p.get("account_ref")): p.get("currency") or "supplier_credits" for p in providers}
     for brand in sorted(result["brand_coverage"], key=lambda b: order.get(str(b.get("supplier_id")), 99)):
@@ -596,19 +599,33 @@ def billing_conclusions(result):
         verdicts["abnormal"].append({"name": name, "supplier_id": brand.get("supplier_id"),
             "models": sorted(grouped.values(), key=lambda x: (x["direction"] != "overcharge", -abs(x["difference"]), x["model"])),
             "reviews": reviews, "overlapping_rules": any(len(codes) > 1 for codes in bills_to_rules.values())})
-    # A correct billing formula does not explain a supplier-only charge. Keep
-    # these suppliers out of the normal list until exact attribution exists.
+    # User policy: tolerate <=20 quantity residuals per supplier/day, across
+    # all keys, models and gateways. Preserve every detail; never hide money findings.
+    quantity_groups = defaultdict(list)
     for review in result.get('followthrough',{}).get('quantity_reviews',[]):
         source=next((p for p in providers if p['origin']==review['origin']),{})
         sid=str(source.get('supplier_id'))
         name=names.get(sid,review.get('name') or review['origin'])
+        key=sid if source.get('supplier_id') is not None else review['origin']
+        quantity_groups[(key,name,sid)].append(review)
+    for (_,name,sid), reviews in quantity_groups.items():
+        bill_ids, missing_rows = set(), 0
+        for index, review in enumerate(reviews):
+            bills=review.get('bills') or []
+            for row_index, bill in enumerate(bills):
+                identity=str(bill['id']) if bill.get('id') is not None else ('row',index,row_index)
+                bill_ids.add((review['origin'],identity))
+            missing_rows += max(0,int(review.get('rows') or 0)-len(bills))
+        if len(bill_ids)+missing_rows <= verdicts['quantity_reporting_policy']['tolerance_rows_inclusive']:
+            continue
         if name in verdicts['normal']:verdicts['normal'].remove(name)
         supplier=next((x for x in verdicts['abnormal'] if x['name']==name),None)
         if supplier is None:
             supplier={'name':name,'supplier_id':sid,'models':[],'reviews':[],'overlapping_rules':False}
             verdicts['abnormal'].append(supplier)
-        supplier['reviews'].append({**review,'code':'UNATTRIBUTED_SUPPLIER_BILL',
-            'bill_id':review['bills'][0]['id'] if review.get('bills') else None})
+        for review in reviews:
+            supplier['reviews'].append({**review,'code':'UNATTRIBUTED_SUPPLIER_BILL',
+                'bill_id':review['bills'][0]['id'] if review.get('bills') else None})
     return verdicts
 
 
