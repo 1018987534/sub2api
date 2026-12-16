@@ -267,16 +267,74 @@ class CoveredWindowSessionTests(unittest.TestCase):
 
 
 class QuantityConclusionTests(unittest.TestCase):
-    def test_formula_correct_supplier_with_unattributed_charge_is_not_normal(self):
+    def test_formula_correct_supplier_with_more_than_twenty_residuals_is_not_normal(self):
         d,b=AuditTests().fixture();b['providers'][0]['rows'][0].update(total_cost='0.1',rate_multiplier='0.1')
         r=audit.reconcile([d],b,{})
-        r['followthrough']={'quantity_reviews':[{'origin':'https://billing.example','name':'fixture','model':'gpt-case','rows':1,'charged':'0.01','currency':'supplier_credits','status':'unattributable_from_retained_identifiers','bills':[b['providers'][0]['rows'][0]]}]}
+        r['followthrough']={'quantity_reviews':[{'origin':'https://billing.example','name':'fixture','model':'gpt-case','rows':21,'charged':'0.01','currency':'supplier_credits','status':'unattributable_from_retained_identifiers','bills':[b['providers'][0]['rows'][0]]}]}
         r['conclusions']=audit.billing_conclusions(r)
         self.assertEqual(r['conclusions']['normal'],[])
         self.assertEqual(r['conclusions']['abnormal'][0]['reviews'][0]['code'],'UNATTRIBUTED_SUPPLIER_BILL')
         html=audit.report_html(r,['2026-12-10 00:00','2026-12-11 00:00','/tmp'],None)
         self.assertIn('不是已确认多扣',html)
         self.assertIn('无法证明应收为零',html)
+
+
+    def quantity_result(self, counts):
+        d,b=AuditTests().fixture();b['providers'][0]['rows'][0].update(total_cost='0.1',rate_multiplier='0.1')
+        r=audit.reconcile([d],b,{})
+        r['providers'][0]['supplier_id']='1'
+        r['brand_coverage'][0]['supplier_id']='1'
+        reviews=[];offset=0
+        for index,n in enumerate(counts):
+            bills=[{**b['providers'][0]['rows'][0],'id':offset+i+1} for i in range(n)];offset+=n
+            reviews.append({'origin':'https://billing.example','name':'fixture','key_id':index+1,'model':'case-'+str(index),'rows':n,
+                'charged':'0.01','currency':'supplier_credits','status':'unattributable_from_retained_identifiers','bills':bills})
+        r['followthrough']={'quantity_reviews':reviews}
+        return r
+
+    def test_quantity_tolerance_is_inclusive_and_keeps_detail(self):
+        for n in (0,1,19,20,21):
+            with self.subTest(rows=n):
+                r=self.quantity_result([n]);before=copy.deepcopy(r);c=audit.billing_conclusions(r)
+                self.assertEqual(bool(c['abnormal']),n>20)
+                self.assertEqual(c['normal'],['哈基米'] if n<=20 else [])
+                self.assertEqual(c['quantity_reporting_policy']['tolerance_rows_inclusive'],20)
+                self.assertEqual(r,before)
+
+    def test_quantity_tolerance_aggregates_keys_and_models_before_filtering(self):
+        self.assertFalse(audit.billing_conclusions(self.quantity_result([10,10]))['abnormal'])
+        c=audit.billing_conclusions(self.quantity_result([10,11]))
+        self.assertEqual(len(c['abnormal'][0]['reviews']),2)
+
+    def test_quantity_tolerance_aggregates_registered_gateways_of_same_supplier(self):
+        r=self.quantity_result([10,11]);r['providers'].append({**r['providers'][0],'origin':'https://second.example'})
+        r['followthrough']['quantity_reviews'][1]['origin']='https://second.example'
+        self.assertEqual(len(audit.billing_conclusions(r)['abnormal'][0]['reviews']),2)
+
+    def test_quantity_tolerance_deduplicates_bill_identity_not_model_or_key(self):
+        r=self.quantity_result([20]);r['followthrough']['quantity_reviews'].append(copy.deepcopy(r['followthrough']['quantity_reviews'][0]))
+        self.assertFalse(audit.billing_conclusions(r)['abnormal'])
+
+    def test_quantity_tolerance_does_not_combine_different_suppliers(self):
+        r=self.quantity_result([15,15]);r['providers'].append({**r['providers'][0],'origin':'https://second.example','supplier_id':'3'})
+        r['brand_coverage'].append({**r['brand_coverage'][0],'supplier_id':'3'})
+        r['followthrough']['quantity_reviews'][1]['origin']='https://second.example'
+        c=audit.billing_conclusions(r);self.assertFalse(c['abnormal']);self.assertEqual(c['normal'],['哈基米','小白'])
+
+    def test_quantity_tolerance_never_hides_a_monetary_formula_finding(self):
+        r=self.quantity_result([1]);r['findings']=[{'origin':'https://billing.example','account_ref':None,'bill_id':1,
+            'model':'gpt-case','code':'MULTIPLIER_MISMATCH','actual_cost':'0.02','expected':'0.01','difference':'0.01'}]
+        c=audit.billing_conclusions(r)
+        self.assertFalse(c['normal']);self.assertEqual(len(c['abnormal'][0]['models']),1)
+        self.assertEqual(c['abnormal'][0]['models'][0]['difference'],Decimal('0.01'))
+        self.assertFalse(c['abnormal'][0]['reviews'])
+
+    def test_tolerated_quantity_is_absent_from_report_body(self):
+        r=self.quantity_result([20]);r['conclusions']=audit.billing_conclusions(r)
+        html=audit.report_html(r,['2026-12-10 00:00','2026-12-11 00:00','/tmp'],None)
+        self.assertNotIn('UNATTRIBUTED_SUPPLIER_BILL',html)
+        self.assertNotIn('上游有收费记录但本站缺对应计量',html)
+        self.assertIn('正常供应商',html)
 
 
 if __name__ == "__main__":
