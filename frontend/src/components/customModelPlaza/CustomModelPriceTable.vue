@@ -1,7 +1,8 @@
 <template>
   <section :aria-label="t('customModelPlaza.familyPrices', { family })" class="space-y-4">
     <h2 class="px-1 text-xl font-semibold text-gray-900 dark:text-white">{{ family }}</h2>
-    <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-800/60">
+    <CustomModelGroupPrices :models="models" />
+    <div v-if="standardModels.length" class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-800/60">
       <div class="px-4 py-4 sm:px-5">
         <h3 class="text-base font-semibold text-gray-900 dark:text-gray-100">{{ t('customModelPlaza.standard') }}</h3>
         <p class="mt-1.5 text-sm text-gray-500 dark:text-dark-400">{{ t('customModelPlaza.standardNote') }}</p>
@@ -24,7 +25,7 @@
               <th scope="col" class="px-3 py-2">{{ t('customModelPlaza.cache') }}</th>
             </tr>
           </thead>
-          <tbody v-for="model in models" :key="model.id" class="border-b border-gray-100 last:border-0 dark:border-dark-700/60">
+          <tbody v-for="model in standardModels" :key="model.id" class="border-b border-gray-100 last:border-0 dark:border-dark-700/60">
             <tr v-for="(tier, index) in model.tiers" :key="tier.max_tokens" class="align-middle">
               <th v-if="index === 0" :rowspan="model.tiers.length" scope="rowgroup" class="break-words border-r border-gray-200 px-4 py-3 font-medium text-gray-900 sm:px-5 dark:border-dark-700/60 dark:text-gray-100">
                 {{ model.id }}
@@ -51,11 +52,14 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CustomPlazaModel } from '@/api/customModelPlaza'
 import { displayPrice, tierLabel } from './format'
+import CustomModelGroupPrices from './CustomModelGroupPrices.vue'
 
-defineProps<{ family: string; models: CustomPlazaModel[] }>()
+const props = defineProps<{ family: string; models: CustomPlazaModel[] }>()
+const standardModels = computed(() => props.models.filter(model => !model.group_only))
 const { t } = useI18n()
 
 function priceRowClass(index: number, count: number) {

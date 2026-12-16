@@ -76,6 +76,12 @@
             <input v-model="draft.visible" type="checkbox" class="rounded text-primary-600" />
             {{ tr('showOnPlaza') }}
           </label>
+          <details class="rounded-lg border border-gray-200 p-4 dark:border-dark-700" :open="draft.groupOnly">
+            <summary class="cursor-pointer text-sm font-medium">{{ tr('groupOffers') }}</summary>
+            <p class="my-2 text-xs text-gray-500">{{ tr('groupOffersNote') }}</p>
+            <textarea v-model="groupOffersJSON" :aria-label="tr('groupOffers')" rows="7" class="input font-mono text-xs" spellcheck="false" />
+            <label class="mt-2 flex items-center gap-2 text-sm"><input v-model="draft.groupOnly" type="checkbox" />{{ tr('groupOnly') }}</label>
+          </details>
           <div class="space-y-3 border-t border-gray-200 pt-3 dark:border-dark-700">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <label class="flex items-center gap-2 text-sm font-medium">
@@ -151,7 +157,7 @@ import { displayPrice, tierLabel } from '@/components/customModelPlaza/format'
 import {
   deleteCustomModelPlazaModel, getCustomModelPlazaAdmin, getCustomModelPlazaDefaults,
   plazaFamilies, plazaFamilyName, plazaRateKeys, saveCustomModelPlazaConfig,
-  type CustomPlazaAdminModel, type CustomPlazaTier, type PlazaRateKey,
+  type CustomPlazaAdminModel, type CustomPlazaTier, type PlazaRateKey, type CustomPlazaGroupOffer,
 } from '@/api/customModelPlaza'
 
 const { t } = useI18n()
@@ -183,7 +189,8 @@ const saving = ref(false)
 const editorError = ref('')
 const deleting = ref<CustomPlazaAdminModel>()
 const deleteFailed = ref(false)
-const draft = ref({ id: '', family: '', visible: true })
+const draft = ref({ id: '', family: '', visible: true, groupOnly: false })
+const groupOffersJSON = ref('[]')
 const familyOptions = computed(() => [...new Set([...plazaFamilies.map(f => f.name), ...models.value.map(m => plazaFamilyName(m.family))])])
 const manual = ref(false)
 const limits = ref<(number | '')[]>([])
@@ -241,7 +248,8 @@ function identity() { return JSON.stringify([draft.value.id, draft.value.family]
 function openEditor(model?: CustomPlazaAdminModel) {
   quoteRequest++
   editing.value = !!model
-  draft.value = { id: model?.id ?? '', family: model?.family ?? '', visible: !model?.hidden }
+  draft.value = { id: model?.id ?? '', family: model?.family ?? '', visible: !model?.hidden, groupOnly: model?.group_only ?? false }
+  groupOffersJSON.value = JSON.stringify(model?.group_offers ?? [], null, 2)
   editorError.value = ''
   defaultsFailed.value = previewing.value = false
   officialTiers.value = model?.official_tiers ?? []
@@ -277,6 +285,11 @@ async function refreshDefaults() {
 async function save() {
   if (saving.value || previewing.value || !draft.value.id || !draft.value.family) return
   editorError.value = ''
+  let groupOffers: CustomPlazaGroupOffer[]
+  try {
+    groupOffers = JSON.parse(groupOffersJSON.value)
+    if (!Array.isArray(groupOffers) || draft.value.groupOnly && !groupOffers.length) throw new Error('invalid offers')
+  } catch { editorError.value = tr('invalidOffers'); return }
   if (manual.value && !resolvedLimits.value) { editorError.value = tr('invalidLimits'); return }
   if (!manual.value && identity() !== quoteIdentity) {
     await refreshDefaults()
@@ -293,6 +306,7 @@ async function save() {
     const updated = await saveCustomModelPlazaConfig({
       id: draft.value.id, family: draft.value.family, hidden: !draft.value.visible,
       context_limits: manual.value ? resolvedLimits.value : null, tiers,
+      group_offers: groupOffers, group_only: draft.value.groupOnly,
     }, !editing.value)
     const index = models.value.findIndex(row => row.id === updated.id)
     if (index >= 0) models.value.splice(index, 1, updated)

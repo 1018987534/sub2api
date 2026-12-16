@@ -58,7 +58,7 @@ describe('model plaza admin', () => {
     await tiers[1].findAll('input')[2].setValue('0')
     await wrapper.get('#plaza-model-form').trigger('submit')
     await flushPromises()
-    expect(saveCustomModelPlazaConfig).toHaveBeenCalledWith({ id: seed.id, family: seed.family, hidden: false, context_limits: null, tiers: [
+    expect(saveCustomModelPlazaConfig).toHaveBeenCalledWith({ id: seed.id, family: seed.family, hidden: false, context_limits: null, group_offers: [], group_only: false, tiers: [
       { min_tokens: 0, max_tokens: 272000 }, override,
     ] }, false)
     expect(wrapper.get('[role="status"]').text()).toBe('customModelPlaza.saved')
@@ -84,7 +84,7 @@ describe('model plaza admin', () => {
     await form.findAll('input[step="any"]')[0].setValue('3.75')
     await form.trigger('submit')
     await flushPromises()
-    expect(saveCustomModelPlazaConfig).toHaveBeenCalledWith({ id: newModel.id, family: newModel.family, hidden: false, context_limits: [42000], tiers: [
+    expect(saveCustomModelPlazaConfig).toHaveBeenCalledWith({ id: newModel.id, family: newModel.family, hidden: false, context_limits: [42000], group_offers: [], group_only: false, tiers: [
       { min_tokens: 0, max_tokens: 42000, input: 3.75 }, { min_tokens: 42000, max_tokens: 0 },
     ] }, true)
     await wrapper.get(`[aria-label="customModelPlaza.delete: ${newModel.id}"]`).trigger('click')
@@ -93,6 +93,28 @@ describe('model plaza admin', () => {
     await flushPromises()
     expect(deleteCustomModelPlazaModel).toHaveBeenCalledWith(newModel.id)
     expect(wrapper.text()).not.toContain(newModel.id)
+    wrapper.unmount()
+  })
+
+  it('preserves scoped prices on edit and blocks malformed reference price JSON', async () => {
+    const group_offers = [{ group_id: 128, group_name: '官Key', unit: 'pages' as const, unit_price: 0.0015 }]
+    const scoped = { ...newModel, group_only: true, group_offers }
+    vi.mocked(getCustomModelPlazaAdmin).mockResolvedValue([scoped])
+    vi.mocked(saveCustomModelPlazaConfig).mockResolvedValue(scoped)
+    const wrapper = mount(CustomModelPlazaAdminView, { global: { stubs } })
+    await flushPromises()
+    await wrapper.get('[aria-label="customModelPlaza.edit: vendor/new-model"]').trigger('click')
+    const form = wrapper.get('#plaza-model-form')
+    const editor = form.get('textarea')
+    expect(JSON.parse((editor.element as HTMLTextAreaElement).value)).toEqual(group_offers)
+    await editor.setValue('{broken')
+    await form.trigger('submit')
+    expect(saveCustomModelPlazaConfig).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('customModelPlaza.invalidOffers')
+    await editor.setValue(JSON.stringify(group_offers))
+    await form.trigger('submit')
+    await flushPromises()
+    expect(saveCustomModelPlazaConfig).toHaveBeenCalledWith(expect.objectContaining({ group_offers, group_only: true }), false)
     wrapper.unmount()
   })
 })
