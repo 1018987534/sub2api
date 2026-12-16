@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, symlinkSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { buildPlazaPlan, upsertPlaza } from './plaza.mjs';
 
 const fixture = () => ({ existing: [{ id: 'deepseek-v4-pro', family: 'deepseek', hidden: false, context_limits: null, overrides: [{ min_tokens: 0, max_tokens: 0, input: 9, output: 27 }], group_offers: [{ group_id: 114, group_name: '普通', unit: 'tokens' }] }], group: { id: 128, name: '官Key', model_allowlist: ['deepseek-v4-pro', 'deepseek-ocr'] }, channel: { id: 6, group_ids: [128], model_pricing: [{ models: ['deepseek-v4-pro'], billing_mode: 'token', input_price: 0.0000045, output_price: 0.0000135, cache_write_price: 0, time_pricing: { timezone: 'Asia/Shanghai', weekdays_only: true, excluded_dates: ['10-01'], periods: [{ start_time: '09:00', end_time: '12:00', multiplier: 2 }] } }, { models: ['deepseek-ocr'], billing_mode: 'per_request', per_request_price: 0.0015 }] }, family: 'deepseek', verified_models: ['deepseek-v4-pro', 'deepseek-ocr'], units: { 'deepseek-ocr': { unit: 'pages' } } });
@@ -54,4 +59,15 @@ test('arbitrary new model and family can be created, edited, hidden and read bac
   const hidden = await upsertPlaza(api, { id: config.id, hidden: true }, true);
   assert.equal(hidden.public, null);
   assert.equal(rows.size, 1);
+});
+
+test('CLI entry point runs through symlinked checkout paths', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plaza-cli-path-'));
+  try {
+    const path = join(root, 'plaza.mjs');
+    symlinkSync(fileURLToPath(new URL('./plaza.mjs', import.meta.url)), path);
+    const result = spawnSync(process.execPath, [path, '--help'], { encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /Usage: node plaza.mjs/);
+  } finally { rmSync(root, { recursive: true }); }
 });
