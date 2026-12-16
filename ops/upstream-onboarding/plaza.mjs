@@ -19,8 +19,10 @@ export function buildPlazaPlan({ existing, group, channel, verified_models, unit
     prices.set(id, card);
   }
   assert.deepEqual([...accepted].sort(), [...prices.keys()].sort(), 'FULL_VERIFIED_CHANNEL_CATALOG_REQUIRED');
-  const whitelist = group.model_allowlist;
-  if (Array.isArray(whitelist) && whitelist.length) for (const id of accepted) assert.ok(whitelist.includes(id), 'MODEL_NOT_IN_GROUP');
+  const allowed = group.model_allowlist;
+  const whitelist = Array.isArray(allowed) ? allowed : allowed?.enabled ? allowed.models : null;
+  if (allowed?.enabled) assert.ok(Array.isArray(whitelist), 'INVALID_GROUP_ALLOWLIST');
+  if (whitelist?.length || allowed?.enabled) for (const id of accepted) assert.ok(whitelist.includes(id), 'MODEL_NOT_IN_GROUP');
   return [...prices].map(([id, card]) => {
     const current = existing.find(model => model.id === id);
     const unitConfig = units[id] ?? {};

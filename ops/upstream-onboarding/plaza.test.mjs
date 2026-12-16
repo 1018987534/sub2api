@@ -31,6 +31,8 @@ test('full catalog and explicit units are required, no silent subset or unit gue
   assert.throws(() => buildPlazaPlan({ ...input, verified_models: ['deepseek-v4-pro'] }), /FULL_VERIFIED/);
   assert.throws(() => buildPlazaPlan({ ...input, units: {} }), /EXPLICIT_TOOL_UNIT/);
   assert.throws(() => buildPlazaPlan({ ...input, channel: { ...input.channel, group_ids: [114] } }), /CHANNEL_GROUP_MISMATCH/);
+  assert.throws(() => buildPlazaPlan({ ...input, group: { ...input.group, model_allowlist: { enabled: true, models: ['deepseek-v4-pro'] } } }), /MODEL_NOT_IN_GROUP/);
+  assert.equal(buildPlazaPlan({ ...input, group: { ...input.group, model_allowlist: { enabled: true, models: input.verified_models } } }).length, 2);
 });
 
 test('arbitrary new model and family can be created, edited, hidden and read back without seeds', async () => {
