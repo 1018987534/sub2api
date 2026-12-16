@@ -268,7 +268,7 @@ func TestOpenAIMessagesFailoverExhaustedAppliesFailedFrameRule(t *testing.T) {
 	t.Logf("status=%d body=%q", rec.Code, body)
 	require.Equal(t, 1, upstream.calls(), "body: %q", body)
 	require.Equal(t, http.StatusTeapot, rec.Code, "body: %q", body)
-	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String(), "body: %q", body)
+	require.Equal(t, "api_error", gjson.Get(body, "error.type").String(), "body: %q", body)
 	require.Equal(t, "Rate limit reached for gpt-5.4", gjson.Get(body, "error.message").String(), "body: %q", body)
 }
 
@@ -280,7 +280,7 @@ func requireFailedFrameRuleJSON(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Logf("status=%d content-type=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), body)
 	require.Equal(t, http.StatusTeapot, rec.Code, "body: %q", body)
 	require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
-	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String(), "body: %q", body)
+	require.Equal(t, "api_error", gjson.Get(body, "error.type").String(), "body: %q", body)
 	require.Equal(t, "Rate limit reached for gpt-5.4", gjson.Get(body, "error.message").String(), "body: %q", body)
 }
 
@@ -332,5 +332,5 @@ func TestOpenAIMessagesHTTPStatusFailoverExhaustedIgnoresPassthroughRule(t *test
 	t.Logf("status=%d body=%q", rec.Code, body)
 	require.Equal(t, 1, upstream.calls(), "body: %q", body)
 	require.NotEqual(t, http.StatusTeapot, rec.Code, "body: %q", body)
-	require.Equal(t, "Upstream service temporarily unavailable", gjson.Get(body, "error.message").String(), "body: %q", body)
+	require.Equal(t, "The service could not complete this request. Please try again later.", gjson.Get(body, "error.message").String(), "body: %q", body)
 }

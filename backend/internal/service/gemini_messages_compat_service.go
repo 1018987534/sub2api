@@ -2694,6 +2694,9 @@ func generateAnthropicMsgID() string {
 }
 
 func (s *GeminiMessagesCompatService) writeClaudeError(c *gin.Context, status int, errType, message string) error {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"type":  "error",
@@ -2703,6 +2706,8 @@ func (s *GeminiMessagesCompatService) writeClaudeError(c *gin.Context, status in
 }
 
 func (s *GeminiMessagesCompatService) writeGoogleError(c *gin.Context, status int, message string) error {
+	message = CustomerFacingErrorMessage(message)
+
 	MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"error": gin.H{

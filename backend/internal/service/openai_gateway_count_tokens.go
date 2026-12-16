@@ -203,6 +203,9 @@ func writeOpenAIResponsesInputTokensFallback(c *gin.Context, account *Account, p
 }
 
 func writeOpenAIResponsesInputTokensError(c *gin.Context, status int, errType, message string) {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,
@@ -486,6 +489,9 @@ func (s *OpenAIGatewayService) buildInputTokensUpstreamRequest(
 }
 
 func writeAnthropicCountTokensError(c *gin.Context, status int, errType, message string) {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	c.JSON(status, gin.H{
 		"type": "error",
 		"error": gin.H{

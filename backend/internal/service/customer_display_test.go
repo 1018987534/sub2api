@@ -5,7 +5,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -83,4 +85,33 @@ func TestCustomerMonitorAndBatchErrorCopy(t *testing.T) {
 	for _, text := range []string{"upstream failed", "provider response contained no image", "https://mdkj.lol/batch", "gs://internal/output", "供应商账号异常"} {
 		require.Equal(t, "Image operation failed. Please try again later.", sanitizeBatchImagePublicMessage(text))
 	}
+}
+
+func TestCustomerGatewayErrorWriters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for name, write := range map[string]func(*gin.Context, int, string, string){"gateway": writeGatewayErrorResponse, "chat": writeChatCompletionsError, "responses": writeResponsesError, "anthropic": writeAnthropicError, "embeddings": writeOpenAIEmbeddingsError} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			write(c, 502, "upstream_error", "MDKJ upstream https://mdkj.lol account 12540 failed")
+			require.Equal(t, 502, w.Code)
+			for _, term := range []string{"upstream", "MDKJ", "mdkj.lol", "12540"} {
+				require.NotContains(t, w.Body.String(), term)
+			}
+			require.Contains(t, w.Body.String(), "service could not complete")
+		})
+	}
+	t.Run("started SSE", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Header("Content-Type", "text/event-stream")
+		c.Writer.WriteHeaderNow()
+		writeGatewayErrorResponse(c, 502, "upstream_error", "upstream https://mdkj.lol unavailable")
+		require.Contains(t, w.Body.String(), "event:error")
+		require.NotContains(t, w.Body.String(), "upstream")
+		require.NotContains(t, w.Body.String(), "mdkj.lol")
+	})
+	require.Equal(t, "max_tokens must be positive", CustomerFacingErrorMessage("max_tokens must be positive"))
+	require.Equal(t, "rate_limit_error", CustomerFacingErrorType("rate_limit_error"))
+	require.Equal(t, "invalid_parameter", CustomerFacingErrorCode("invalid_parameter"))
 }

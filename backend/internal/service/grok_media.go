@@ -1392,6 +1392,10 @@ func grokMediaErrorType(statusCode int) string {
 }
 
 func writeGrokMediaErrorResponse(c *gin.Context, statusCode int, errType, message, code string) {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+	code = CustomerFacingErrorCode(code)
+
 	if c == nil || c.Writer == nil || c.Writer.Written() {
 		return
 	}

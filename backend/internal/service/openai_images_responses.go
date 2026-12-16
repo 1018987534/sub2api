@@ -1130,11 +1130,11 @@ func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUps
 	}
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
 	errorObj := gin.H{
-		"type":    err.clientErrorType(),
-		"message": err.clientMessage(),
+		"type":    CustomerFacingErrorType(err.clientErrorType()),
+		"message": CustomerFacingErrorMessage(err.clientMessage()),
 	}
 	if code := strings.TrimSpace(err.Code); code != "" {
-		errorObj["code"] = code
+		errorObj["code"] = CustomerFacingErrorCode(code)
 	}
 	if param := strings.TrimSpace(err.Param); param != "" {
 		errorObj["param"] = param

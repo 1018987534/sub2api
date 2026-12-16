@@ -654,6 +654,12 @@ func gatewaySSEStarted(c *gin.Context) bool {
 // A concurrency or user-message queue may have already flushed a keepalive.
 // In that case the HTTP status is fixed, and a JSON body would be lost by SSE clients.
 func writeGatewayErrorResponse(c *gin.Context, status int, errType, message string) {
+	rawErrType := errType
+	rawMessage := message
+
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+
 	payload := gin.H{
 		"type": "error",
 		"error": gin.H{
@@ -662,7 +668,7 @@ func writeGatewayErrorResponse(c *gin.Context, status int, errType, message stri
 		},
 	}
 	if gatewaySSEStarted(c) {
-		MarkOpsStreamError(c, errType, message, status)
+		MarkOpsStreamError(c, rawErrType, rawMessage, status)
 		c.SSEvent("error", payload)
 		c.Writer.Flush()
 		return

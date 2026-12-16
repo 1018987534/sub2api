@@ -38,12 +38,12 @@ func TestOpenAIHandleStreamingAwareError_JSONEscaping(t *testing.T) {
 		{
 			name:    "包含双引号的消息",
 			errType: "server_error",
-			message: `upstream returned "invalid" response`,
+			message: `request contains "invalid" value`,
 		},
 		{
 			name:    "包含反斜杠的消息",
 			errType: "server_error",
-			message: `path C:\Users\test\file.txt not found`,
+			message: `path C:\Users\test\file not found`,
 		},
 		{
 			name:    "包含双引号和反斜杠的消息",
@@ -58,7 +58,7 @@ func TestOpenAIHandleStreamingAwareError_JSONEscaping(t *testing.T) {
 		{
 			name:    "普通消息",
 			errType: "upstream_error",
-			message: "Upstream service temporarily unavailable",
+			message: "Service temporarily unavailable",
 		},
 	}
 
@@ -93,7 +93,11 @@ func TestOpenAIHandleStreamingAwareError_JSONEscaping(t *testing.T) {
 			// 验证结构
 			errorObj, ok := parsed["error"].(map[string]any)
 			require.True(t, ok, "应包含 error 对象")
-			assert.Equal(t, tt.errType, errorObj["type"])
+			wantType := tt.errType
+			if wantType == "upstream_error" {
+				wantType = "api_error"
+			}
+			assert.Equal(t, wantType, errorObj["type"])
 			assert.Equal(t, tt.message, errorObj["message"])
 		})
 	}
@@ -118,8 +122,8 @@ func TestOpenAIHandleStreamingAwareErrorWithCode_EmitsStableClassification(t *te
 
 	body := w.Body.String()
 	require.Contains(t, body, "event: error\n")
-	require.Equal(t, "upstream_error", gjson.Get(body[strings.Index(body, "{"):], "error.type").String())
-	require.Equal(t, service.OpenAIUpstreamHTTP2StreamErrorCode, gjson.Get(body[strings.Index(body, "{"):], "error.code").String())
+	require.Equal(t, "api_error", gjson.Get(body[strings.Index(body, "{"):], "error.type").String())
+	require.Equal(t, "service_error", gjson.Get(body[strings.Index(body, "{"):], "error.code").String())
 	require.NotContains(t, body, "stream ID")
 
 	streamErr, ok := service.GetOpsStreamError(c)
@@ -255,7 +259,7 @@ func TestOpenAIHandleStreamingAwareError_NonStreaming(t *testing.T) {
 	require.NoError(t, err)
 	errorObj, ok := parsed["error"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "upstream_error", errorObj["type"])
+	assert.Equal(t, "api_error", errorObj["type"])
 	assert.Equal(t, "test error", errorObj["message"])
 }
 
@@ -297,7 +301,7 @@ func TestOpenAIEnsureForwardErrorResponse_WritesFallbackWhenNotWritten(t *testin
 	require.NoError(t, err)
 	errorObj, ok := parsed["error"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "upstream_error", errorObj["type"])
+	assert.Equal(t, "api_error", errorObj["type"])
 	assert.Equal(t, "Upstream request failed", errorObj["message"])
 }
 
@@ -561,7 +565,7 @@ func TestOpenAIRecoverResponsesPanic_WritesFallbackResponse(t *testing.T) {
 
 	errorObj, ok := parsed["error"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "upstream_error", errorObj["type"])
+	assert.Equal(t, "api_error", errorObj["type"])
 	assert.Equal(t, "Upstream request failed", errorObj["message"])
 }
 
@@ -2392,7 +2396,7 @@ func TestOpenAIResponses_APIKeyPassthroughPool5xxSwitchesThenExhaustsMaxSwitches
 	require.Equal(t, []int64{9910, 9911}, upstream.calls())
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
-	require.Equal(t, "Upstream service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+	require.Equal(t, "Service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
 }
 
 func TestOpenAIResponses_PassthroughModelNotFoundSwitchesAccountsBeforeExhaustion(t *testing.T) {

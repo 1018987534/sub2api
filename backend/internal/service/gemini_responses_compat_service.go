@@ -205,6 +205,10 @@ func (s *GeminiMessagesCompatService) writeGeminiResponsesJSON(
 }
 
 func (s *GeminiMessagesCompatService) writeGeminiResponsesError(c *gin.Context, status int, errType, code, param, message string) error {
+	message = CustomerFacingErrorMessage(message)
+	errType = CustomerFacingErrorType(errType)
+	code = CustomerFacingErrorCode(code)
+
 	MarkResponseCommitted(c)
 	errBody := gin.H{
 		"type":    errType,

@@ -76,7 +76,7 @@ func TestOpenAIBodyLimitFailoverExhausted_PassthroughRuleOverridesBuiltInMapping
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
 
-	h := newBodyLimitPassthroughHandler(t, newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the upstream limit"))
+	h := newBodyLimitPassthroughHandler(t, newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the model limit"))
 
 	h.handleFailoverExhausted(c, bodyLimitFailoverTestError(), false)
 
@@ -85,8 +85,8 @@ func TestOpenAIBodyLimitFailoverExhausted_PassthroughRuleOverridesBuiltInMapping
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
 	errBody, ok := envelope["error"].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, "upstream_error", errBody["type"])
-	require.Equal(t, "Request body exceeds the upstream limit", errBody["message"])
+	require.Equal(t, "api_error", errBody["type"])
+	require.Equal(t, "Request body exceeds the model limit", errBody["message"])
 	require.NotContains(t, rec.Body.String(), "must-not-leak")
 }
 
@@ -97,12 +97,12 @@ func TestOpenAIBodyLimitFailoverExhausted_PassthroughRuleAppliesToStartedStream(
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
 
-	h := newBodyLimitPassthroughHandler(t, newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the upstream limit"))
+	h := newBodyLimitPassthroughHandler(t, newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the model limit"))
 
 	h.handleFailoverExhausted(c, bodyLimitFailoverTestError(), true)
 
 	body := rec.Body.String()
-	require.Contains(t, body, `"message":"Request body exceeds the upstream limit"`)
+	require.Contains(t, body, `"message":"Request body exceeds the model limit"`)
 	require.NotContains(t, body, "must-not-leak")
 }
 
@@ -128,7 +128,7 @@ func TestOpenAIBodyLimitFailoverExhausted_NonMatchingRuleKeepsBuiltIn413(t *test
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
 
-	rule := newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the upstream limit")
+	rule := newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the model limit")
 	rule.ErrorCodes = []int{http.StatusServiceUnavailable}
 	h := newBodyLimitPassthroughHandler(t, rule)
 
@@ -145,7 +145,7 @@ func TestOpenAIBodyLimitFailoverExhausted_PassthroughRuleSkipMonitoring(t *testi
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
 
-	rule := newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the upstream limit")
+	rule := newBodyLimitPassthroughRule(http.StatusBadRequest, "Request body exceeds the model limit")
 	rule.SkipMonitoring = true
 	h := newBodyLimitPassthroughHandler(t, rule)
 
