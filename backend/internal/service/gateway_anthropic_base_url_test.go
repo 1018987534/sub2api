@@ -107,3 +107,15 @@ func TestGatewayService_AnthropicPassthroughAndCountTokensUseSelectedBase(t *tes
 	require.Equal(t, "https://ollama.com/v1/messages/count_tokens", countReq.URL.String())
 	require.Equal(t, "Bearer test-key", countReq.Header.Get("Authorization"))
 }
+
+func TestMDKJAdaptiveAnthropicVersionedBaseURL(t *testing.T) {
+	account := gatewayAnthropicBaseURLAccount(map[string]any{APIProtocolAnthropic: "https://mdkj.example/v1"})
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	target, err := svc.nativeAnthropicTargetURL(account)
+	require.NoError(t, err)
+	require.Equal(t, "https://mdkj.example/v1/messages", target)
+	require.Equal(t, "https://mdkj.example/v1/messages/count_tokens", anthropicProtocolEndpointURL(account, "https://mdkj.example/v1", "/v1/messages/count_tokens"))
+	require.Empty(t, cnAnthropicBaseURLMisconfigHint("https://mdkj.example/v1", account.IsMultiProtocolAPIKey()))
+	require.NotEmpty(t, cnAnthropicBaseURLMisconfigHint("https://open.bigmodel.cn/api/paas/v4", account.IsMultiProtocolAPIKey()))
+	require.Equal(t, "https://api.deepseek.com/anthropic/v1/messages", nativeAnthropicMessagesURL(account, "https://api.deepseek.com/anthropic"))
+}

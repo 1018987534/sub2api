@@ -16,6 +16,13 @@ const SelectStub = {
 }
 
 describe('TimePricingSection', () => {
+  it('edits excluded dates without mutating the loaded card', async () => {
+    const value = { ...createDefaultTimePricingForm(), excluded_dates: ['10-01'], periods: [{ start_time: '09:00:00', end_time: '12:00:00', multiplier: '2.00' }] }
+    const wrapper = mount(TimePricingSection, { props: { modelValue: value }, global: { stubs: { Select: SelectStub, Icon: true } } })
+    await wrapper.get('[data-testid="time-pricing-excluded-dates"]').setValue('10-01, 2027-01-01\n10-01')
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({ ...value, excluded_dates: ['10-01', '2027-01-01'] })
+    expect(value.excluded_dates).toEqual(['10-01'])
+  })
   beforeEach(() => {
     vi.clearAllMocks()
   })

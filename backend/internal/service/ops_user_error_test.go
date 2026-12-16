@@ -17,9 +17,9 @@ func TestMapUserErrorCategory(t *testing.T) {
 		{"request", "subscription_error", "quota"},
 		{"request", "invalid_request_error", "invalid_request"},
 		{"routing", "api_error", "service_unavailable"},
-		{"account_auth", "upstream_error", "upstream"},
-		{"upstream", "upstream_error", "upstream"},
-		{"network", "api_error", "upstream"},
+		{"account_auth", "upstream_error", "service"},
+		{"upstream", "upstream_error", "service"},
+		{"network", "api_error", "service"},
 		{"internal", "api_error", "internal"},
 		{"weird", "weird", "other"},
 	}
@@ -93,7 +93,7 @@ func TestToUserErrorRequest_RedactsSensitiveFields(t *testing.T) {
 	if out.StatusCode != 429 || out.InboundEndpoint != "/v1/chat/completions" || out.Platform != "openai" {
 		t.Errorf("basic fields wrong: %+v", out)
 	}
-	if out.Message != "rate limit exceeded" {
+	if out.Message != customerErrorMessage("rate_limit") {
 		t.Errorf("want message=%q, got %q", "rate limit exceeded", out.Message)
 	}
 	if out.KeyName != "my-key" {
@@ -140,13 +140,13 @@ func TestToUserErrorRequestDetail_WhitelistAndRedacts(t *testing.T) {
 	if out.ID != 999 {
 		t.Errorf("want ID=999, got %d", out.ID)
 	}
-	if out.Message != "upstream error" {
+	if out.Message != customerErrorMessage("service") {
 		t.Errorf("want message=%q, got %q", "upstream error", out.Message)
 	}
-	if out.ErrorBody != src.ErrorBody {
+	if out.ErrorBody != "" {
 		t.Errorf("ErrorBody mismatch")
 	}
-	if out.UpstreamStatusCode == nil || *out.UpstreamStatusCode != 503 {
+	if out.UpstreamStatusCode != nil {
 		t.Errorf("UpstreamStatusCode mismatch")
 	}
 
@@ -170,7 +170,7 @@ func TestToUserErrorRequestDetail_WhitelistAndRedacts(t *testing.T) {
 		t.Fatalf("json.Marshal failed: %v", err)
 	}
 	raw := string(b)
-	for _, forbidden := range []string{"user_email", "upstream_endpoint"} {
+	for _, forbidden := range []string{"user_email", "upstream", "error_body", "secret@example.com", "api.openai.com"} {
 		if strings.Contains(raw, forbidden) {
 			t.Errorf("sensitive field %q leaked in JSON output: %s", forbidden, raw)
 		}

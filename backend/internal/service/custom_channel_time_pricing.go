@@ -25,6 +25,16 @@ func validateChannelTimePricing(config *ChannelTimePricing) error {
 	if _, err := loadChannelTimePricingLocation(config.Timezone); err != nil {
 		return fmt.Errorf("timezone: %w", err)
 	}
+	for _, date := range config.ExcludedDates {
+		value := date
+		if len(date) == 5 {
+			value = "2000-" + date
+		}
+		parsed, err := time.Parse("2006-01-02", value)
+		if err != nil || parsed.Format("2006-01-02") != value {
+			return fmt.Errorf("excluded date %q must be a valid MM-DD or YYYY-MM-DD date", date)
+		}
+	}
 	_, err := parseChannelTimePeriods(config.Periods)
 	return err
 }
@@ -47,6 +57,11 @@ func (config *ChannelTimePricing) MultiplierAt(at time.Time) float64 {
 	}
 
 	local := at.In(location)
+	for _, date := range config.ExcludedDates {
+		if date == local.Format("01-02") || date == local.Format("2006-01-02") {
+			return 1.0
+		}
+	}
 	if config.WeekdaysOnly && (local.Weekday() == time.Saturday || local.Weekday() == time.Sunday) {
 		return 1.0
 	}

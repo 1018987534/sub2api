@@ -6,7 +6,7 @@ import (
 
 const customPlazaSettingPrefix = "custom_model_plaza_price:"
 
-// Prices are USD per million tokens. Nil is unconfigured, not zero.
+// Reference prices are coins per million tokens. Nil is unconfigured, not zero.
 // Display-only records. Legacy billing_enabled is retained for migration reads, never consumed by billing.
 type CustomPlazaRates struct {
 	Input         *float64 `json:"input"`
@@ -27,23 +27,27 @@ type CustomPlazaTier struct {
 func (t CustomPlazaTier) bounds() [2]int { return [2]int{t.MinTokens, t.MaxTokens} }
 
 type CustomPlazaModel struct {
-	ID     string            `json:"id"`
-	Family string            `json:"family"`
-	Tiers  []CustomPlazaTier `json:"tiers"`
+	GroupOffers []CustomPlazaGroupOffer `json:"group_offers,omitempty"`
+	GroupOnly   bool                    `json:"group_only,omitempty"`
+	ID          string                  `json:"id"`
+	Family      string                  `json:"family"`
+	Tiers       []CustomPlazaTier       `json:"tiers"`
 }
 
 type CustomPlazaAdminModel struct {
-	ID                  string            `json:"id"`
-	Family              string            `json:"family"`
-	Hidden              bool              `json:"hidden"`
-	ContextLimits       []int             `json:"context_limits"` // null follows the official schedule; [] is a single manual tier
-	OfficialTiers       []CustomPlazaTier `json:"official_tiers"`
-	DefaultTiers        []CustomPlazaTier `json:"default_tiers"`
-	Overrides           []CustomPlazaTier `json:"overrides"`
-	BillingEnabled      bool              `json:"billing_enabled,omitempty"`
-	FastMultiplier      *float64          `json:"fast_multiplier,omitempty"`
-	FlexMultiplier      *float64          `json:"flex_multiplier,omitempty"`
-	UltrafastMultiplier *float64          `json:"ultrafast_multiplier,omitempty"`
+	GroupOffers         []CustomPlazaGroupOffer `json:"group_offers,omitempty"`
+	GroupOnly           bool                    `json:"group_only,omitempty"`
+	ID                  string                  `json:"id"`
+	Family              string                  `json:"family"`
+	Hidden              bool                    `json:"hidden"`
+	ContextLimits       []int                   `json:"context_limits"` // null follows the official schedule; [] is a single manual tier
+	OfficialTiers       []CustomPlazaTier       `json:"official_tiers"`
+	DefaultTiers        []CustomPlazaTier       `json:"default_tiers"`
+	Overrides           []CustomPlazaTier       `json:"overrides"`
+	BillingEnabled      bool                    `json:"billing_enabled,omitempty"`
+	FastMultiplier      *float64                `json:"fast_multiplier,omitempty"`
+	FlexMultiplier      *float64                `json:"flex_multiplier,omitempty"`
+	UltrafastMultiplier *float64                `json:"ultrafast_multiplier,omitempty"`
 }
 
 type customPlazaCatalogEntry struct {
@@ -113,7 +117,7 @@ func (s *CustomModelPlazaService) List(ctx context.Context) ([]CustomPlazaModel,
 				}
 			}
 		}
-		models = append(models, CustomPlazaModel{ID: m.ID, Family: m.Family, Tiers: m.DefaultTiers})
+		models = append(models, CustomPlazaModel{ID: m.ID, Family: m.Family, Tiers: m.DefaultTiers, GroupOffers: publicPlazaGroupOffers(m.GroupOffers), GroupOnly: m.GroupOnly})
 	}
 	return models, nil
 }

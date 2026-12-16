@@ -4,12 +4,12 @@ import "time"
 
 // UserErrorRequest 是面向终端用户的"错误请求"精简脱敏视图（白名单）。
 // 严禁包含 account / api_key_prefix / upstream_endpoint / user_email 等
-// 敏感或内部字段。注：message（网关标准化错误描述）与 key_name
+// 敏感或内部字段。注：message 为本站固定的客户说明，key_name
 // （用户自有 API Key 名称，KeysView 中本就可见）经产品决策对该用户开放；
 // client_ip / user_agent / group_name / request_type / stream 均为该用户
 // 自己请求的属性，经产品决策（2026-07-03）开放，
 // 与用量明细已向用户展示自身 ip_address/user_agent/分组/类型 的口径对齐；
-// error_body 仅在详情接口（GetUserErrorRequestDetail）按归属校验后返回。
+// 原始错误正文和来源状态不从用户列表或详情接口返回。
 type UserErrorRequest struct {
 	ID              int64     `json:"id"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -45,7 +45,7 @@ func MapUserErrorCategory(phase, errType string) string {
 	case "routing":
 		return "service_unavailable"
 	case "account_auth", "upstream", "network":
-		return "upstream"
+		return "service"
 	case "internal":
 		return "internal"
 	case "request":
@@ -72,7 +72,7 @@ func CategoryToFilter(category string) (phases []string, errorTypes []string) {
 		return []string{"auth"}, nil
 	case "service_unavailable":
 		return []string{"routing"}, nil
-	case "upstream":
+	case "service", "upstream":
 		return []string{"account_auth", "upstream", "network"}, nil
 	case "internal":
 		return []string{"internal"}, nil
@@ -110,7 +110,7 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 		StatusCode:      e.StatusCode,
 		Category:        MapUserErrorCategory(e.Phase, e.Type),
 		Platform:        e.Platform,
-		Message:         e.Message,
+		Message:         customerErrorMessage(MapUserErrorCategory(e.Phase, e.Type)),
 		KeyName:         e.APIKeyName,
 		KeyDeleted:      e.APIKeyDeleted,
 		ClientIP:        clientIP,
@@ -122,12 +122,11 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 }
 
 // UserErrorRequestDetail 是错误请求详情的脱敏视图(点击单行查看)。
-// 在 UserErrorRequest 基础上额外暴露 error_body(上游错误响应正文)与 upstream_status_code;
-// 仍严禁任何内部/敏感字段。
+// 原始诊断正文和状态仅供管理员使用，普通用户只得到稳定的产品错误说明。
 type UserErrorRequestDetail struct {
 	UserErrorRequest
-	ErrorBody          string `json:"error_body"`
-	UpstreamStatusCode *int   `json:"upstream_status_code,omitempty"`
+	ErrorBody          string `json:"-"`
+	UpstreamStatusCode *int   `json:"-"`
 }
 
 // ToUserErrorRequestDetail 把内部 OpsErrorLogDetail 裁剪为用户安全详情视图。
@@ -137,8 +136,23 @@ func ToUserErrorRequestDetail(e *OpsErrorLogDetail) *UserErrorRequestDetail {
 	}
 	base := ToUserErrorRequest(&e.OpsErrorLog)
 	return &UserErrorRequestDetail{
-		UserErrorRequest:   *base,
-		ErrorBody:          e.ErrorBody,
-		UpstreamStatusCode: e.UpstreamStatusCode,
+		UserErrorRequest: *base,
+	}
+}
+
+func customerErrorMessage(category string) string {
+	switch category {
+	case "auth":
+		return "Authentication failed. Check your API key."
+	case "rate_limit":
+		return "Request rate limit reached. Please try again later."
+	case "quota":
+		return "Check your balance or subscription allowance."
+	case "invalid_request":
+		return "Invalid request. Check the model and request parameters."
+	case "cyber":
+		return "The request was blocked by the safety policy."
+	default:
+		return "The service could not complete this request. Please try again later."
 	}
 }

@@ -10,7 +10,7 @@ export default {
   connectStep1: 'Add a remote MCP server in your AI client and enter this server URL.',
   connectStep2: 'Choose Connect or Sign in. Your client opens this platform in your browser.',
   connectStep3: 'Sign in, check the application and return address, then choose its permissions and approve access.',
-  capabilities: 'Personal access lets an application view your balance, usage and subscriptions, and manage your API keys. Platform access also supports managing users, groups and upstream accounts. Available tools follow the permissions you approve.',
+  capabilities: 'Personal access lets an application view your balance, usage and subscriptions, and manage your API keys. Platform access also supports managing users, groups and service settings. Available tools follow the permissions you approve.',
   grantsTitle: 'Authorized applications',
   grantsDescription: 'Review the applications you have connected. Revoking access disconnects the application; reconnect from its client to authorize it again.',
   scope: 'Access scope',

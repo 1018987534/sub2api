@@ -61,7 +61,7 @@ export default {
     preview: 'Preview',
     download: 'Download',
     failed: 'Image generation failed',
-    emptyResult: 'The upstream returned no usable image',
+    emptyResult: "No usable image was generated. Please adjust your prompt and try again.",
     completed: 'Generated {count} images',
     partialResult: 'Received {count} of {total} images. Do not resubmit the entire batch.',
     taskMissing: 'Image task ID is missing',

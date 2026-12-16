@@ -93,6 +93,7 @@ export default {
         }
       },
       timePricingValidation: {
+        excludedDate: '排除日期必须是有效的 MM-DD 或 YYYY-MM-DD 日期',
         timezone: '请选择有效的 IANA 时区',
         format: '开始时间和结束时间必须使用 HH:mm:ss 格式',
         range: '开始时间必须早于结束时间；跨午夜请拆分为两个时间段',
@@ -168,6 +169,8 @@ export default {
         timePricing: '时间段定价（可选）',
         timezone: '时区',
         timePricingDayScope: '生效日',
+        excludedDates: '不使用时段倍率的日期',
+        excludedDatesHint: '按所选时区全天使用基础价。MM-DD 每年重复，YYYY-MM-DD 仅指定年份；用逗号、空格或换行分隔。请按上游价表维护。',
         timePricingEveryDay: '每日生效（周一至周日，含周末）',
         timePricingWeekdaysOnly: '仅工作日生效（周一至周五）',
         addTimePeriod: '添加时间段',

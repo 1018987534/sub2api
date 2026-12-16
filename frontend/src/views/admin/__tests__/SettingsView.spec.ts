@@ -16,6 +16,7 @@ const {
   getAdminApiKey,
   getGatewayRoutingSettings,
   updateGatewayRoutingSettings,
+  updateGatewayRoutingMode,
   getOverloadCooldownSettings,
   getRateLimit429CooldownSettings,
   updateRateLimit429CooldownSettings,
@@ -46,6 +47,7 @@ const {
   getAdminApiKey: vi.fn(),
   getGatewayRoutingSettings: vi.fn(),
   updateGatewayRoutingSettings: vi.fn(),
+  updateGatewayRoutingMode: vi.fn(),
   getOverloadCooldownSettings: vi.fn(),
   getRateLimit429CooldownSettings: vi.fn(),
   updateRateLimit429CooldownSettings: vi.fn(),
@@ -95,6 +97,7 @@ vi.mock("@/api", () => ({
       getAdminApiKey,
       getGatewayRoutingSettings,
       updateGatewayRoutingSettings,
+      updateGatewayRoutingMode,
       getOverloadCooldownSettings,
       getRateLimit429CooldownSettings,
       updateRateLimit429CooldownSettings,
@@ -619,6 +622,7 @@ function mockGatewayRoutingSettings() {
     { id: "ovh-us-01", origin: "https://ovh.example", max_concurrency: 10 },
   ];
   const settings = {
+    routing_mode: "regional" as "regional" | "ovh_only",
     monitor_url: "https://check.example",
     traffic_protection_enabled: true,
     health_protection_enabled: true,
@@ -630,6 +634,7 @@ function mockGatewayRoutingSettings() {
   const buildResponse = (payload: typeof settings) => ({
     settings: payload,
     runtime: {
+      routing_mode: payload.routing_mode,
       generated_at: "2026-08-01T00:00:00Z",
       monitor_checked_at: "2026-08-01T00:00:00Z",
       monitor_stale: false,
@@ -652,6 +657,10 @@ function mockGatewayRoutingSettings() {
   });
   getGatewayRoutingSettings.mockReset().mockResolvedValue(buildResponse(settings));
   updateGatewayRoutingSettings.mockReset().mockImplementation(async (payload) => buildResponse(payload));
+  updateGatewayRoutingMode.mockReset().mockImplementation(async (mode) => {
+    settings.routing_mode = mode;
+    return buildResponse({ ...settings });
+  });
 }
 
 async function openUsersTab(wrapper: ReturnType<typeof mountView>) {
@@ -2420,6 +2429,40 @@ describe("admin SettingsView platform quota matrix", () => {
     );
 	const payload = updateGatewayRoutingSettings.mock.calls.at(-1)![0];
 	expect(payload.nodes.every((node) => typeof node.max_concurrency === "number")).toBe(true);
+  });
+
+  it("一键切换只保存模式、保留未保存比例，切回恢复普通模式", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const table = wrapper.findAll("table").find((node) => node.text().includes("bwg-us-01"))!;
+    const weight = table.findAll('input[type="number"]').find((node) => node.attributes("max") === "100")!;
+    await weight.setValue("49");
+    await wrapper.get("#gateway-routing-mode-ovh_only").trigger("click");
+    await flushPromises();
+    expect(updateGatewayRoutingMode).toHaveBeenLastCalledWith("ovh_only");
+    expect(updateGatewayRoutingSettings).not.toHaveBeenCalled();
+    expect(wrapper.get("#gateway-routing-mode-ovh_only").attributes("aria-pressed")).toBe("true");
+    expect((weight.element as HTMLInputElement).value).toBe("49");
+    expect(wrapper.find("#gateway-ovh-geo-percent").exists()).toBe(false);
+    await wrapper.get("#gateway-routing-mode-regional").trigger("click");
+    await flushPromises();
+    expect(updateGatewayRoutingMode).toHaveBeenLastCalledWith("regional");
+    expect(wrapper.get("#gateway-routing-mode-regional").attributes("aria-pressed")).toBe("true");
+    expect((weight.element as HTMLInputElement).value).toBe("49");
+    expect(wrapper.find("#gateway-ovh-geo-percent").exists()).toBe(true);
+  });
+
+  it("模式保存失败保留原状态并恢复按钮", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    updateGatewayRoutingMode.mockRejectedValueOnce(new Error("fixture failure"));
+    await wrapper.get("#gateway-routing-mode-ovh_only").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("#gateway-routing-mode-regional").attributes("aria-pressed")).toBe("true");
+    expect(wrapper.get("#gateway-routing-mode-ovh_only").attributes("disabled")).toBeUndefined();
+    expect(showError).toHaveBeenCalledWith("error");
   });
 
   it("OVH 海外比例单独保存、不影响四节点权重或并发限制", async () => {

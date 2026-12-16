@@ -81,6 +81,13 @@
         />
       </div>
 
+      <div v-if="modelLoadError" role="alert" class="space-y-2 text-sm text-red-600 dark:text-red-400">
+        <p>{{ modelLoadError }}</p>
+        <button type="button" class="btn btn-secondary btn-sm" :disabled="loadingModels" @click="loadAvailableModels">
+          {{ t('admin.accounts.retry') }}
+        </button>
+      </div>
+
       <div v-if="supportsPromptInput" class="space-y-1.5">
         <TextArea
           v-model="testPrompt"
@@ -375,6 +382,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import type { Account, ClaudeModel } from '@/types'
 
 const { t } = useI18n()
@@ -408,6 +416,7 @@ const availableModels = ref<ClaudeModel[]>([])
 const selectedModelId = ref('')
 const testPrompt = ref('')
 const loadingModels = ref(false)
+const modelLoadError = ref('')
 let abortController: AbortController | null = null
 const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
@@ -764,6 +773,8 @@ const loadAvailableModels = async () => {
   if (!props.account) return
 
   loadingModels.value = true
+  modelLoadError.value = ''
+  availableModels.value = []
   selectedModelId.value = '' // Reset selection before loading
   try {
     const models = await adminAPI.accounts.getAvailableModels(props.account.id)
@@ -781,8 +792,7 @@ const loadAvailableModels = async () => {
       }
     }
   } catch (error) {
-    console.error('Failed to load available models:', error)
-    // Fallback to empty list
+    modelLoadError.value = extractApiErrorMessage(error, t('common.unknownError'))
     availableModels.value = []
     selectedModelId.value = ''
   } finally {

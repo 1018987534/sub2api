@@ -30,6 +30,8 @@ const (
 	maxGatewayRoutingWeight               = 100
 	maxGatewayRoutingConcurrency          = 100000
 	gatewayRoutingOVHNodeID               = "ovh-us-01"
+	gatewayRoutingModeRegional            = "regional"
+	gatewayRoutingModeOVHOnly             = "ovh_only"
 )
 
 var gatewayRoutingNodeIDPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
@@ -37,6 +39,7 @@ var gatewayRoutingNodeIDPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62
 // GatewayRoutingSettings is the administrator-owned target percentage configuration.
 // Traffic protection changes only runtime effective weights and never rewrites it.
 type GatewayRoutingSettings struct {
+	RoutingMode                 string                       `json:"routing_mode"`
 	MonitorURL                  string                       `json:"monitor_url"`
 	TrafficProtectionEnabled    bool                         `json:"traffic_protection_enabled"`
 	HealthProtectionEnabled     bool                         `json:"health_protection_enabled"`
@@ -78,6 +81,7 @@ func (node GatewayRoutingNodeSettings) MarshalJSON() ([]byte, error) {
 // GatewayRoutingRuntime is the read-only configuration consumed by the edge
 // dispatcher and displayed in the administrator settings page.
 type GatewayRoutingRuntime struct {
+	RoutingMode       string                      `json:"routing_mode"`
 	GeneratedAt       time.Time                   `json:"generated_at"`
 	MonitorChecked    time.Time                   `json:"monitor_checked_at"`
 	MonitorStale      bool                        `json:"monitor_stale"`
@@ -159,6 +163,7 @@ type gatewayRoutingRecordResult struct {
 
 func DefaultGatewayRoutingSettings() *GatewayRoutingSettings {
 	return &GatewayRoutingSettings{
+		RoutingMode:                 gatewayRoutingModeRegional,
 		MonitorURL:                  defaultGatewayRoutingMonitorURL,
 		TrafficProtectionEnabled:    true,
 		HealthProtectionEnabled:     true,
@@ -226,9 +231,28 @@ func (s *SettingService) SetGatewayRoutingSettings(ctx context.Context, settings
 	return nil
 }
 
+// SetGatewayRoutingMode preserves the saved regional configuration.
+func (s *SettingService) SetGatewayRoutingMode(ctx context.Context, mode string) (*GatewayRoutingSettings, error) {
+	if mode != gatewayRoutingModeRegional && mode != gatewayRoutingModeOVHOnly {
+		return nil, errors.New("routing_mode must be regional or ovh_only")
+	}
+	settings, err := s.GetGatewayRoutingSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings.RoutingMode = mode
+	if err := s.SetGatewayRoutingSettings(ctx, settings); err != nil {
+		return nil, err
+	}
+	return settings, nil
+}
+
 func normalizeAndValidateGatewayRoutingSettings(settings *GatewayRoutingSettings) error {
 	if settings == nil {
 		return errors.New("gateway routing settings are required")
+	}
+	if settings.RoutingMode == "" {
+		settings.RoutingMode = gatewayRoutingModeRegional
 	}
 	settings.MonitorURL = strings.TrimRight(strings.TrimSpace(settings.MonitorURL), "/")
 	settings.ICMPPauseMode = strings.ToLower(strings.TrimSpace(settings.ICMPPauseMode))
@@ -252,6 +276,9 @@ func normalizeAndValidateGatewayRoutingSettings(settings *GatewayRoutingSettings
 func validateGatewayRoutingSettings(settings *GatewayRoutingSettings) error {
 	if settings == nil {
 		return errors.New("gateway routing settings are required")
+	}
+	if settings.RoutingMode != "" && settings.RoutingMode != gatewayRoutingModeRegional && settings.RoutingMode != gatewayRoutingModeOVHOnly {
+		return errors.New("routing_mode must be regional or ovh_only")
 	}
 	if err := validateHTTPSBaseURL(settings.MonitorURL, "monitor_url"); err != nil {
 		return err
@@ -304,6 +331,9 @@ func validateGatewayRoutingSettings(settings *GatewayRoutingSettings) error {
 	}
 	if _, exists := ids[gatewayRoutingOVHNodeID]; !exists && settings.OVHGeoPercent > 0 {
 		return errors.New("ovh_geo_percent requires a configured OVH node")
+	}
+	if _, exists := ids[gatewayRoutingOVHNodeID]; !exists && settings.RoutingMode == gatewayRoutingModeOVHOnly {
+		return errors.New("ovh_only requires a configured OVH node")
 	}
 	if settings.OverflowNodeID != "" {
 		if _, exists := ids[settings.OverflowNodeID]; !exists {
@@ -494,6 +524,20 @@ func (s *SettingService) finalizeGatewayRoutingRuntime(ctx context.Context, sett
 	s.applyGatewayPacketLossProtection(ctx, settings, runtime, s.gatewayRoutingProbeSignals(settings, runtime.packetLossSignals, now), now)
 	s.populateGatewayRoutingCapacity(ctx, runtime)
 	applyGatewayRoutingOVHShare(settings, runtime)
+	runtime.RoutingMode = settings.RoutingMode
+	if runtime.RoutingMode == "" {
+		runtime.RoutingMode = gatewayRoutingModeRegional
+	}
+	if runtime.RoutingMode == gatewayRoutingModeOVHOnly {
+		for i := range runtime.Nodes {
+			node := &runtime.Nodes[i]
+			if node.ID != gatewayRoutingOVHNodeID {
+				node.EffectiveWeight = 0
+				node.OverflowFallback = false
+				node.Status = "mode_standby"
+			}
+		}
+	}
 	return runtime
 }
 

@@ -2398,10 +2398,7 @@ export interface UserErrorRequest {
   user_agent?: string
 }
 
-export interface UserErrorRequestDetail extends UserErrorRequest {
-  error_body: string
-  upstream_status_code?: number
-}
+export type UserErrorRequestDetail = UserErrorRequest
 
 export interface UserErrorListParams {
   page?: number

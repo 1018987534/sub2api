@@ -31,11 +31,13 @@ type CustomPlazaSettingsRepository interface {
 }
 
 type CustomPlazaConfig struct {
-	ID            string            `json:"id"`
-	Family        string            `json:"family"`
-	Hidden        bool              `json:"hidden"`
-	ContextLimits []int             `json:"context_limits"`
-	Tiers         []CustomPlazaTier `json:"tiers"`
+	GroupOffers   []CustomPlazaGroupOffer `json:"group_offers,omitempty"`
+	GroupOnly     bool                    `json:"group_only,omitempty"`
+	ID            string                  `json:"id"`
+	Family        string                  `json:"family"`
+	Hidden        bool                    `json:"hidden"`
+	ContextLimits []int                   `json:"context_limits"`
+	Tiers         []CustomPlazaTier       `json:"tiers"`
 	// nil preserves legacy/previous ownership; false is an explicit opt-out.
 	BillingEnabled      *bool    `json:"billing_enabled,omitempty"`
 	FastMultiplier      *float64 `json:"fast_multiplier,omitempty"`
@@ -118,7 +120,7 @@ func (s *CustomModelPlazaService) quote(ctx context.Context, config CustomPlazaC
 		overrides = []CustomPlazaTier{}
 	}
 	return &CustomPlazaAdminModel{
-		ID: config.ID, Family: config.Family, Hidden: config.Hidden,
+		ID: config.ID, Family: config.Family, Hidden: config.Hidden, GroupOffers: config.GroupOffers, GroupOnly: config.GroupOnly,
 		ContextLimits: config.ContextLimits, OfficialTiers: official, DefaultTiers: tiers, Overrides: overrides,
 		BillingEnabled: false, FastMultiplier: config.FastMultiplier,
 		FlexMultiplier: config.FlexMultiplier, UltrafastMultiplier: config.UltrafastMultiplier,
@@ -230,6 +232,10 @@ func (s *CustomModelPlazaService) Configure(ctx context.Context, config CustomPl
 	}
 	if !create {
 		config.ID = current.ID
+		// Older price-only clients must not erase group-scoped reference cards.
+		if config.GroupOffers == nil {
+			config.GroupOffers, config.GroupOnly = current.GroupOffers, current.GroupOnly
+		}
 	}
 	return s.savePlazaConfig(ctx, config, raw)
 }
@@ -301,6 +307,9 @@ func (s *CustomModelPlazaService) savePlazaConfig(ctx context.Context, config Cu
 	// Ownership was retired; even old clients only edit the reference display.
 	off := false
 	config.BillingEnabled = &off
+	if err := validatePlazaGroupOffers(config.GroupOffers, config.GroupOnly); err != nil {
+		return nil, err
+	}
 	if err := validatePlazaLimits(config.ContextLimits); err != nil {
 		return nil, err
 	}

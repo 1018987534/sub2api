@@ -1,11 +1,11 @@
-# 上游接入与模型广场价格绑定
+# 上游接入与模型广场同步
 
 ## 两阶段
 
 1. 用户说“接入这个 Key”：精确核对上游账号与 Key，完整发现模型、逐模型非流/SSE实测、取输入/输出价、Decimal核账，报告后等用户审阅。
-2. 用户指定本站分组：API复用用户指定的已有账号；仅缺少时查重建组/账号，绑定供应商，先停调度；模型白名单与全局价库绑定，端到端核账通过再启用。没有分组确认不提前创建。
+2. 用户指定本站分组：API复用用户指定的已有账号；仅缺少时查重建组/账号，绑定供应商，先停调度；模型白名单与全局价库绑定，端到端核账通过再启用，并同步完整目录至模型广场及公开读回。没有分组确认不提前创建。
 
-全程接口/脚本，不点击网页、不读取 Chrome 登录态。会话复用 `../daily-report/upstream.mjs` 的精确账号加密缓存；密钥只在内存和 curl stdin 中使用。
+优先CLI/HTTP及已有脚本；必要网页按全局browser-protocol-first使用本设备独立托管profile，绑定owner、精确tabId和expectedUrl，不接管真实Chrome登录态。会话复用 `../daily-report/upstream.mjs` 的精确账号加密缓存；密钥只在内存和 curl stdin 中使用。
 
 ## 当前执行器
 
@@ -86,3 +86,82 @@ CGO_ENABLED=0 go test -tags unit ./internal/service -run 'Test(Plaza|CustomModel
 技能原件在所属项目 `.agents/skills/sub2api-upstream-onboarding`、`sub2api-upstream-probe`、
 `sub2api-pricing-catalog`。`ops/upstream-onboarding/skills` 是Git交付包，保留原件标记并核对摘要；
 项目任务、报告和知识库仍使用原有项目目录，不复制凭据和设备会话。
+
+
+## 多协议官Key与全部型号（2026-12-16用户确认）
+
+- 同类多协议中转使用自适应，api_protocol=adaptive，按上游实际填写api_base_urls；MDKJ三个协议端点均https://mdkj.lol/v1，account_mode=payg。新账号并发9999，已有用户手动设置先读回保留，不用旧创建脚本改回chat或5/10，不批量改无关账号。
+- 完整目录逐项验收，不只测两个文本型号。DeepSeek文本型号走Chat/Responses/Messages；search、fetch、ocr、tts、asr走原生POST /v1/tools/相应名称。JSON字段分别query、url、text；OCR和ASR为multipart文件，不伪装成聊天。
+- 工具价格卡虽然存billing_mode=per_request，单位分别为search/fetch每次、OCR每页、TTS每Unicode字符、ASR每向上取整秒。实际单位由OCR page_count、TTS请求原文字符数、ASR duration_ms上取整推导；HTTP错误不计成功费，结果未知不自动换号重放。上游OCR响应里的诊断Token不作为其页计费账单的Token桶。
+- 原生工具使用现有鉴权、用户/账号并发、分组模型白名单、渠道解析、内容审查和异步强制记账。缺少显式工具单位价时在上游调用前拒绝，仅限定这五个新端点，不改变全局缺价策略。billing_tier保存requests:N/pages:N/characters:N/seconds:N，基础费用仍走CalculateCostUnified，账号和用户倍率各自保留。
+- bill-pair可提供unit_billing={unit,units,price}，严格复算单位总费并核对本地billing_tier；此时不能用token费分项和冒充工具总费。别名只接受model_relation的requested/sent/response/billed与原始两边账单观测一致的明确映射，默认仍要求同名；不改写账单凑匹配。
+
+
+## 接入完成条件：模型广场同步
+
+每次新增上游、型号、别名或价格/单位变化，都必须记录用户实际使用的 /custom-model-plaza。
+先完整目录验收，再开放、同步展示、管理及公开读回，最后核对页面可见。已验账样本复用，不重复付费。
+
+plaza.mjs 从目标渠道读实际基础价，要求 verified_models 与渠道完整目录严格相同。
+输入JSON只含非敏感作用域：group_id、channel_id、family、verified_models、units。
+units按已验工具计量明确指定，例如模型ID对应 { "unit":"pages" } 或
+{ "unit":"seconds", "rounding":"ceil" }；不能从通用per_request存储字段猜真实单位。
+同型号的普通价和官Key价用group_offers共存。Token价转换为每百万数值，零缓存写入保留，
+未知价保持null；time_pricing原样保留全部时段/时区/工作日/excluded_dates，不自动推算节假日。
+普通通用价、其它分组展示和实际计费均不改变。当前执行器对特殊intervals拒绝并要求明确支持，不能少录后宣称完成。
+
+~~~sh
+# 管理凭据沿已授权密码库流程只进进程环境；先计划，再执行。
+node ops/upstream-onboarding/plaza.mjs --output=/ABSOLUTE_REPORT/plaza-plan.json < /PRIVATE/scope.json
+node ops/upstream-onboarding/plaza.mjs --execute --output=/ABSOLUTE_REPORT/plaza-result.json < /PRIVATE/scope.json
+node --test ops/upstream-onboarding/plaza.test.mjs
+~~~
+
+写前保存全量展示快照和逐模型计划；执行按精确ID更新，每次写后读回，超时从已保存结果续接，不盲重建。
+最后验证 /api/v1/custom-model-plaza 全目录、基础价、分组、单位、峰谷与排除日期，
+确认原通用价及无关展示逐项不变。页面真实可见后回写原任务和报告。
+
+
+## 全动态 CLI/API：新增模型无需发布
+
+模型ID、品牌系列、展示开关、上下文档位、分组价、峰谷时段、排除日期及工具单位都保存在配置中。
+页面每次加载读取公开API；新增型号不要求修改customPlazaSeeds、官方目录或前端源码，不需要重建/重启。
+本次升级仅补齐峰谷和工具的通用展示能力，后续新增接入一律动态维护。
+
+~~~sh
+node ops/upstream-onboarding/plaza.mjs list
+node ops/upstream-onboarding/plaza.mjs get MODEL_ID
+# 先输出计划；同一JSON加--execute才写入。--output保存写前值、结果及读回。
+node ops/upstream-onboarding/plaza.mjs upsert --output=/ABSOLUTE_REPORT/model-plan.json < /PRIVATE/model.json
+node ops/upstream-onboarding/plaza.mjs upsert --execute --output=/ABSOLUTE_REPORT/model-result.json < /PRIVATE/model.json
+# 完整已验目录由目标渠道批量同步；verified_models/units仍来自已验事实。
+node ops/upstream-onboarding/plaza.mjs sync --execute --output=/ABSOLUTE_REPORT/plaza-result.json < /PRIVATE/scope.json
+# 只删除展示，不影响实际渠道与计费；先计划再执行。
+node ops/upstream-onboarding/plaza.mjs delete MODEL_ID --execute --output=/ABSOLUTE_REPORT/delete-result.json
+~~~
+
+upsert为按精确ID查重创建或更新；省略字段沿用原配置，hidden:true隐藏、false公开。
+标准Token价model.json示例：
+
+~~~json
+{"id":"vendor/new-model","family":"New Family","hidden":false,"context_limits":[],"tiers":[{"min_tokens":0,"max_tokens":0,"input":1.25,"output":5,"cache_read":0.1,"cache_write":0}]}
+~~~
+
+分组特定价可以传group_offers数组；group_only:true仅显示分组卡。
+每个offer含group_id/group_name/unit，Token型tiers与标准价相同单位，非Token型含unit_price；
+支持tokens、requests、pages、characters、seconds、images，秒可rounding:ceil。
+Token型可配置time_pricing={timezone,weekdays_only,excluded_dates,periods}，periods含start_time/end_time/multiplier。
+任意文本上下文阶梯用递增连续tiers表达；若渠道sync无法安全自动转换，使用upsert明确登记，无需改代码。
+公开展示价始终是未乘倍率的参考价。新增业务协议本身如需网关能力属于另一个代码范围，不影响已有协议的动态目录维护。
+
+接口全部沿现有管理员权限与审计：
+POST/PUT /api/v1/admin/custom-model-plaza，GET同路径可按?model=精确ID读回，
+DELETE同路径删除；公开GET /api/v1/custom-model-plaza。
+写入后CLI核对管理配置、公开有效价格和可见状态，不把HTTP成功当作展示已完成。
+
+## 客户展示与来源隔离（2026-12-16 用户明确要求）
+
+所有客户可见内容只能描述本站产品、模型能力、价格、计量和使用规则。禁止出现“上游”、供应商身份或域名、来源账号、内部账单、型号映射、转发链路及内部排查说明；英文和其它语言同样适用。模型官方名称不等于供应商身份，不为此改写协议型号或实际账单。
+范围包括模型广场、分组展示名和备注、首页、教程、使用记录、渠道状态、生图、错误提示、公开API、导出与复制给客户的文本。管理员诊断与内部验账资料独立保留，不能只在页面隐藏而仍从公开API返回。
+新增接入或动态改目录前，逐项审查公开字段，按实际来源清单检查名称和域名。客户备注只写必要的产品说明，不写接入来源、响应归一或账单归属。日期写“全天低谷日期”，不写来源排除字段和实现说明。
+执行CLI/API写入时保存前值并核对公开读回；公开API与实际客户页面检查均无来源披露才算完成。静态文案和动态字段的自动检查拦截常见词及地址，不能代替供应商名称人工核对。历史内部证据不改写。

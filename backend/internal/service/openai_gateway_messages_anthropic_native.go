@@ -155,7 +155,7 @@ func (s *OpenAIGatewayService) nativeAnthropicTargetURL(account *Account) (strin
 
 // nativeAnthropicMessagesURL 由已校验的 Anthropic 协议基址拼出 messages 端点，转发与
 // 连接测试共用。按模型分流的聚合平台（OpenCode、Command Code 等）的基址可能沿用带 /v1
-// 的 Chat Completions 基址，用版本感知拼接避免 /v1/v1/messages；其余供应商朴素拼接。
+// 的 Chat Completions 基址；多协议中转也可填写 /v1，用版本感知拼接避免重复。
 func nativeAnthropicMessagesURL(account *Account, validatedBaseURL string) string {
 	return anthropicProtocolEndpointURL(account, validatedBaseURL, "/v1/messages")
 }
@@ -167,7 +167,7 @@ func nativeAnthropicMessagesURL(account *Account, validatedBaseURL string) strin
 // 端点从不附加 ?beta=true：第三方端点不接受该参数，Cloudflare 账号 REST 端点还会直接
 // 拒绝（其 messages 端点的判定见 buildAnthropicMessagesURL，两处语义保持一致）。
 func anthropicProtocolEndpointURL(account *Account, validatedBaseURL, endpoint string) string {
-	if account.routesByModel() || account.IsOllamaCloud() || isOllamaCloudOutboundBaseURL(validatedBaseURL) {
+	if account.IsMultiProtocolAPIKey() || account.routesByModel() || account.IsOllamaCloud() || isOllamaCloudOutboundBaseURL(validatedBaseURL) {
 		return buildOpenAIEndpointURL(validatedBaseURL, endpoint)
 	}
 	return strings.TrimRight(validatedBaseURL, "/") + endpoint

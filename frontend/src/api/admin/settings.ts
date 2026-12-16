@@ -1375,7 +1375,10 @@ export interface GatewayRoutingNodeSettings {
   max_concurrency: number;
 }
 
+export type GatewayRoutingMode = "regional" | "ovh_only";
+
 export interface GatewayRoutingSettings {
+  routing_mode?: GatewayRoutingMode;
   monitor_url: string;
   traffic_protection_enabled: boolean;
   health_protection_enabled: boolean;
@@ -1396,6 +1399,7 @@ export interface GatewayRoutingNodeRuntime extends GatewayRoutingNodeSettings {
   auto_disabled: boolean;
   auto_disabled_reason?: string;
   status:
+    | "mode_standby"
     | "active"
     | "manual_disabled"
     | "auto_disabled"
@@ -1426,6 +1430,7 @@ export interface GatewayRoutingNodeRuntime extends GatewayRoutingNodeSettings {
 }
 
 export interface GatewayRoutingRuntime {
+  routing_mode?: GatewayRoutingMode;
   generated_at: string;
   monitor_checked_at: string;
   monitor_stale: boolean;
@@ -1453,6 +1458,16 @@ export async function updateGatewayRoutingSettings(
   const { data } = await apiClient.put<GatewayRoutingAdminResponse>(
     "/admin/settings/gateway-routing",
     settings,
+  );
+  return data;
+}
+
+export async function updateGatewayRoutingMode(
+  routing_mode: GatewayRoutingMode,
+): Promise<GatewayRoutingAdminResponse> {
+  const { data } = await apiClient.put<GatewayRoutingAdminResponse>(
+    "/admin/settings/gateway-routing/mode",
+    { routing_mode },
   );
   return data;
 }
@@ -1883,6 +1898,7 @@ export const settingsAPI = {
   updateOverloadCooldownSettings,
   getGatewayRoutingSettings,
   updateGatewayRoutingSettings,
+  updateGatewayRoutingMode,
   getRateLimit429CooldownSettings,
   updateRateLimit429CooldownSettings,
   getRegistrationEmailBlacklist,

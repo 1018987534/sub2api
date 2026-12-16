@@ -120,6 +120,13 @@ function normalizeRuntimeNodes(payload) {
   if (!Array.isArray(nodes) || nodes.length === 0) {
     throw new Error("routing runtime returned no nodes");
   }
+  // Persist the mode on each normalized node so both KV and bootstrap snapshots
+  // retain it without changing the existing last-good snapshot contract.
+  const mode = payload?.data?.routing_mode ?? payload?.routing_mode ?? nodes[0]?.routing_mode ?? "regional";
+  if (!["regional", "ovh_only"].includes(mode) ||
+      nodes.some((node) => node?.routing_mode != null && node.routing_mode !== mode)) {
+    throw new Error("routing runtime returned an invalid mode");
+  }
   const seenOrigins = new Set();
   return nodes.map((node) => {
     const origin = String(node?.origin ?? "").replace(/\/$/, "");
@@ -144,6 +151,7 @@ function normalizeRuntimeNodes(payload) {
     }
     return {
       id: String(node?.id ?? ""),
+      routing_mode: mode,
       origin,
       effective_weight: weight,
       target_weight: Number.parseInt(node?.target_weight ?? weight, 10),
@@ -367,6 +375,11 @@ function classifyCountry(cf) {
 }
 
 function selectOrigins(env, randomSource = crypto, runtimeNodes = null, cohort = "UNKNOWN") {
+  if (runtimeNodes?.some((node) => node.routing_mode === "ovh_only")) {
+    // Strict mode never spends traffic on ordinary relays, including retries.
+    const ovh = runtimeNodes.find((node) => node.id === OVH_NODE_ID);
+    return ovh?.origin ? [ovh.origin] : [];
+  }
   const eligible = (runtimeNodes ?? staticRoutingNodes(env)).filter((node) => node.origin && !node.auto_disabled);
   const nodes = eligible.filter((node) => node.id !== OVH_NODE_ID);
   const weightedNodes = nodes.filter((node) => node.effective_weight > 0);

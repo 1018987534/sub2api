@@ -1449,9 +1449,12 @@ func sanitizeBatchImageMetadata(in map[string]string) map[string]string {
 
 func sanitizeBatchImagePublicMessage(message string) string {
 	message = strings.TrimSpace(message)
+	if hasInternalSourceText(message) || strings.Contains(strings.ToLower(message), "provider") {
+		return "Image operation failed. Please try again later."
+	}
 	for _, marker := range []string{"gs://", "files/", "projects/"} {
 		if strings.Contains(message, marker) {
-			message = "upstream provider operation failed"
+			message = "Image operation failed. Please try again later."
 			break
 		}
 	}

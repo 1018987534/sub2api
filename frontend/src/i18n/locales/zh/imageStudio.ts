@@ -64,7 +64,7 @@ export default {
     preview: '预览',
     download: '下载',
     failed: '图片生成失败',
-    emptyResult: '上游没有返回可用图片',
+    emptyResult: "暂未生成可用图片，请调整提示词后重试。",
     completed: '已生成 {count} 张图片',
     partialResult: '已取回 {count}/{total} 张图片，其余图片未取回。请勿重复提交整批。',
     taskMissing: '图片任务 ID 缺失',

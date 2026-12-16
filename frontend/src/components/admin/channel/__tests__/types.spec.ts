@@ -180,6 +180,21 @@ describe('validateIntervals', () => {
 })
 
 describe('time pricing', () => {
+  it('preserves excluded dates when an existing price card is edited', () => {
+    const source = {
+      timezone: 'Asia/Shanghai', weekdays_only: true, excluded_dates: ['10-01', '2027-01-01'],
+      periods: [{ start_time: '09:00', end_time: '12:00', multiplier: 2 }],
+    }
+    const form = apiTimePricingToForm(source)
+    expect(formTimePricingToAPI(form)?.excluded_dates).toEqual(source.excluded_dates)
+    form.excluded_dates![0] = '10-02'
+    expect(source.excluded_dates[0]).toBe('10-01')
+    expect(validateTimePricing(form, t)).toBeNull()
+    form.excluded_dates = ['2026-02-29']
+    expect(validateTimePricing(form, t)).toContain('excludedDate')
+    form.excluded_dates = ['02-29', '2028-02-29']
+    expect(validateTimePricing(form, t)).toBeNull()
+  })
   it('uses a disabled Shanghai default', () => {
     const form = createDefaultTimePricingForm()
     expect(form).toEqual({ timezone: 'Asia/Shanghai', periods: [], weekdays_only: false })
