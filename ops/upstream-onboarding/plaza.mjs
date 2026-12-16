@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
+import { assertCustomerOffers } from './customer-display.mjs';
 
 const rateFields = { input: 'input_price', output: 'output_price', cache_read: 'cache_read_price', cache_write: 'cache_write_price', cache_write_1h: 'cache_write_1h_price', cache_write_12h: 'cache_write_12h_price' };
 const perMillion = value => value == null ? null : Number((value * 1_000_000).toFixed(10));
@@ -48,6 +49,7 @@ export function buildPlazaPlan({ existing, group, channel, verified_models, unit
       group_only: current?.group_only ?? (!current || current.hidden), group_offers: offers,
     };
     for (const key of ['fast_multiplier', 'flex_multiplier', 'ultrafast_multiplier']) if (current?.[key] != null) config[key] = current[key];
+    assertCustomerOffers(config.group_offers);
     return { method: current ? 'PUT' : 'POST', config };
   });
 }
@@ -100,6 +102,7 @@ export async function upsertPlaza(api, config, execute = false, checkpoint = () 
   const merged = { id: config.id, family: prior?.family ?? config.family, hidden: prior?.hidden ?? false, context_limits: prior?.context_limits ?? null, tiers: prior?.overrides ?? [], group_offers: prior?.group_offers ?? [], group_only: prior?.group_only ?? false };
   for (const key of ['fast_multiplier', 'flex_multiplier', 'ultrafast_multiplier']) if (prior?.[key] != null) merged[key] = prior[key];
   const result = { before: prior ?? null, method: prior ? 'PUT' : 'POST', config: { ...merged, ...config }, executed: false };
+  assertCustomerOffers(result.config.group_offers);
   checkpoint(result);
   if (!execute) return result;
   await api(result.method, '/admin/custom-model-plaza', result.config);

@@ -117,7 +117,7 @@ func (s *CustomModelPlazaService) List(ctx context.Context) ([]CustomPlazaModel,
 				}
 			}
 		}
-		models = append(models, CustomPlazaModel{ID: m.ID, Family: m.Family, Tiers: m.DefaultTiers, GroupOffers: m.GroupOffers, GroupOnly: m.GroupOnly})
+		models = append(models, CustomPlazaModel{ID: m.ID, Family: m.Family, Tiers: m.DefaultTiers, GroupOffers: publicPlazaGroupOffers(m.GroupOffers), GroupOnly: m.GroupOnly})
 	}
 	return models, nil
 }

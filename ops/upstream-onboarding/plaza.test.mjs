@@ -73,3 +73,16 @@ test('CLI entry point runs through symlinked checkout paths', () => {
     assert.match(result.stdout, /Usage: node plaza.mjs/);
   } finally { rmSync(root, { recursive: true }); }
 });
+
+test('source disclosure is rejected by both sync and upsert before any write', async () => {
+  const input = fixture();
+  input.units['deepseek-ocr'].note = '上游账单型号为 OCR';
+  assert.throws(() => buildPlazaPlan(input), /CUSTOMER_DISPLAY_INTERNAL_TEXT/);
+  input.units['deepseek-ocr'].note = '每页计价';
+  input.group.name = 'https://mdkj.lol';
+  assert.throws(() => buildPlazaPlan(input), /CUSTOMER_DISPLAY_INTERNAL_TEXT/);
+  let writes = 0;
+  const api = async method => { if (method !== 'GET') writes++; return [] };
+  await assert.rejects(upsertPlaza(api, { id: 'new-model', family: 'DeepSeek', group_offers: [{ group_id: 128, group_name: '官Key', note: 'upstream provider account' }] }, true), /CUSTOMER_DISPLAY_INTERNAL_TEXT/);
+  assert.equal(writes, 0);
+});

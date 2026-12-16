@@ -171,7 +171,7 @@ export default {
         authModeDescription: '配置默认启用实时联网搜索；API Key 模式支持 Codex 原生生图，旧版客户端可选择兼容模式。',
         authModeLegacy: '兼容模式',
         authModeApiKey: 'API Key 模式（推荐）',
-        authModeApiKeyRestartNotice: '此配置包含 API 密钥，请勿共享或提交到仓库。保存后新建会话验证；若配置未加载，再重启 Codex。生图仍需分组权限、可用余额和上游支持。',
+        authModeApiKeyRestartNotice: '此配置包含 API 密钥，请勿共享或提交到仓库。保存后新建会话验证；若配置未加载，再重启 Codex。生图仍需分组权限、可用余额和所选模型支持。',
         configTomlHint: '请确保以下内容位于 config.toml 文件的开头部分',
         note: '请确保配置目录存在。macOS/Linux 用户可运行 mkdir -p ~/.codex 创建目录。',
         noteWindows:
@@ -443,7 +443,7 @@ export default {
     imageOutputCost: '图片输出费用',
     imageSizeSource: '尺寸来源',
     imageSizeBreakdown: '尺寸明细',
-    imageSizeSourceOutput: '上游输出',
+    imageSizeSourceOutput: '生成结果',
     imageSizeSourceInput: '请求输入',
     imageSizeSourceDefault: '默认计费档位',
     imageSizeSourceLegacy: '历史记录',
@@ -497,12 +497,12 @@ export default {
       categories: {
         auth: '认证失败', rate_limit: '限流', quota: '余额/订阅',
         invalid_request: '参数错误', service_unavailable: '服务暂时不可用',
-        upstream: '上游错误', internal: '平台错误', other: '其他', cyber: '安全策略',
+        upstream: '服务错误', service: '服务错误', internal: '平台错误', other: '其他', cyber: '安全策略',
       },
       detail: {
         title: '错误请求详情',
-        responseBody: '上游响应内容',
-        upstreamStatus: '上游状态码',
+        responseBody: '错误详情',
+        upstreamStatus: '服务状态码',
         loadFailed: '加载详情失败，请稍后重试',
       },
     },

@@ -9,7 +9,7 @@ export default {
   timezone: 'Timezone',
   weekdaysOnly: 'Peak periods apply Monday–Friday only; weekends and listed dates remain off-peak all day',
   dailyPeriods: 'Daily periods below; listed dates use base rates all day',
-  excludedDates: 'View {count} upstream excluded dates (explicit list, not an automatic holiday calendar)',
+  excludedDates: "View {count} all-day off-peak dates",
   period: 'Applicable period',
   offPeak: 'Other periods (off-peak)',
   weekdays: 'Weekdays',

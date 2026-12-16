@@ -599,6 +599,12 @@ func RedactChannelMonitorV2Errors(list *ChannelMonitorV2List[ChannelMonitorV2Err
 	for i := range list.Items {
 		list.Items[i].Count = 0
 		list.Items[i].Details = nil
+		switch list.Items[i].Category {
+		case "upstream_forbidden":
+			list.Items[i].Category = "service_forbidden"
+		case "upstream_5xx":
+			list.Items[i].Category = "service_error"
+		}
 	}
 }
 

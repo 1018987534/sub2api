@@ -37,6 +37,9 @@ func validatePlazaGroupOffers(offers []CustomPlazaGroupOffer, groupOnly bool) er
 		if offer.GroupID <= 0 || seen[offer.GroupID] || strings.TrimSpace(offer.GroupName) == "" || utf8.RuneCountInString(offer.GroupName) > 80 || strings.ContainsFunc(offer.GroupName, unicode.IsControl) || utf8.RuneCountInString(offer.Note) > 500 || strings.ContainsFunc(offer.Note, unicode.IsControl) {
 			return invalid()
 		}
+		if hasInternalSourceText(offer.GroupName) || hasInternalSourceText(offer.Note) {
+			return infraerrors.BadRequest("CUSTOM_PLAZA_INTERNAL_DISPLAY_TEXT", "customer display text must not contain source or internal routing details")
+		}
 		seen[offer.GroupID] = true
 		if offer.TimePricing != nil && (len(offer.TimePricing.Periods) == 0 || len(offer.TimePricing.Periods) > 24 || len(offer.TimePricing.ExcludedDates) > 366 || validateChannelTimePricing(offer.TimePricing) != nil) {
 			return invalid()
@@ -69,4 +72,21 @@ func validatePlazaGroupOffers(offers []CustomPlazaGroupOffer, groupOnly bool) er
 		}
 	}
 	return nil
+}
+
+// Protect public reads of legacy records without mutating administrator data.
+func publicPlazaGroupOffers(offers []CustomPlazaGroupOffer) []CustomPlazaGroupOffer {
+	if offers == nil {
+		return nil
+	}
+	public := append([]CustomPlazaGroupOffer(nil), offers...)
+	for i := range public {
+		if hasInternalSourceText(public[i].GroupName) {
+			public[i].GroupName = "Service"
+		}
+		if hasInternalSourceText(public[i].Note) {
+			public[i].Note = ""
+		}
+	}
+	return public
 }

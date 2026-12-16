@@ -30,8 +30,10 @@ describe('group-specific reference prices', () => {
     expect(text).toContain('工作日 09:00–12:00')
     expect(text).toContain('工作日 14:00–18:00')
     expect(text).toContain('Asia/Shanghai')
-    expect(text).toContain('周末和下列排除日期全天低谷')
+    expect(text).toContain('周末及以下日期全天低谷')
     expect(text).toContain('10-01、10-02')
+    expect(text).toContain('查看 2 个全天低谷日期')
+    expect(text).not.toMatch(/上游|upstream|账单型号|供应商/i)
   })
   it('keeps tools out of the token table and preserves exact unit precision', () => {
     const wrapper = render()
