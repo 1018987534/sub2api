@@ -51,6 +51,7 @@ async function loadAllSettings() {
     ])
     runtimeSettings.value = runtime
     emailConfig.value = email
+    emailConfig.value.account_error ??= { enabled: false, recipients: [] }
     advancedSettings.value = advanced
     // 兼容旧 payload：后端未返回该字段时补默认值，保证表单可绑定
     if (advancedSettings.value && !advancedSettings.value.openai_account_quota_auto_pause) {
@@ -84,6 +85,7 @@ watch(() => props.show, (show) => {
 // 邮件输入
 const alertRecipientInput = ref('')
 const reportRecipientInput = ref('')
+const accountErrorRecipientInput = ref('')
 
 // 严重级别选项
 const severityOptions: Array<{ value: AlertSeverity | ''; label: string }> = [
@@ -99,9 +101,10 @@ function isValidEmailAddress(email: string): boolean {
 }
 
 // 添加收件人
-function addRecipient(target: 'alert' | 'report') {
+function addRecipient(target: 'alert' | 'report' | 'account_error') {
   if (!emailConfig.value) return
-  const raw = (target === 'alert' ? alertRecipientInput.value : reportRecipientInput.value).trim()
+  const input = { alert: alertRecipientInput, report: reportRecipientInput, account_error: accountErrorRecipientInput }[target]
+  const raw = input.value.trim()
   if (!raw) return
 
   if (!isValidEmailAddress(raw)) {
@@ -110,18 +113,17 @@ function addRecipient(target: 'alert' | 'report') {
   }
 
   const normalized = raw.toLowerCase()
-  const list = target === 'alert' ? emailConfig.value.alert.recipients : emailConfig.value.report.recipients
+  const list = emailConfig.value[target].recipients
   if (!list.includes(normalized)) {
     list.push(normalized)
   }
-  if (target === 'alert') alertRecipientInput.value = ''
-  else reportRecipientInput.value = ''
+  input.value = ''
 }
 
 // 移除收件人
-function removeRecipient(target: 'alert' | 'report', email: string) {
+function removeRecipient(target: 'alert' | 'report' | 'account_error', email: string) {
   if (!emailConfig.value) return
-  const list = target === 'alert' ? emailConfig.value.alert.recipients : emailConfig.value.report.recipients
+  const list = emailConfig.value[target].recipients
   const idx = list.indexOf(email)
   if (idx >= 0) list.splice(idx, 1)
 }
@@ -195,6 +197,9 @@ const validation = computed(() => {
     errors.push(t('admin.ops.settings.validation.upstreamErrorRateMaxRange'))
   }
 
+  if (emailConfig.value?.account_error.enabled && emailConfig.value.account_error.recipients.length === 0) {
+    errors.push(t('admin.ops.email.validation.accountErrorRecipientsRequired'))
+  }
   return { valid: errors.length === 0, errors }
 })
 
@@ -263,6 +268,25 @@ async function saveAllSettings() {
             class="input"
           />
           <p class="mt-1 text-xs text-gray-500">{{ t('admin.ops.settings.evaluationIntervalHint') }}</p>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-gray-50 p-4 dark:bg-dark-700/50" data-testid="account-error-config">
+        <div class="flex items-center justify-between gap-4">
+          <h4 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.ops.email.accountErrorTitle') }}</h4>
+          <Toggle v-model="emailConfig.account_error.enabled" :aria-label="t('admin.ops.email.accountErrorTitle')" />
+        </div>
+        <p class="my-3 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.ops.email.accountErrorHint') }}</p>
+        <label class="input-label" for="account-error-email-input">{{ t('admin.ops.email.recipients') }}</label>
+        <div class="flex gap-2">
+          <input id="account-error-email-input" v-model="accountErrorRecipientInput" type="email" class="input" :placeholder="t('admin.ops.settings.emailPlaceholder')" @keydown.enter.prevent="addRecipient('account_error')" />
+          <button class="btn btn-secondary whitespace-nowrap" type="button" @click="addRecipient('account_error')">{{ t('common.add') }}</button>
+        </div>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <span v-for="email in emailConfig.account_error.recipients" :key="email" class="inline-flex items-center gap-2 rounded-full bg-blue-100 px-3 py-1 text-xs font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
+            {{ email }}
+            <button type="button" :aria-label="t('common.delete') + ' ' + email" @click="removeRecipient('account_error', email)">×</button>
+          </span>
         </div>
       </div>
 

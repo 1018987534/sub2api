@@ -737,6 +737,10 @@ export interface AlertEvent {
 }
 
 export interface EmailNotificationConfig {
+  account_error: {
+    enabled: boolean
+    recipients: string[]
+  }
   alert: {
     enabled: boolean
     recipients: string[]

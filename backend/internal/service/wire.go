@@ -596,6 +596,14 @@ func ProvideOpsAggregationService(
 	return svc
 }
 
+func ProvideAccountErrorNotificationService(repo AccountErrorNotificationRepository, email *EmailService, ops *OpsService, settings SettingRepository, cfg *config.Config) *AccountErrorNotificationService {
+	svc := NewAccountErrorNotificationService(repo, email, ops, settings)
+	if controlPlaneEnabled(cfg) {
+		releasecontrol.Start("ProvideAccountErrorNotificationService", svc.Start)
+	}
+	return svc
+}
+
 // ProvideOpsAlertEvaluatorService creates and starts OpsAlertEvaluatorService.
 func ProvideOpsAlertEvaluatorService(
 	opsService *OpsService,
@@ -990,6 +998,7 @@ var ProviderSet = wire.NewSet(
 	ProvideOpsMetricsCollector,
 	ProvideOpsAggregationService,
 	ProvideOpsAlertEvaluatorService,
+	ProvideAccountErrorNotificationService,
 	ProvideOpsCleanupService,
 	ProvideOpsScheduledReportService,
 	NewEmailService,
