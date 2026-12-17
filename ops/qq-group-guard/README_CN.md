@@ -19,6 +19,8 @@
 没有算法能保证全部广告都识别且零误判。自动禁言只处理语义结论与可见证据同时成立的消息。现场验收需区分：算法样本、实时消息连接、真实违规触发和禁言读回，不能用健康检查代替处罚验收。
 
 参考项目：
+
+模型使用明确的qwen3-vl:2b-instruct标签。通用2b标签可能指向Thinking版本，固定输出长度下会只生成思考而没有JSON；部署时需核对实际模型标签并运行合成样本。
 - https://github.com/RapidAI/RapidOCR ：本地OCR，使用其rapidocr-onnxruntime发行包。
 - https://github.com/QwenLM/Qwen3-VL ：本地文字与图像语义判断。
 - https://github.com/ollama/ollama ：本地模型服务与结构化输出。

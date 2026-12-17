@@ -3,7 +3,7 @@
   "self_id": 987654321,
   "onebot_url": "http://127.0.0.1:3000",
   "model_url": "http://127.0.0.1:11434",
-  "model": "qwen3-vl:2b",
+  "model": "qwen3-vl:2b-instruct",
   "state_path": "/data/state.db",
   "first_mute_seconds": 3600,
   "repeat_mute_seconds": 2592000,

@@ -12,7 +12,7 @@ from media import MediaInspector
 def run(output):
     from PIL import Image, ImageDraw, ImageFont
     import qrcode
-    config = {'model_url': 'http://127.0.0.1:11434', 'model': 'qwen3-vl:2b', 'confidence': 0.95}
+    config = {'model_url': 'http://127.0.0.1:11434', 'model': 'qwen3-vl:2b-instruct', 'confidence': 0.95}
     detector = Detector(config)
     media = MediaInspector(lambda action, params: (_ for _ in ()).throw(RuntimeError('QQ API not permitted in synthetic evaluation')))
     samples = [
