@@ -284,7 +284,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				h.responsesErrorResponse(c, cls.Status, cls.ErrType, message)
 				return
 			}
-			action := fs.HandleSelectionExhausted(requestCtx)
+			action := fs.HandleSelectionExhausted(requestCtx, err)
 			switch action {
 			case FailoverContinue:
 				continue
@@ -362,7 +362,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
 			if isPoolRequest {
 				poolDenials.deny(account.Platform)
-				fs.FailedAccountIDs[account.ID] = struct{}{}
+				fs.RejectAccount(account.ID)
 				if _, ok := compositePoolSelectionRetryContext(requestCtx, poolDenials); ok {
 					continue
 				}
@@ -398,7 +398,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					poolDenials.deny(account.Platform)
 				}
 				lastPolicyFailure = attemptPolicy.Failure
-				fs.FailedAccountIDs[account.ID] = struct{}{}
+				fs.RejectAccount(account.ID)
 				// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 				if _, ok := compositePoolSelectionRetryContext(requestCtx, poolDenials); !ok {
 					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {

@@ -39,6 +39,7 @@ func NewAPIKeyAuthMiddleware(apiKeyService *service.APIKeyService, subscriptionS
 // 异步生图查询允许已耗尽额度的 Key 拉取自身任务结果。
 func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Request = c.Request.WithContext(service.WithAccountRotation(c.Request.Context()))
 		authStarted := time.Now()
 		markAuthLatency := func() {
 			service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(authStarted).Milliseconds())

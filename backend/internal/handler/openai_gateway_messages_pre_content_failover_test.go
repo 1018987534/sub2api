@@ -119,6 +119,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	upstream := &preContentFailoverUpstream{respond: sc.respond}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Gateway.MaxAccountSwitches = 3
+	if len(sc.accounts) == 1 {
+		cfg.Gateway.MaxAccountSwitches = 0
+	}
 	cfg.Gateway.StreamKeepaliveInterval = 1
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -133,6 +136,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 		acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
 	}
 	h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(cache), billingCache, &service.APIKeyService{}, nil, sc.passthrough, nil, nil, cfg)
+	if len(sc.accounts) == 1 {
+		h.maxAccountSwitches = 0
+	}
 	apiKey := &service.APIKey{
 		ID: 9102, GroupID: &groupID,
 		User:  &service.User{ID: 9103, Status: service.StatusActive},

@@ -569,8 +569,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	maxAccountSwitches := h.maxAccountSwitchesGemini
 	var cachedContentExclusions map[int64]struct{}
 	if cachedContentBinding != nil {
-		// 缓存只存在于绑定账号：排除分组内其余账号，失败不换号。
-		maxAccountSwitches = 0
+		// 缓存只存在于绑定账号：排除其它账号，轮换只允许复用此号。
 		sessionBoundAccountID = cachedContentBinding.AccountID
 		c.Request = c.Request.WithContext(service.WithGeminiCachedContentBound(c.Request.Context()))
 		cachedContentExclusions, err = h.gatewayService.GeminiExplicitCacheExclusions(c.Request.Context(), apiKey.GroupID, cachedContentBinding.AccountID)
@@ -605,6 +604,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				return
 			}
 			if cachedContentBinding != nil {
+				if fs.LastFailoverErr != nil && fs.HandleSelectionExhausted(c.Request.Context(), err) == FailoverContinue {
+					continue
+				}
 				if fs.LastFailoverErr != nil {
 					h.handleGeminiCachedContentFailoverExhausted(c, fs.LastFailoverErr)
 					return
@@ -630,7 +632,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				googleError(c, cls.Status, message)
 				return
 			}
-			action := fs.HandleSelectionExhausted(c.Request.Context())
+			action := fs.HandleSelectionExhausted(c.Request.Context(), err)
 			switch action {
 			case FailoverContinue:
 				ctx := service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled())

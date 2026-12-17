@@ -146,15 +146,10 @@ func TestOpenAIRequestFailoverFifthAccount(t *testing.T) {
 
 func TestOpenAIRequestFailoverExhaustionAllowsOneFreshAttempt(t *testing.T) {
 	upstream := &unavailableRetryUpstream{bodies: []string{requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, openAIPassthroughKeepaliveSuccessSSE}}
-	retries := 3
-	h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{poolRetryCount: &retries, accountCount: 5})
+	h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{accountCount: 5})
 	h.maxAccountSwitches = 50
-	require.NotContains(t, runRequestFailoverTest(t, h, requestFailoverBody), "response.completed")
-	require.Equal(t, []int64{1, 2, 3, 4, 5}, upstream.calls)
-	require.NotContains(t, runRequestFailoverTest(t, h, requestFailoverBody), "response.completed")
-	require.Len(t, upstream.calls, 6, "do not restart the entire failed pool")
 	require.Contains(t, runRequestFailoverTest(t, h, requestFailoverBody), "response.completed")
-	require.Len(t, upstream.calls, 7)
+	require.Equal(t, []int64{1, 2, 3, 4, 5, 1, 2}, upstream.calls, "completed round restarts before returning an avoidable failure")
 }
 
 func TestOpenAIRequestFailoverAfterOutputRotatesOnClientRetry(t *testing.T) {
@@ -235,11 +230,53 @@ func TestOpenAIRequestFailoverSingleRouteAcrossGateways(t *testing.T) {
 	gateway := func() *OpenAIGatewayHandler {
 		return newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{accountCount: 1, cache: repository.NewGatewayCache(client)})
 	}
-	require.NotContains(t, runRequestFailoverTest(t, gateway(), requestFailoverBody), "response.completed")
+	first := gateway()
+	first.maxAccountSwitches = 0
+	require.NotContains(t, runRequestFailoverTest(t, first, requestFailoverBody), "response.completed")
 	require.Equal(t, []int64{1}, upstream.calls)
 	require.Contains(t, runRequestFailoverTest(t, gateway(), requestFailoverBody), "response.completed")
 	require.Equal(t, []int64{1, 1}, upstream.calls)
 	for _, k := range server.Keys() {
 		require.False(t, strings.HasPrefix(k, "openai_request_"), "completed request left a stale claim or failure")
+	}
+}
+
+func TestGlobalCyclicRotationOpenAIRealHandlers(t *testing.T) {
+	for _, endpoint := range []string{"/v1/responses", "/v1/messages", "/v1/chat/completions"} {
+		for _, count := range []int{1, 2} {
+			t.Run(endpoint+strconv.Itoa(count), func(t *testing.T) {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				defer client.Close()
+				upstream := &unavailableRetryUpstream{bodies: []string{requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, requestFailoverHTTP2, openAIPassthroughKeepaliveSuccessSSE}}
+				h := newOpenAIPassthroughKeepaliveHandler(t, upstream, openAIKeepaliveTestOptions{accountCount: count, forceResponses: true, cache: repository.NewGatewayCache(client)})
+				h.maxAccountSwitches = 5
+				c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+				c.Request.URL.Path = endpoint
+				c.Request.Header.Set("session_id", "cyclic-real-handlers")
+				key, _ := c.Get(string(middleware2.ContextKeyAPIKey))
+				key.(*service.APIKey).Group.AllowMessagesDispatch = true
+				requestBody := "{\"model\":\"gpt-5.1\",\"stream\":true,\"max_tokens\":32,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"input\":\"hello\"}"
+				c.Request.Body = io.NopCloser(strings.NewReader(requestBody))
+				switch endpoint {
+				case "/v1/messages":
+					h.Messages(c)
+				case "/v1/chat/completions":
+					h.ChatCompletions(c)
+				default:
+					h.Responses(c)
+				}
+				require.Contains(t, rec.Body.String(), "ok")
+				require.Len(t, upstream.calls, 6)
+				for i, id := range upstream.calls {
+					if i > 0 && count > 1 {
+						require.NotEqual(t, upstream.calls[i-1], id)
+					} else if count == 1 {
+						require.Equal(t, int64(1), id)
+					}
+				}
+				t.Logf("cyclic endpoint=%s accounts=%v", endpoint, upstream.calls)
+			})
+		}
 	}
 }

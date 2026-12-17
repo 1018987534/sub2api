@@ -25,6 +25,7 @@ func APIKeyAuthGoogle(apiKeyService *service.APIKeyService, cfg *config.Config) 
 // It is intended for Gemini native endpoints (/v1beta) to match Gemini SDK expectations.
 func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Request = c.Request.WithContext(service.WithAccountRotation(c.Request.Context()))
 		authStarted := time.Now()
 		markAuthLatency := func() {
 			service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(authStarted).Milliseconds())

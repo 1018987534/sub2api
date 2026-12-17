@@ -345,7 +345,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不会把原 sticky 账号当 platform mismatch
 				// 清掉粘性绑定；其它平台成功后按用户目标正常改绑。
-				failedAccountIDs[account.ID] = struct{}{}
+				rotation.RejectAccount(account.ID)
 				retryCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 				if !ok {
 					respondCompositePoolAttemptPolicyFailure(c, attemptPolicy.Failure, streamAwareWrite)
@@ -363,6 +363,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号；否决次数达上限则按无可用账号终止。
+			rotation.RejectAccount(account.ID)
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
 				return
@@ -382,7 +383,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later", streamStarted)
 				return
 			}
-			failedAccountIDs[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		routingDuration := time.Since(routingStart)
@@ -545,7 +546,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						}
 					}
 
-					failedAccountIDs[account.ID] = struct{}{}
+					rotation.RecordFailure(account.ID, failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)

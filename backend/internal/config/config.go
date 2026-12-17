@@ -1230,11 +1230,11 @@ type GatewayConfig struct {
 	// 是否允许对部分 400 错误触发 failover（默认关闭以避免改变语义）
 	FailoverOn400 bool `mapstructure:"failover_on_400"`
 
-	// 账户切换最大次数（遇到上游错误时切换到其他账户的次数上限）
+	// 推理重试总预算：失败一次重新选号，候选轮完后循环；单号也消耗一次预算。
 	MaxAccountSwitches int `mapstructure:"max_account_switches"`
 	// Gemini 账户切换最大次数（Gemini 平台单独配置，因 API 限制更严格）
 	MaxAccountSwitchesGemini int `mapstructure:"max_account_switches_gemini"`
-	// Gemini 同账号重试次数（429/5xx 等可重试错误在换号前对同一账号的重发次数，不含首次请求）
+	// Gemini 重试预算（保留配置名兼容）：客户推理按账号轮换优先；固定账号诊断仍可同号重试。
 	MaxSameAccountRetriesGemini int `mapstructure:"max_same_account_retries_gemini"`
 
 	// Let the upstream decide whether to stream thought summaries on Antigravity Gemini compatibility requests.

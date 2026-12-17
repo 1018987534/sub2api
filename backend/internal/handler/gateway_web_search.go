@@ -136,6 +136,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}
 
 	failedAccounts := make(map[int64]struct{})
+	rotation := service.NewAccountRetryCycle(failedAccounts, nil)
 	var account *service.Account
 	var accountReleaseFunc func()
 	var nativeResp *websearch.SearchResponse
@@ -150,10 +151,13 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 	}()
 
 	// First attempt + up to 3 failover accounts (max 4 total).
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt := 0; attempt < 4; {
 		selected, selectErr := h.gatewayService.SelectAccountWithLoadAwareness(
 			c.Request.Context(), groupID, "", searchModel, failedAccounts, "", 0,
 		)
+		if rotation.RetrySelection(c.Request.Context(), selected, selectErr) {
+			continue
+		}
 		if selectErr != nil {
 			if attempt == 0 {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
@@ -186,9 +190,11 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 				h.handleConcurrencyError(c, acquireErr, "account", false)
 				return
 			}
-			failedAccounts[selected.Account.ID] = struct{}{}
+			rotation.RejectAccount(selected.Account.ID)
+			attempt++
 			continue
 		}
+		attempt++
 		account = selected.Account
 		accountReleaseFunc = release
 
@@ -204,7 +210,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		if !errors.As(err, &failoverErr) || !failoverErr.ShouldRetryNextAccount() {
 			break
 		}
-		failedAccounts[account.ID] = struct{}{}
+		rotation.RecordFailure(account.ID, failoverErr)
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 			accountReleaseFunc = nil

@@ -94,6 +94,10 @@ func NewGatewayHandler(
 		if cfg.Gateway.MaxAccountSwitchesGemini > 0 {
 			maxAccountSwitchesGemini = cfg.Gateway.MaxAccountSwitchesGemini
 		}
+		// Move the former same-account budget into the rotation loop.
+		if cfg.Gateway.MaxSameAccountRetriesGemini > maxAccountSwitchesGemini {
+			maxAccountSwitchesGemini = cfg.Gateway.MaxSameAccountRetriesGemini
+		}
 	}
 
 	// 初始化用户消息串行队列 helper
@@ -387,7 +391,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
 					return
 				}
-				action := fs.HandleSelectionExhausted(c.Request.Context())
+				action := fs.HandleSelectionExhausted(c.Request.Context(), err)
 				switch action {
 				case FailoverContinue:
 					ctx := service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled())
@@ -766,7 +770,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
 					return
 				}
-				action := fs.HandleSelectionExhausted(c.Request.Context())
+				action := fs.HandleSelectionExhausted(c.Request.Context(), err)
 				switch action {
 				case FailoverContinue:
 					ctx := service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled())
@@ -859,7 +863,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						poolDenials.deny(account.Platform)
 					}
 					lastPolicyFailure = attemptPolicy.Failure
-					fs.FailedAccountIDs[account.ID] = struct{}{}
+					fs.RejectAccount(account.ID)
 					// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 					if _, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials); !ok {
 						streamAwareWrite := func(cc *gin.Context, status int, code, message string) {

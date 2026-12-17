@@ -145,7 +145,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 				h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}
-			switch fs.HandleSelectionExhausted(c.Request.Context()) {
+			switch fs.HandleSelectionExhausted(c.Request.Context(), err) {
 			case FailoverContinue:
 				continue
 			case FailoverCanceled:

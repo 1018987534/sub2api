@@ -202,7 +202,7 @@ func TestOpenAIRequestFailoverPreferenceProtectsHardExclusions(t *testing.T) {
 	ok, err := svc.BeginOpenAIRequestAttempt(ctx, r, account)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Len(t, r.Excluded, 3)
+	require.Equal(t, map[int64]struct{}{7: {}}, r.Excluded)
 	claimed := svc.openaiRequestClaims[openAIRequestClaimKey{"a", 1}]
 	svc.ClearOpenAIRequestFailures(ctx, "a")
 	ok, err = svc.BeginOpenAIRequestAttempt(ctx, NewOpenAIRequestPreference("a", nil), account)
@@ -219,7 +219,7 @@ func TestOpenAIRequestFailoverPreferenceProtectsHardExclusions(t *testing.T) {
 	ok, err = svc.BeginOpenAIRequestAttempt(ctx, next, &Account{ID: 2, Platform: PlatformOpenAI})
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.False(t, next.RetrySelection(ctx, nil, ErrNoAvailableAccounts), "do not re-enter the old pool after starting a new attempt")
+	require.True(t, next.RetrySelection(ctx, nil, ErrNoAvailableAccounts), "completed failures are reusable in a later selection round")
 }
 
 func TestOpenAIRequestFailoverActiveBackupOnlyRelaxesHistory(t *testing.T) {

@@ -935,7 +935,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		)
 		account := selection.Account
 		if videoRead && (!h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
-			failedAccountIDs[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
@@ -974,7 +974,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			// The public Responses HTTP API supports previous_response_id on API-key
 			// accounts. OAuth/SetupToken upstreams do not, so keep searching instead
 			// of silently deleting continuation state from a mixed account pool.
-			failedAccountIDs[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
@@ -1045,7 +1045,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不会把原 sticky 账号当 platform mismatch
 				// 清掉粘性绑定；其它平台成功后按用户目标正常改绑。
-				failedAccountIDs[account.ID] = struct{}{}
+				rotation.RejectAccount(account.ID)
 				retryCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 				if !ok {
 					respondCompositePoolAttemptPolicyFailure(c, attemptPolicy.Failure, streamAwareWrite)
@@ -1064,6 +1064,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
+			rotation.RejectAccount(account.ID)
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
 				return
@@ -1083,7 +1084,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "request_failover_state_unavailable", "Account rotation state is unavailable; please retry later", streamStarted)
 				return
 			}
-			failedAccountIDs[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 
@@ -1304,7 +1305,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						}
 					}
 
-					failedAccountIDs[account.ID] = struct{}{}
+					rotation.RecordFailure(account.ID, failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
@@ -1810,7 +1811,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				lastPolicyFailure = attemptPolicyMsg.Failure
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不清掉原 sticky 粘性绑定。
-				failedAccountIDs[account.ID] = struct{}{}
+				rotation.RejectAccount(account.ID)
 				retryCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 				if !ok {
 					respondCompositePoolAttemptPolicyFailure(c, attemptPolicyMsg.Failure, func(cc *gin.Context, status int, code, message string) {
@@ -1827,6 +1828,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
+			rotation.RejectAccount(account.ID)
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
 				return
@@ -1846,7 +1848,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				h.anthropicStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Account rotation state is unavailable; please retry later", streamStarted)
 				return
 			}
-			failedAccountIDs[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
@@ -2001,7 +2003,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						}
 					}
 
-					failedAccountIDs[account.ID] = struct{}{}
+					rotation.RecordFailure(account.ID, failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
@@ -3537,7 +3539,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 
-		failedAccountIDs[account.ID] = struct{}{}
+		rotation.RecordFailure(account.ID, failoverErr)
 		lastFailoverErr = failoverErr
 		if switchCount >= maxAccountSwitches {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
@@ -3638,7 +3640,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if attemptPolicyWS.Failure.deniesPlatform() {
 					wsPoolDenials.deny(account.Platform)
 				}
-				failedAccountIDs[account.ID] = struct{}{}
+				rotation.RejectAccount(account.ID)
 				retryCtx, ok := compositePoolSelectionRetryContext(ctx, wsPoolDenials)
 				if !ok {
 					if attemptPolicyWS.Failure.QuotaErr != nil {
@@ -3681,6 +3683,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					accountReleaseFunc()
 				}
 				reqLog.Debug("openai.websocket_account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+				rotation.RejectAccount(account.ID)
 				if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 					reqLog.Warn("openai.websocket_profit_veto_attempts_exhausted", zap.Int("profit_veto_count", profitVetoCount))
 					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
@@ -3718,6 +3721,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					fastReleaseFunc()
 				}
 				reqLog.Debug("openai.websocket_account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+				rotation.RejectAccount(account.ID)
 				if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 					reqLog.Warn("openai.websocket_profit_veto_attempts_exhausted", zap.Int("profit_veto_count", profitVetoCount))
 					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
@@ -4082,7 +4086,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account rotation state is unavailable; please reconnect later")
 				return
 			}
-			failedAccountIDs[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		wsFirstMessage := wsAttemptMessage

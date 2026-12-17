@@ -59,6 +59,7 @@ func (u *boundRetryUpstream) requestBodies() []string {
 func newBoundRetryEnv(t *testing.T, upstream *boundRetryUpstream, retryCodes ...int) *cachedBillingEnv {
 	t.Helper()
 	env := newCachedBillingEnv(t, 500, 900)
+	env.h.maxAccountSwitchesGemini = 2
 	creds := env.accounts[900].Credentials
 	creds["base_url"] = "https://gw.example.com"
 	creds[service.GeminiExplicitCacheUpstreamCredentialKey] = true

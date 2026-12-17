@@ -145,11 +145,12 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	}
 
 	excluded := make(map[int64]struct{})
+	rotation := NewAccountRetryCycle(excluded, nil)
 	// Live 按通话时长计费，不属于 token 利润门的语义范围：显式豁免，避免
 	// 防御性装门按文本 D 过滤 Live 账号池且门与计费时刻不同源。
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	var lastErr error
-	for attempt := 0; attempt <= 3; attempt++ {
+	for attempt := 0; attempt <= 3; {
 		selection, _, selectErr := s.SelectAccountWithSchedulerForCapability(
 			ctx,
 			identity.GroupID,
@@ -163,6 +164,9 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			false,
 			false,
 		)
+		if rotation.RetrySelection(ctx, selection, selectErr) {
+			continue
+		}
 		if selectErr != nil {
 			if lastErr != nil {
 				return nil, lastErr
@@ -202,6 +206,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			return nil, ErrLiveConcurrencyFull
 		}
 
+		attempt++
 		created, createErr := s.createUpstreamLiveCall(ctx, account, request, attestation)
 		selection.ReleaseFunc()
 		if createErr != nil {
@@ -209,7 +214,7 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			if !s.shouldFailoverLiveCreateError(account, createErr) {
 				return nil, createErr
 			}
-			excluded[account.ID] = struct{}{}
+			rotation.RecordFailure(account.ID)
 			lastErr = createErr
 			continue
 		}
