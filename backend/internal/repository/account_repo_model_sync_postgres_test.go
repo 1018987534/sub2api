@@ -171,6 +171,10 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, current.IsModelSupported("gpt-6.1-sol"))
 		require.False(t, current.IsModelSupported("gpt-6-luna"))
+		proxyID := int64(42)
+		projectionInput := *current
+		projectionInput.ProxyID = &proxyID
+		require.Equal(t, &proxyID, buildSchedulerMetadataAccount(projectionInput).ProxyID)
 		_, payload, err := marshalSchedulerCacheAccount(*current)
 		require.NoError(t, err)
 		var projected service.Account

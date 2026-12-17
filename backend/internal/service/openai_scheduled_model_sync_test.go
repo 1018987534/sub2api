@@ -125,3 +125,20 @@ func TestScheduledOpenAIModelSyncListingIsLocalAndAliasesMatchForward(t *testing
 	NormalizeAutomaticModelState(&a)
 	require.NotNil(t, modelSyncSnapshot(&a).ScheduledCatalog, "ordinary edits must preserve the managed directory")
 }
+
+func TestScheduledOpenAIModelSyncHydratesOldOwnerMetadataBeforeSelection(t *testing.T) {
+	full := liveAccount(1, PlatformOpenAI, true)
+	full.Extra["openai_passthrough"] = true
+	seedScheduledOpenAIModels(&full, "gpt-6.1-sol")
+	oldMetadata := cloneLiveAccount(full)
+	delete(oldMetadata.Extra, UpstreamModelSyncSnapshotKey)
+	cache := &snapshotHydrationCache{snapshot: []*Account{&oldMetadata}, accounts: map[int64]*Account{1: &full}}
+	snapshot := NewSchedulerSnapshotService(cache, nil, nil, nil, testConfig())
+	groupID := int64(9)
+	accounts, _, err := snapshot.ListSchedulableAccounts(context.Background(), &groupID, PlatformOpenAI, false)
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	require.True(t, accounts[0].IsModelSupported("gpt-6.1-sol"))
+	require.False(t, accounts[0].IsModelSupported("gpt-6-luna"))
+	require.NotContains(t, oldMetadata.Extra, UpstreamModelSyncSnapshotKey, "the shared old metadata is immutable")
+}
