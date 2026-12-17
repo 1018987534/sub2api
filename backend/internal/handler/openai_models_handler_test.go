@@ -53,7 +53,8 @@ func TestOrdinaryPinnedModelsUsesSelectedAccountsAndFinalETag(t *testing.T) {
 	var response gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &response))
 	require.Equal(t, "model", response.Data[0].Object)
-	require.Equal(t, "first", response.Data[0].OwnedBy)
+	require.Empty(t, response.Data[0].OwnedBy)
+	require.NotContains(t, first.Body.String(), "owned_by")
 	require.EqualValues(t, 123, response.Data[0].Created)
 	require.Equal(t, []int64{2, 3}, upstream.accountIDs())
 	alias := performOrdinaryPinnedModelsRequest(t, h, group, "/models", first.Header().Get("ETag"))
@@ -112,6 +113,10 @@ func TestOrdinaryPinnedModelsFailureAndEmptyPolicies(t *testing.T) {
 				CodexModelsManifestConfig: service.GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: tc.accountIDs, FallbackToScheduler: tc.fallback}}
 			recorder := performOrdinaryPinnedModelsRequest(t, h, group, "/v1/models", "")
 			require.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
+			if tc.wantStatus != 200 {
+				require.NotContains(t, recorder.Body.String(), "upstream")
+				require.NotContains(t, recorder.Body.String(), "account")
+			}
 			if tc.wantStatus == 200 {
 				require.Equal(t, len(tc.wantIDs), len(ordinaryPinnedModelIDs(t, recorder)))
 				if len(tc.wantIDs) > 0 {
@@ -171,7 +176,8 @@ func TestPinnedModelsAllowlistExpandsWildcardsForBothRepresentations(t *testing.
 				recorder := performOrdinaryPinnedModelsRequest(t, h, group, "/v1/models", "")
 				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 				require.Equal(t, []string{"public-b", "public-a"}, ordinaryPinnedModelIDs(t, recorder))
-				require.Contains(t, recorder.Body.String(), `"owned_by":"provider"`)
+				require.NotContains(t, recorder.Body.String(), "owned_by")
+				require.NotContains(t, recorder.Body.String(), "gpt-5.5")
 			}
 		})
 	}
@@ -210,7 +216,8 @@ func TestPinnedModelsMappingFollowsUpstreamDiscoveryForBothRepresentations(t *te
 				require.Contains(t, recorder.Body.String(), `"context_window":424242`)
 			} else {
 				require.Equal(t, []string{"custom-concrete", "public-alias"}, ordinaryPinnedModelIDs(t, recorder))
-				require.Contains(t, recorder.Body.String(), `"owned_by":"provider"`)
+				require.NotContains(t, recorder.Body.String(), "owned_by")
+				require.NotContains(t, recorder.Body.String(), "gpt-5.5")
 			}
 		})
 	}

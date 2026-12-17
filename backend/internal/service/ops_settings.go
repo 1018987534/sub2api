@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -94,6 +95,13 @@ func (s *OpsService) UpdateEmailNotificationConfig(ctx context.Context, req *Ops
 		cfg.Report.AccountHealthErrorRateThreshold = req.Report.AccountHealthErrorRateThreshold
 	}
 
+	if req.AccountError != nil {
+		cfg.AccountError.Enabled = req.AccountError.Enabled
+		if req.AccountError.Recipients != nil {
+			cfg.AccountError.Recipients = req.AccountError.Recipients
+		}
+	}
+
 	if err := validateOpsEmailNotificationConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -111,6 +119,7 @@ func (s *OpsService) UpdateEmailNotificationConfig(ctx context.Context, req *Ops
 
 func defaultOpsEmailNotificationConfig() *OpsEmailNotificationConfig {
 	return &OpsEmailNotificationConfig{
+		AccountError: OpsEmailAccountErrorConfig{Recipients: []string{}},
 		Alert: OpsEmailAlertConfig{
 			Enabled:               true,
 			Recipients:            []string{},
@@ -146,6 +155,19 @@ func normalizeOpsEmailNotificationConfig(cfg *OpsEmailNotificationConfig) {
 	if cfg.Report.Recipients == nil {
 		cfg.Report.Recipients = []string{}
 	}
+	if cfg.AccountError.Recipients == nil {
+		cfg.AccountError.Recipients = []string{}
+	}
+	seen := map[string]bool{}
+	recipients := make([]string, 0, len(cfg.AccountError.Recipients))
+	for _, recipient := range cfg.AccountError.Recipients {
+		email := strings.ToLower(strings.TrimSpace(recipient))
+		if !seen[email] {
+			recipients = append(recipients, email)
+			seen[email] = true
+		}
+	}
+	cfg.AccountError.Recipients = recipients
 
 	cfg.Alert.MinSeverity = strings.TrimSpace(cfg.Alert.MinSeverity)
 	cfg.Report.DailySummarySchedule = strings.TrimSpace(cfg.Report.DailySummarySchedule)
@@ -171,6 +193,20 @@ func normalizeOpsEmailNotificationConfig(cfg *OpsEmailNotificationConfig) {
 func validateOpsEmailNotificationConfig(cfg *OpsEmailNotificationConfig) error {
 	if cfg == nil {
 		return errors.New("invalid config")
+	}
+	if cfg.AccountError.Enabled && len(cfg.AccountError.Recipients) == 0 {
+		return errors.New("account_error.recipients is required when enabled")
+	}
+	if len(cfg.AccountError.Recipients) > 20 {
+		return errors.New("account_error.recipients allows at most 20 addresses")
+	}
+	for _, recipient := range cfg.AccountError.Recipients {
+		email := strings.TrimSpace(recipient)
+		address, err := mail.ParseAddress(email)
+		parts := strings.SplitN(email, "@", 2)
+		if err != nil || address.Address != email || strings.ContainsAny(email, "\r\n") || len(email) > 254 || len(parts) != 2 || !strings.Contains(parts[1], ".") {
+			return errors.New("account_error.recipients contains an invalid email address")
+		}
 	}
 
 	if cfg.Alert.RateLimitPerHour < 0 {

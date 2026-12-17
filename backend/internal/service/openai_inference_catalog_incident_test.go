@@ -40,11 +40,11 @@ func TestInferenceCatalogCapturedIncidentReplay(t *testing.T) {
 				Extra:       map[string]any{"openai_passthrough": true, "openai_responses_mode": "force_responses", UpstreamModelSyncEnabledKey: true}}
 			models := verifiedOpenAIInferenceCatalogModels(input.Catalog)
 			require.NotEmpty(t, models)
-			account.Extra[UpstreamModelSyncSnapshotKey] = UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, InferenceCatalog: &OpenAIInferenceCatalog{Binding: openAIInferenceCatalogBinding(account), Models: models}}
+			account.Extra[UpstreamModelSyncSnapshotKey] = UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, ScheduledCatalog: &OpenAIInferenceCatalog{Binding: openAIScheduledModelBinding(account), Models: models}}
 			gateway := &OpenAIGatewayService{}
 			scheduler := &defaultOpenAIAccountScheduler{service: gateway}
 			compatible, reason := scheduler.isAccountRequestCompatibleReason(context.Background(), account, OpenAIAccountScheduleRequest{RequestedModel: input.Model, RequiredCapability: OpenAIEndpointCapabilityResponses})
-			require.True(t, compatible, "captured missing IDs must not exclude stateless live accounts: "+reason)
+			require.Equal(t, !input.WantAbsent, compatible, "scheduled GPT dispatch must follow the captured directory: "+reason)
 			require.NotEqual(t, "upstream_model_not_listed", reason)
 		})
 	}

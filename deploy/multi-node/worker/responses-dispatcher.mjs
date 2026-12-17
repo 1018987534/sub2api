@@ -339,7 +339,10 @@ function resolveRoutingNodes(env, metadata = null, context = null, validate = ()
     if (metadata) metadata.source = "unavailable";
     throw new Error("routing snapshot is unavailable");
   }
-  if (metadata) metadata.source = routingConfigCache.source;
+  if (metadata) {
+    metadata.source = routingConfigCache.source;
+    metadata.updatedAt = routingConfigCache.updatedAt;
+  }
   return routingConfigCache.nodes;
 }
 

@@ -22,6 +22,10 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	requestedModel string,
 	platform string,
 ) ModelAvailabilityDiagnosis {
+	return s.diagnoseModelAvailabilityForPlatform(ctx, groupID, requestedModel, platform, false)
+}
+
+func (s *OpenAIGatewayService) diagnoseModelAvailabilityForPlatform(ctx context.Context, groupID *int64, requestedModel, platform string, requireCompact bool) ModelAvailabilityDiagnosis {
 	if s == nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
@@ -59,6 +63,10 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		grouped:    includeGrouped,
 		contextKey: modelAvailabilityDiagnosisContextKey(ctx),
 	}
+	if requireCompact {
+		key.contextKey += ":compact"
+	}
+	key.contextKey += ":support_capability=" + string(openAIModelSupportCapability(ctx))
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
 	}
@@ -90,9 +98,9 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			supported := false
 			if poolActive {
-				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false)
+				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, requireCompact)
 			} else {
-				supported = accounts[i].IsModelSupported(requestedModel)
+				supported = supportsOpenAIRequestModelForCapability(&accounts[i], requestedModel, requireCompact, openAIModelSupportCapability(ctx))
 			}
 			if supported {
 				diag.HasModelSupport = true

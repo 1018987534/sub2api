@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 )
@@ -36,6 +37,7 @@ type UpstreamModelSyncSnapshot struct {
 	Removed          int                     `json:"removed"`
 	Error            string                  `json:"error,omitempty"`
 	InferenceCatalog *OpenAIInferenceCatalog `json:"inference_catalog,omitempty"`
+	ScheduledCatalog *OpenAIInferenceCatalog `json:"scheduled_catalog,omitempty"`
 }
 
 type AccountModelSyncRepository interface {
@@ -79,8 +81,9 @@ func automaticModelAliases(a *Account) map[string]string {
 	return aliases
 }
 
-// NormalizeAutomaticModelState removes obsolete discovered IDs and snapshots.
-// It is called only at an explicit account write, never while listing models.
+// NormalizeAutomaticModelState removes old generated mappings while preserving
+// the managed GPT directory. Other automatic platforms remain stateless.
+// It runs at explicit account writes, never while listing models.
 func NormalizeAutomaticModelState(a *Account) {
 	if !AutomaticModelSyncEnabled(a) {
 		return
@@ -92,7 +95,9 @@ func NormalizeAutomaticModelState(a *Account) {
 		a.Credentials["model_mapping"] = aliases
 	}
 	a.Extra = maps.Clone(a.Extra)
-	delete(a.Extra, UpstreamModelSyncSnapshotKey)
+	if !ScheduledOpenAIModelSyncEnabled(a) {
+		delete(a.Extra, UpstreamModelSyncSnapshotKey)
+	}
 	delete(a.Extra, "allowed_models")
 }
 
@@ -178,15 +183,18 @@ func NewAccountModelSyncService(accounts AccountRepository, test *AccountTestSer
 	return s
 }
 
-func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, _ *config.Config, gateway *GatewayService, openAI *OpenAIGatewayService, gemini *GeminiMessagesCompatService, batchImages *BatchImagePublicService) *AccountModelSyncService {
+func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, cfg *config.Config, gateway *GatewayService, openAI *OpenAIGatewayService, gemini *GeminiMessagesCompatService, batchImages *BatchImagePublicService) *AccountModelSyncService {
 	s := NewAccountModelSyncService(accounts, test)
-	// Model catalogs are refreshed on demand on every serving node; no periodic
-	// model-list polling or manual synchronization is required.
+	// The active control plane owns periodic GPT discovery. Candidates defer
+	// the poller until promotion, preserving smooth-release ownership.
 	gateway.SetAccountModelSyncService(s)
 	openAI.SetAccountModelSyncService(s)
 	gemini.SetAccountModelSyncService(s)
 	batchImages.SetAccountModelSyncService(s)
 	s.invalidateCatalogs = func() { gateway.InvalidateAvailableModelsCache(nil, "") }
+	if controlPlaneEnabled(cfg) {
+		releasecontrol.Start("AccountModelSync", s.Start)
+	}
 	return s
 }
 
@@ -195,7 +203,7 @@ func (s *AccountModelSyncService) Start() {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			ticker := time.NewTicker(time.Minute)
+			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
 			for {
 				if err := s.RunDue(s.ctx); err != nil && s.ctx.Err() == nil {
@@ -271,6 +279,9 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		if !AutomaticModelSyncEnabled(account) {
 			return nil, ErrModelSyncChanged
 		}
+		if ScheduledOpenAIModelSyncEnabled(account) {
+			return s.syncScheduledOpenAI(ctx, id)
+		}
 		requestCtx, cancel := context.WithTimeout(ctx, liveModelListingTimeout)
 		defer cancel()
 		models, err := s.discoverForListing(requestCtx, account)
@@ -288,6 +299,9 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		}
 		if !SupportsAutomaticModelSync(account) {
 			return nil, infraerrors.BadRequest("UPSTREAM_MODEL_SYNC_UNSUPPORTED", "此账号不支持自动同步上游模型")
+		}
+		if ScheduledOpenAIModelSyncEnabled(account) {
+			return s.syncScheduledOpenAI(ctx, id)
 		}
 		if AutomaticModelSyncEnabled(account) {
 			return nil, infraerrors.BadRequest("UPSTREAM_MODEL_SYNC_LIVE", "请先关闭自动跟随，再保存本地模型白名单")

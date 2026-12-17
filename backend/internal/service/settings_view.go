@@ -183,11 +183,13 @@ type SystemSettings struct {
 	DefaultSubscriptions         []DefaultSubscriptionSetting
 
 	// Model fallback configuration
-	EnableModelFallback      bool   `json:"enable_model_fallback"`
-	FallbackModelAnthropic   string `json:"fallback_model_anthropic"`
-	FallbackModelOpenAI      string `json:"fallback_model_openai"`
-	FallbackModelGemini      string `json:"fallback_model_gemini"`
-	FallbackModelAntigravity string `json:"fallback_model_antigravity"`
+	EnableModelFallback        bool   `json:"enable_model_fallback"`
+	OpenAIModelFallbackEnabled bool   `json:"openai_model_fallback_enabled"`
+	OpenAIModelFallbackModel   string `json:"openai_model_fallback_model"`
+	FallbackModelAnthropic     string `json:"fallback_model_anthropic"`
+	FallbackModelOpenAI        string `json:"fallback_model_openai"`
+	FallbackModelGemini        string `json:"fallback_model_gemini"`
+	FallbackModelAntigravity   string `json:"fallback_model_antigravity"`
 
 	// Identity patch configuration (Claude -> Gemini)
 	EnableIdentityPatch bool   `json:"enable_identity_patch"`

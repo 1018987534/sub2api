@@ -479,6 +479,12 @@ export default {
         maxVersionPlaceholder: '例如 2.5.0',
         maxVersionHint: '拒绝高于此版本的 Claude Code 客户端请求（semver 格式）。留空则不限制最高版本。'
       },
+      openaiModelFallback: {
+        title: 'GPT 模型映射兜底',
+        description: '分组支持请求模型时正常调用，不支持时映射到下方模型，再按现有规则调度。',
+        enabled: '启用模型映射兜底',
+        model: '兜底模型'
+      },
       scheduling: {
         title: '网关调度设置',
         description: '控制 API Key 的调度行为',

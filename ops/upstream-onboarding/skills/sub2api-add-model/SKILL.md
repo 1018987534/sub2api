@@ -21,6 +21,7 @@ description: 为 Sub2API 添加新模型时优先采用官方模型和协议实�
 保留gpt-6.3-astra的272K两档及读取0.4/0.8；客户与账号统计的长上下文合同分开。
 2026-12-12选定：撤销两Sol专用拆分；openai_account_stats_long_context_exempt 仅影响账号成本统计，客户费用与账号配额不豁免。旧字段只读为统计偏好。
 具体执行同级 sub2api-pricing-catalog 与 sub2api-upstream-onboarding。
+客户公开信息遵循同级接入技能的来源隔离规范：不以删词代替保密，不能从名称、简介、备注、错误、接口、教程或附件暴露供应商及转发关系。分组 description 一律为空，用户删后不得回填；新增模型同步检查相关公开入口。
 `codex-auto-review` 的账号白名单和模型映射规则不得附带改动。
 
 此前 GPT-6 Sol/Luna 的本地 `supplemental` 生成器及“缓存写入免费”例外

@@ -288,7 +288,7 @@ func TestGatewayCodexModels_NonOpenAIGroupsUseMappedModels(t *testing.T) {
 			platform:   service.PlatformAnthropic,
 			model:      "anthropic/claude-sonnet-4-6",
 			efforts:    []string{"low", "medium", "high", "max"},
-			modalities: []string{"text"},
+			modalities: []string{"text", "image"},
 		},
 	}
 
@@ -483,7 +483,7 @@ func TestGatewayModels_UnmappedOpenAIAccountsSupplementMappedModels(t *testing.T
 				for _, model := range got.Data {
 					require.Equal(t, "model", model.Object, model.ID)
 					require.Positive(t, model.Created, model.ID)
-					require.Equal(t, "openai", model.OwnedBy, model.ID)
+					require.Empty(t, model.OwnedBy, model.ID)
 					require.Empty(t, model.CreatedAt, model.ID)
 				}
 				if tt.config.Enabled {
@@ -705,6 +705,7 @@ func assertGrokGatewayReasoningEfforts(t *testing.T, groupID int64, modelID stri
 	require.Len(t, got.Data, 1)
 	model := got.Data[0]
 	require.Equal(t, modelID, model.ID)
+	require.NotContains(t, rec.Body.String(), "owned_by")
 	require.True(t, model.SupportsReasoningEffort)
 	require.Equal(t, "high", model.ReasoningEffort)
 	require.Equal(t, want, model.ReasoningEfforts)
@@ -1480,7 +1481,7 @@ func TestGatewayModels_OpenAICustomModelsListKeepsOpenAIResponseShapeForDefaultF
 	require.Equal(t, []string{"gpt-5.5", "gpt-5.4"}, modelIDsForTest(got.Data))
 	require.Equal(t, "model", got.Data[0].Object)
 	require.NotZero(t, got.Data[0].Created)
-	require.Equal(t, "openai", got.Data[0].OwnedBy)
+	require.NotContains(t, rec.Body.String(), "owned_by")
 	require.Empty(t, got.Data[0].CreatedAt)
 }
 

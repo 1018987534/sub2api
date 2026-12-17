@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import worker from "./whole-site-dispatcher.mjs";
-import { resetRoutingConfigCache } from "./responses-dispatcher.mjs";
+import { fetchRoutingNodes, resetRoutingConfigCache } from "./responses-dispatcher.mjs";
 
 const runtime = "https://control-origin.xiaohondou.com/api/v1/gateway-routing/runtime";
 const relay = "https://gateway-origin.xiaohondou.com";
 const peer = "https://gateway2-origin.xiaohondou.com";
+const ovh = "https://gateway-ovh-origin.xiaohondou.com";
 const nodes = [
   { id: "vmiss-us-01", origin: relay, effective_weight: 100, origin_ready: true },
   { id: "vmiss-us-02", origin: peer, effective_weight: 0, origin_ready: true },
@@ -37,36 +38,37 @@ function setup(t, runtimeFetch, overrides = {}) {
   return { config, context, forwarded, tasks, puts, request, drain: () => Promise.all(tasks) };
 }
 
-test("cold isolate forwards from deployment snapshot while runtime fetch is hung", async (t) => {
+test("cold isolate uses OVH while an unconfirmed deployment snapshot waits for runtime", async (t) => {
   const gate = deferred();
   const fixture = setup(t, () => gate.promise);
   try {
     assert.equal((await promptly(fixture.request())).status, 201);
     assert.equal(fixture.tasks.length, 1);
-    assert.equal(fixture.forwarded[0].url, relay + "/admin/accounts");
-    assert.equal(fixture.forwarded[0].source, "snapshot_bootstrap");
+    assert.equal(fixture.forwarded[0].url, ovh + "/admin/accounts");
+    assert.equal(fixture.forwarded[0].source, "ovh_unconfirmed_snapshot");
   } finally { gate.resolve(Response.json({ nodes })); await fixture.drain(); }
 });
 
-test("snapshot stays usable for months and all paths forward once during refresh failure", async (t) => {
+test("aged confirmed memory stays available through OVH during refresh failure", async (t) => {
   let now = 10000; t.mock.method(Date, "now", () => now);
   let calls = 0;
   const gate = deferred();
-  const fixture = setup(t, async () => { calls++; await gate.promise; return new Response(null, { status: 503 }); });
+  const fixture = setup(t, async () => { calls++; if (calls === 1) return Response.json({ nodes }); await gate.promise; return new Response(null, { status: 503 }); });
+  await fetchRoutingNodes(fixture.config);
   try {
     now += 180 * 86400000;
     for (const [path, method] of [["/admin/accounts", "GET"], ["/assets/index.js", "GET"],
       ["/api/v1/settings/public", "GET"], ["/api/v1/payment/webhook/easypay", "GET"], ["/v1/responses", "POST"]]) {
       assert.equal((await promptly(fixture.request(path, method))).status, 201);
     }
-    assert.equal(calls, 1, "concurrent business calls share one background task");
+    assert.equal(calls, 2, "concurrent business calls share one background task");
     assert.equal(fixture.tasks.length, 1);
   } finally { gate.resolve(); await fixture.drain(); }
-  assert.equal(calls, 2, "the retry also runs outside business requests");
+  assert.equal(calls, 3, "the retry also runs outside business requests");
   assert.equal((await promptly(fixture.request())).status, 201);
   assert.equal(fixture.forwarded.length, 6);
   assert.equal(fixture.forwarded[4].body, "fixture");
-  assert.ok(fixture.forwarded.every((r) => r.url.startsWith(relay)));
+  assert.ok(fixture.forwarded.every((r) => r.url.startsWith(ovh)));
 });
 
 test("validated background update atomically replaces routes and preserves a newly paused node", async (t) => {
@@ -77,18 +79,18 @@ test("validated background update atomically replaces routes and preserves a new
   const fixture = setup(t, async () => { calls++; return calls === 1 ? gate.promise : new Response(null, { status: 503 }); });
   try {
     await promptly(Promise.all([fixture.request("/v1/responses", "POST"), fixture.request("/v1/responses", "POST")]));
-    assert.ok(fixture.forwarded.every((r) => r.url.startsWith(relay)));
+    assert.ok(fixture.forwarded.every((r) => r.url.startsWith(ovh)));
   } finally { gate.resolve(Response.json({ nodes: updated })); await fixture.drain(); }
   assert.equal((await fixture.request()).status, 201);
   assert.equal(fixture.forwarded.at(-1).url, peer + "/admin/accounts");
   now += 100000000;
   await fixture.request(); await fixture.drain();
   assert.equal((await fixture.request()).status, 201);
-  assert.equal(fixture.forwarded.at(-1).url, peer + "/admin/accounts");
+  assert.equal(fixture.forwarded.at(-1).url, ovh + "/admin/accounts");
 });
 
 for (const failure of [401, 403, "malformed", "empty", "unexpected origin"]) {
-  test(`background ${failure} retains the validated snapshot and never persists bad data`, async (t) => {
+  test(`background ${failure} keeps unconfirmed snapshots on OVH and never persists bad data`, async (t) => {
     const puts = [];
     const fixture = setup(t, () => failure === "malformed" ? new Response("{") :
       failure === "empty" ? Response.json({ nodes: [] }) : failure === "unexpected origin" ?
@@ -97,11 +99,11 @@ for (const failure of [401, 403, "malformed", "empty", "unexpected origin"]) {
     assert.equal((await promptly(fixture.request())).status, 201); await fixture.drain();
     assert.equal((await fixture.request()).status, 201);
     assert.equal(puts.length, 0);
-    assert.ok(fixture.forwarded.every((r) => r.url.startsWith(relay)));
+    assert.ok(fixture.forwarded.every((r) => r.url.startsWith(ovh)));
   });
 }
 
-test("a successful update is persisted without expiration and restored after memory reset", async (t) => {
+test("a persisted regional update cannot enable relays until live confirmation after memory reset", async (t) => {
   let now = 10000; t.mock.method(Date, "now", () => now);
   let saved = null, puts = 0, hold = false; const gate = deferred();
   const updated = nodes.map((n) => ({ ...n, effective_weight: n.id === "vmiss-us-02" ? 100 : 0, auto_disabled: n.id !== "vmiss-us-02" }));
@@ -119,8 +121,8 @@ test("a successful update is persisted without expiration and restored after mem
     assert.equal((await promptly(fixture.request())).status, 201);
     await new Promise(setImmediate);
     assert.equal((await promptly(fixture.request())).status, 201);
-    assert.equal(fixture.forwarded.at(-1).url, peer + "/admin/accounts");
-    assert.equal(fixture.forwarded.at(-1).source, "snapshot_persisted");
+    assert.equal(fixture.forwarded.at(-1).url, ovh + "/admin/accounts");
+    assert.equal(fixture.forwarded.at(-1).source, "ovh_unconfirmed_snapshot");
   } finally { gate.resolve(new Response(null, { status: 503 })); await fixture.drain(); }
 });
 
@@ -157,13 +159,61 @@ test("a hung persistent store cannot prevent runtime refresh or hold a business 
   await fixture.drain();
 });
 
-test("restoring a normalized snapshot preserves recovery protection for overseas routing", async (t) => {
+test("unconfirmed recovery snapshots cannot send overseas traffic to relays", async (t) => {
   const gate = deferred();
   const items = [...nodes, { id: "ovh-us-01", origin: "https://gateway-ovh-origin.xiaohondou.com",
     effective_weight: 0, ovh_geo_effective_percent: 100, origin_ready: true, recovering: true }];
   const fixture = setup(t, () => gate.promise, { ROUTING_CONFIG_SNAPSHOT: snapshot(items) });
   try {
     assert.equal((await promptly(fixture.request("/v1/responses", "POST", "US"))).status, 201);
-    assert.equal(fixture.forwarded[0].url, relay + "/v1/responses");
+    assert.equal(fixture.forwarded[0].url, ovh + "/v1/responses");
   } finally { gate.resolve(Response.json({ nodes: items })); await fixture.drain(); }
+});
+
+for (const savedMode of [undefined, "regional"]) {
+  test(`old deployment and persisted mode ${savedMode} never revive relays during OVH-only refresh`, async (t) => {
+    const gate = deferred();
+    const old = { schema_version: 1, config_url: runtime, updated_at: 2000, routing_mode: savedMode, nodes };
+    const fixture = setup(t, () => gate.promise, { ROUTING_CONFIG_SNAPSHOT: JSON.stringify({ ...old, updated_at: 1000 }),
+      ROUTING_CONFIG_STORE: { get: async () => old, put: async () => {} },
+    });
+    try {
+      for (const country of ["CN", "US", "XX"]) {
+        assert.equal((await promptly(fixture.request("/v1/responses", "POST", country))).status, 201);
+        await new Promise(setImmediate);
+      }
+      assert.ok(fixture.forwarded.every((r) => r.url.startsWith(ovh)));
+      assert.ok(fixture.forwarded.every((r) => r.source === "ovh_unconfirmed_snapshot"));
+    } finally { gate.resolve(Response.json({ routing_mode: "ovh_only", nodes })); await fixture.drain(); }
+    await fixture.request("/v1/responses", "POST");
+    assert.equal(fixture.forwarded.at(-1).source, "snapshot");
+    assert.ok(fixture.forwarded.every((r) => r.url.startsWith(ovh)));
+  });
+}
+
+test("idle warm isolates cannot revive a regional mode older than thirty seconds", async (t) => {
+  let now = 10000; t.mock.method(Date, "now", () => now);
+  let mode = "regional", hold = false; const gate = deferred();
+  const fixture = setup(t, () => hold ? gate.promise : Response.json({ routing_mode: mode, nodes }));
+  await fetchRoutingNodes(fixture.config);
+  await fixture.request();
+  assert.equal(fixture.forwarded.at(-1).url, relay + "/admin/accounts");
+  mode = "ovh_only"; hold = true; now += 29_999;
+  try {
+    await promptly(fixture.request());
+    assert.equal(fixture.forwarded.at(-1).url, relay + "/admin/accounts", "recent confirmations keep the regional contract");
+    now += 2;
+    for (const country of ["CN", "US", "XX"]) {
+      await promptly(fixture.request("/v1/responses", "POST", country));
+      assert.equal(fixture.forwarded.at(-1).url, ovh + "/v1/responses");
+      assert.equal(fixture.forwarded.at(-1).source, "ovh_unconfirmed_snapshot");
+    }
+  } finally { gate.resolve(Response.json({ routing_mode: mode, nodes })); await fixture.drain(); }
+  await fixture.request();
+  assert.equal(fixture.forwarded.at(-1).url, ovh + "/admin/accounts");
+  assert.equal(fixture.forwarded.at(-1).source, "snapshot");
+  hold = false; mode = "regional"; now += 2000;
+  await fetchRoutingNodes(fixture.config);
+  await fixture.request();
+  assert.equal(fixture.forwarded.at(-1).url, relay + "/admin/accounts");
 });

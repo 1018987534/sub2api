@@ -164,6 +164,26 @@ func main() {
 			panic(string(b))
 		}
 	}
+	// During a graceful reload both generations can accept a new connection
+	// briefly. Check consecutive fresh connections before opening the next WS.
+	waitForOrigin := func(want string) {
+		stable := 0
+		for i := 0; i < 100; i++ {
+			value, err := read()
+			must(err)
+			require(value == "old" || value == "candidate", "unexpected origin during reload")
+			if value == want {
+				stable++
+				if stable == 12 {
+					return
+				}
+			} else {
+				stable = 0
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		panic("new connections did not settle on " + want)
+	}
 	// A rejected candidate does not change the currently serving config.
 	before, err := os.ReadFile(cfg)
 	must(err)
@@ -178,15 +198,7 @@ func main() {
 	require(string(before) == string(after), "failed preflight changed origin")
 	switchAt := time.Now()
 	reload(candidate.URL)
-	for i := 0; i < 100; i++ {
-		if value, e := read(); e == nil && value == "candidate" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-		if i == 99 {
-			panic("new connections did not switch")
-		}
-	}
+	waitForOrigin("candidate")
 	turn(ws, "after-switch", "old")
 	newWS, _, err := websocket.Dial(ctx, strings.Replace(base, "http:", "ws:", 1)+"/ws", nil)
 	must(err)
@@ -194,15 +206,7 @@ func main() {
 	turn(newWS, "new", "candidate")
 	// Roll back new connections without killing either in-flight WS.
 	reload(old.URL)
-	for i := 0; i < 100; i++ {
-		if value, e := read(); e == nil && value == "old" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-		if i == 99 {
-			panic("hot rollback did not restore old")
-		}
-	}
+	waitForOrigin("old")
 	turn(ws, "after-rollback", "old")
 	turn(newWS, "after-rollback", "candidate")
 	events := 1

@@ -377,6 +377,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.EnableModelFallback != after.EnableModelFallback {
 		changed = append(changed, "enable_model_fallback")
 	}
+	if before.OpenAIModelFallbackEnabled != after.OpenAIModelFallbackEnabled {
+		changed = append(changed, "openai_model_fallback_enabled")
+	}
+	if before.OpenAIModelFallbackModel != after.OpenAIModelFallbackModel {
+		changed = append(changed, "openai_model_fallback_model")
+	}
 	if before.FallbackModelAnthropic != after.FallbackModelAnthropic {
 		changed = append(changed, "fallback_model_anthropic")
 	}

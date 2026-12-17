@@ -124,7 +124,7 @@ func liveGateway(repo *liveModelsRepo, fetch func(context.Context, *Account) ([]
 }
 
 func TestLiveUpstreamModelsAllPlatforms(t *testing.T) {
-	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
+	for _, platform := range []string{PlatformAnthropic, PlatformGemini, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
 		t.Run(platform, func(t *testing.T) {
 			repo := &liveModelsRepo{accounts: []Account{liveAccount(1, platform, true)}, groups: map[int64]int64{1: 9}}
 			calls := 0
@@ -258,6 +258,10 @@ func TestLiveUpstreamModelsRealDiscoveryProtocols(t *testing.T) {
 			gateway := &GatewayService{accountRepo: repo}
 			bindLiveModels(gateway, syncer)
 			groupID := int64(9)
+			if platform == PlatformOpenAI {
+				_, err := syncer.Sync(context.Background(), 1, true)
+				require.NoError(t, err)
+			}
 			models := gateway.GetAvailableModels(context.Background(), &groupID, platform)
 			require.Contains(t, models, model)
 			require.NotContains(t, models, "old")
@@ -276,6 +280,8 @@ func TestLiveUpstreamModelsOpenAICodexCatalog(t *testing.T) {
 	repo := &liveModelsRepo{accounts: []Account{liveAccount(1, PlatformOpenAI, true)}, groups: map[int64]int64{1: 9}}
 	_, syncer := liveGateway(repo, func(context.Context, *Account) ([]string, []string, error) { return []string{"gpt-live"}, nil, nil })
 	defer syncer.Stop()
+	_, err := syncer.Sync(context.Background(), 1, true)
+	require.NoError(t, err)
 	openAI := &OpenAIGatewayService{accountRepo: repo}
 	bindLiveModels(openAI, syncer)
 	manifest, configured, err := openAI.BuildGroupConfiguredCodexModelsManifest(context.Background(), &Group{ID: 9, Platform: PlatformOpenAI}, "")
@@ -291,8 +297,10 @@ func TestLiveUpstreamModelsPassthroughDoesNotInventDefaults(t *testing.T) {
 	repo := &liveModelsRepo{accounts: []Account{a}, groups: map[int64]int64{1: 9}}
 	gateway, syncer := liveGateway(repo, func(context.Context, *Account) ([]string, []string, error) { return []string{"gpt-live"}, nil, nil })
 	defer syncer.Stop()
+	_, err := syncer.Sync(context.Background(), 1, true)
+	require.NoError(t, err)
 	groupID := int64(9)
-	require.Equal(t, []string{"alias", "gpt-live"}, gateway.GetAvailableModels(context.Background(), &groupID, PlatformOpenAI))
+	require.Equal(t, []string{"gpt-live"}, gateway.GetAvailableModels(context.Background(), &groupID, PlatformOpenAI))
 }
 
 func TestLiveUpstreamModelsCancellationDoesNotReturnOldCatalog(t *testing.T) {

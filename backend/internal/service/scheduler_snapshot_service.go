@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -238,6 +239,9 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		if err != nil {
 			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache read failed: bucket=%s err=%v", bucket.String(), err)
 		} else if hit {
+			if err := s.hydrateScheduledOpenAIModelDirectories(ctx, cached); err != nil {
+				return nil, useMixed, err
+			}
 			// A shared-mode instance may have populated this bucket before the
 			// operator enabled isolation. Snapshot rows retain group membership.
 			if s.cfg.SimpleModeGroupIsolationEnabled() {
@@ -252,6 +256,31 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		return nil, useMixed, err
 	}
 	return accounts, useMixed, nil
+}
+
+// During a rolling release an older owner can publish metadata that omits the
+// new managed directory while its full account record still contains it. Read
+// that existing full cache record before model filtering; never interpret an
+// older projection as an empty directory or silently allow every model.
+func (s *SchedulerSnapshotService) hydrateScheduledOpenAIModelDirectories(ctx context.Context, accounts []Account) error {
+	for i := range accounts {
+		account := &accounts[i]
+		if !ScheduledOpenAIModelSyncEnabled(account) || modelSyncSnapshot(account).ScheduledCatalog != nil {
+			continue
+		}
+		full, err := s.GetAccount(ctx, account.ID)
+		if err != nil {
+			return err
+		}
+		if full == nil || !ScheduledOpenAIModelSyncEnabled(full) || modelSyncSnapshot(full).ScheduledCatalog == nil {
+			continue
+		}
+		account.Extra = maps.Clone(account.Extra)
+		account.Extra[UpstreamModelSyncSnapshotKey] = full.Extra[UpstreamModelSyncSnapshotKey]
+		account.Credentials = full.Credentials
+		account.ProxyID = full.ProxyID
+	}
+	return nil
 }
 
 // readSnapshotAccounts 读取 bucket 快照，只返回当前可调度的账号；缓存实现能直接返回值切片时直接使用该切片。

@@ -486,6 +486,12 @@ export default {
         maxVersionHint:
           'Reject Claude Code clients above this version (semver format). Leave empty to allow any version.'
       },
+      openaiModelFallback: {
+        title: 'GPT Model Mapping Fallback',
+        description: 'Use the requested model when the group supports it. Otherwise, map to the model below and continue normal scheduling.',
+        enabled: 'Enable model mapping fallback',
+        model: 'Fallback model'
+      },
       scheduling: {
         title: 'Gateway Scheduling Settings',
         description: 'Control API Key scheduling behavior',

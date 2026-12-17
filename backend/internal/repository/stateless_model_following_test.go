@@ -18,7 +18,7 @@ func TestStatelessSchedulerMetadataKeepsFollowingChoice(t *testing.T) {
 	for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic, service.PlatformGemini, service.PlatformGrok, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax} {
 		a := service.Account{ID: 1, Platform: platform, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"old": "old", "alias": "target"}}, Extra: map[string]any{service.UpstreamModelSyncEnabledKey: true}}
 		meta := buildSchedulerMetadataAccount(a)
-		require.True(t, meta.IsModelSupported("unlisted-new-model"), platform)
+		require.Equal(t, platform != service.PlatformOpenAI, meta.IsModelSupported("unlisted-new-model"), platform)
 		require.Equal(t, "target", meta.GetMappedModel("alias"))
 		a.Extra[service.UpstreamModelSyncEnabledKey] = false
 		meta = buildSchedulerMetadataAccount(a)

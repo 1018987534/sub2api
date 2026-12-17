@@ -28,9 +28,11 @@ func PublicModelSyncSnapshot(value any) any {
 	case map[string]any:
 		public := maps.Clone(snapshot)
 		delete(public, "inference_catalog")
+		delete(public, "scheduled_catalog")
 		return public
 	case UpstreamModelSyncSnapshot:
 		snapshot.InferenceCatalog = nil
+		snapshot.ScheduledCatalog = nil
 		return snapshot
 	default:
 		return nil

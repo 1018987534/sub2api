@@ -10,7 +10,7 @@ import (
 )
 
 func TestStatelessUpstreamModelsContract(t *testing.T) {
-	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
+	for _, platform := range []string{PlatformAnthropic, PlatformGemini, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax} {
 		t.Run(platform, func(t *testing.T) {
 			repo := &liveModelsRepo{accounts: []Account{liveAccount(1, platform, true)}, groups: map[int64]int64{1: 9}}
 			calls := 0

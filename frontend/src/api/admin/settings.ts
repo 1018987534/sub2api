@@ -625,6 +625,8 @@ export interface SystemSettings {
 
   // Model fallback configuration
   enable_model_fallback: boolean;
+  openai_model_fallback_enabled: boolean;
+  openai_model_fallback_model: string;
   fallback_model_anthropic: string;
   fallback_model_openai: string;
   fallback_model_gemini: string;
@@ -972,6 +974,8 @@ export interface UpdateSettingsRequest {
   google_oauth_redirect_url?: string;
   google_oauth_frontend_redirect_url?: string;
   enable_model_fallback?: boolean;
+  openai_model_fallback_enabled?: boolean;
+  openai_model_fallback_model?: string;
   fallback_model_anthropic?: string;
   fallback_model_openai?: string;
   fallback_model_gemini?: string;

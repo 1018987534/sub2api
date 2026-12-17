@@ -294,6 +294,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		DefaultUserRPMLimit:                                    settings.DefaultUserRPMLimit,
 		DefaultSubscriptions:                                   defaultSubscriptions,
 		EnableModelFallback:                                    settings.EnableModelFallback,
+		OpenAIModelFallbackEnabled:                             settings.OpenAIModelFallbackEnabled,
+		OpenAIModelFallbackModel:                               settings.OpenAIModelFallbackModel,
 		FallbackModelAnthropic:                                 settings.FallbackModelAnthropic,
 		FallbackModelOpenAI:                                    settings.FallbackModelOpenAI,
 		FallbackModelGemini:                                    settings.FallbackModelGemini,

@@ -219,11 +219,13 @@ type UpdateSettingsRequest struct {
 	ForceEmailOnThirdPartySignup              *bool                             `json:"force_email_on_third_party_signup"`
 
 	// Model fallback configuration
-	EnableModelFallback      bool   `json:"enable_model_fallback"`
-	FallbackModelAnthropic   string `json:"fallback_model_anthropic"`
-	FallbackModelOpenAI      string `json:"fallback_model_openai"`
-	FallbackModelGemini      string `json:"fallback_model_gemini"`
-	FallbackModelAntigravity string `json:"fallback_model_antigravity"`
+	EnableModelFallback        bool   `json:"enable_model_fallback"`
+	OpenAIModelFallbackEnabled bool   `json:"openai_model_fallback_enabled"`
+	OpenAIModelFallbackModel   string `json:"openai_model_fallback_model"`
+	FallbackModelAnthropic     string `json:"fallback_model_anthropic"`
+	FallbackModelOpenAI        string `json:"fallback_model_openai"`
+	FallbackModelGemini        string `json:"fallback_model_gemini"`
+	FallbackModelAntigravity   string `json:"fallback_model_antigravity"`
 
 	// Identity patch configuration (Claude -> Gemini)
 	EnableIdentityPatch bool   `json:"enable_identity_patch"`
@@ -1696,6 +1698,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		DefaultUserRPMLimit:                    req.DefaultUserRPMLimit,
 		DefaultSubscriptions:                   defaultSubscriptions,
 		EnableModelFallback:                    req.EnableModelFallback,
+		OpenAIModelFallbackEnabled:             req.OpenAIModelFallbackEnabled,
+		OpenAIModelFallbackModel:               req.OpenAIModelFallbackModel,
 		FallbackModelAnthropic:                 req.FallbackModelAnthropic,
 		FallbackModelOpenAI:                    req.FallbackModelOpenAI,
 		FallbackModelGemini:                    req.FallbackModelGemini,
@@ -2380,6 +2384,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		DefaultUserRPMLimit:                                    updatedSettings.DefaultUserRPMLimit,
 		DefaultSubscriptions:                                   updatedDefaultSubscriptions,
 		EnableModelFallback:                                    updatedSettings.EnableModelFallback,
+		OpenAIModelFallbackEnabled:                             updatedSettings.OpenAIModelFallbackEnabled,
+		OpenAIModelFallbackModel:                               updatedSettings.OpenAIModelFallbackModel,
 		FallbackModelAnthropic:                                 updatedSettings.FallbackModelAnthropic,
 		FallbackModelOpenAI:                                    updatedSettings.FallbackModelOpenAI,
 		FallbackModelGemini:                                    updatedSettings.FallbackModelGemini,

@@ -3,8 +3,14 @@ package service
 // Ops settings models stored in DB `settings` table (JSON blobs).
 
 type OpsEmailNotificationConfig struct {
-	Alert  OpsEmailAlertConfig  `json:"alert"`
-	Report OpsEmailReportConfig `json:"report"`
+	Alert        OpsEmailAlertConfig        `json:"alert"`
+	Report       OpsEmailReportConfig       `json:"report"`
+	AccountError OpsEmailAccountErrorConfig `json:"account_error"`
+}
+
+type OpsEmailAccountErrorConfig struct {
+	Enabled    bool     `json:"enabled"`
+	Recipients []string `json:"recipients"`
 }
 
 type OpsEmailAlertConfig struct {
@@ -34,8 +40,9 @@ type OpsEmailReportConfig struct {
 // OpsEmailNotificationConfigUpdateRequest allows partial updates, while the
 // frontend can still send the full config shape.
 type OpsEmailNotificationConfigUpdateRequest struct {
-	Alert  *OpsEmailAlertConfig  `json:"alert"`
-	Report *OpsEmailReportConfig `json:"report"`
+	Alert        *OpsEmailAlertConfig        `json:"alert"`
+	Report       *OpsEmailReportConfig       `json:"report"`
+	AccountError *OpsEmailAccountErrorConfig `json:"account_error"`
 }
 
 type OpsDistributedLockSettings struct {
