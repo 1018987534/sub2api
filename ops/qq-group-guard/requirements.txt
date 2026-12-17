@@ -1,0 +1,6 @@
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.32.0
+opencv-python==5.1.0.95
+Pillow==13.0.0
+zxing-cpp==3.2.2
+qrcode==8.2

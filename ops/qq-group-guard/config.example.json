@@ -1,0 +1,16 @@
+{
+  "group_id": 123456789,
+  "self_id": 987654321,
+  "onebot_url": "http://127.0.0.1:3000",
+  "model_url": "http://127.0.0.1:11434",
+  "model": "qwen3-vl:2b",
+  "state_path": "/data/state.db",
+  "first_mute_seconds": 3600,
+  "repeat_mute_seconds": 2592000,
+  "confidence": 0.95,
+  "health_port": 17101,
+  "mode": "enforce",
+  "self_domains": [
+    "example.org"
+  ]
+}
