@@ -11,9 +11,10 @@ import (
 	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
-// FetchOpenAIModelsList discovers a single account's raw public model catalog.
+// FetchOpenAIModelsList discovers a single account's private discovery catalog.
 // API keys use the standard endpoint; OAuth reuses the authenticated, cached
 // Codex source. Account mappings and group policy are applied after this cache.
 func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, account *Account) (*OpenAIModelsResponse, error) {
@@ -97,7 +98,7 @@ func modelCatalogEntries(body []byte, field string) (map[string]json.RawMessage,
 	return envelope, entries, nil
 }
 
-// standardOpenAIModelsBody projects either representation onto the OpenAI /v1/models
+// standardOpenAIModelsBody projects either representation onto the internal OpenAI list
 // shape. Manifest entries are rebuilt to a minimal entry set; plain OpenAI lists keep
 // their upstream fields. Both keep display_name, which the admin picker and alias
 // projection read.
@@ -129,16 +130,24 @@ func standardOpenAIModelsBody(body []byte, fromManifest bool) ([]byte, error) {
 		if fromManifest {
 			// Codex manifest entries carry dozens of client-only fields (instructions,
 			// model_messages, reasoning levels) that must not reach the public catalog,
-			// so the entry is rebuilt from scratch. The display name is the one manifest
-			// field user-facing surfaces need (admin test picker, mapping aliases), so it
-			// is carried over explicitly instead of being dropped with the rest.
+			// so the entry is rebuilt from scratch. Carry over the small subset of
+			// user-facing metadata (display_name, context_window, max_context_window)
+			// explicitly instead of dropping them with the rest.
 			var displayName string
 			if err := json.Unmarshal(entry["display_name"], &displayName); err == nil {
 				displayName = strings.TrimSpace(displayName)
 			}
+			contextWindow, hasContextWindow := parsePositiveJSONInt64(entry["context_window"])
+			maxContextWindow, hasMaxContextWindow := parsePositiveJSONInt64(entry["max_context_window"])
 			entry = make(map[string]json.RawMessage)
 			if displayName != "" {
 				entry["display_name"], _ = json.Marshal(displayName)
+			}
+			if hasContextWindow {
+				entry["context_window"], _ = json.Marshal(contextWindow)
+			}
+			if hasMaxContextWindow {
+				entry["max_context_window"], _ = json.Marshal(maxContextWindow)
 			}
 		}
 		entry["id"], _ = json.Marshal(id)
@@ -293,6 +302,28 @@ func ApplyPinnedCodexModelsMapping(response *OpenAIModelsResponse, account *Acco
 	return nil
 }
 
+// publicModelEntry runs after alias selection and filtering. The admin picker
+// keeps the original metadata in its own cached catalog. Never copy free text,
+// ownership or extensions into the customer response or its ETag.
+func publicModelEntry(raw json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	var id string
+	if json.Unmarshal(fields["id"], &id) != nil || strings.TrimSpace(id) == "" {
+		return nil, fmt.Errorf("invalid public model ID")
+	}
+	created, _ := parsePositiveJSONInt64(fields["created"])
+	entry := map[string]any{"object": "model", "id": id, "display_name": id, "created": created}
+	for _, key := range []string{"context_window", "max_context_window"} {
+		if value, ok := parsePositiveJSONInt64(fields[key]); ok {
+			entry[key] = value
+		}
+	}
+	return json.Marshal(entry)
+}
+
 // FetchPinnedOpenAIModelsList includes explicitly enabled scheduler fallback.
 // An authoritative empty catalog is success, including after group filtering.
 func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, group *Group, maxAccountSwitches int, ifNoneMatch string) (*OpenAIModelsResponse, *Account, error) {
@@ -333,8 +364,31 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 			}
 		}
 	}
+	if GroupAllowsImageGeneration(group) {
+		seen := make(map[string]struct{}, len(byID))
+		for id := range byID {
+			seen[id] = struct{}{}
+		}
+		for _, result := range results {
+			for _, model := range openAIOAuthSupplementImageModels(result.account, seen) {
+				raw, marshalErr := json.Marshal(model)
+				if marshalErr != nil {
+					return nil, nil, marshalErr
+				}
+				byID[model.ID] = raw
+				modelIDs = append(modelIDs, model.ID)
+				models = append(models, raw)
+			}
+		}
+	}
 	if group.ModelAllowlistEnabled() {
 		models = selectModelCatalogEntries(byID, group.ModelAllowlist.FilterForListing(modelIDs))
+	}
+	for i, raw := range models {
+		models[i], err = publicModelEntry(raw)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	body, err := json.Marshal(struct {
 		Object string            `json:"object"`
@@ -345,6 +399,85 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 	}
 	response := &OpenAIModelsResponse{Body: body, ETag: codexModelsManifestBodyETag(body)}
 	return openAIModelsResponseForClient(response, ifNoneMatch), results[0].account, nil
+}
+
+func parsePositiveJSONInt64(raw json.RawMessage) (int64, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	var value int64
+	if err := json.Unmarshal(raw, &value); err != nil || value <= 0 {
+		return 0, false
+	}
+	return value, true
+}
+
+// openAIOAuthSupplementImageModels returns locally supported GPT image models
+// that OpenAI's Codex manifest omits (it lists Responses drivers, not
+// image_generation models). Shared by the admin test picker and pinned
+// /v1/models discovery so both apply identical passthrough and mapping rules.
+func openAIOAuthSupplementImageModels(account *Account, seen map[string]struct{}) []openai.Model {
+	if account == nil || !account.IsOpenAIOAuthLike() {
+		return nil
+	}
+	passthrough := account.IsOpenAIPassthroughEnabled()
+	if seen == nil {
+		seen = make(map[string]struct{})
+	}
+	supplemented := make([]openai.Model, 0)
+	for _, model := range openai.DefaultModels {
+		if _, exists := seen[model.ID]; exists {
+			continue
+		}
+		if !IsGPTImageGenerationModel(model.ID) || !account.IsModelSupported(model.ID) {
+			continue
+		}
+		if !passthrough && !IsGPTImageGenerationModel(account.GetMappedModel(model.ID)) {
+			continue
+		}
+		supplemented = append(supplemented, model)
+		seen[model.ID] = struct{}{}
+	}
+	// Image models that a configured alias points at are absent from the Codex
+	// manifest, so the projection alone cannot surface them. Resolve each public
+	// name to its target and keep the entry when that target is an image model.
+	// Judging by the target rather than the public name keeps a lookalike name
+	// (for example an alias spelled "gpt-image-*" that maps to a text model)
+	// from being synthesized. Passthrough keeps native image names without
+	// applying mapping targets.
+	mapping := account.GetModelMapping()
+	if len(mapping) == 0 {
+		return supplemented
+	}
+	publicIDs := make([]string, 0, len(mapping))
+	for publicID := range mapping {
+		publicIDs = append(publicIDs, publicID)
+	}
+	sort.Strings(publicIDs)
+	for _, publicID := range publicIDs {
+		if strings.Contains(publicID, "*") {
+			continue
+		}
+		if _, exists := seen[publicID]; exists {
+			continue
+		}
+		target := publicID
+		if !passthrough {
+			target = account.GetMappedModel(publicID)
+		}
+		if !IsGPTImageGenerationModel(target) {
+			continue
+		}
+		supplemented = append(supplemented, openai.Model{
+			ID:          publicID,
+			Object:      "model",
+			Type:        "model",
+			OwnedBy:     "openai",
+			DisplayName: openaiCodexDisplayName(publicID),
+		})
+		seen[publicID] = struct{}{}
+	}
+	return supplemented
 }
 
 func selectModelCatalogEntries(byID map[string]json.RawMessage, selected []string) []json.RawMessage {

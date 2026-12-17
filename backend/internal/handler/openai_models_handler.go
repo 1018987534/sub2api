@@ -31,10 +31,10 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 	}
 	if err != nil {
 		if errors.Is(err, service.ErrNoPinnedCodexModelsAccounts) {
-			writeOpenAIModelsError(c, http.StatusServiceUnavailable, "upstream_error", "No available OpenAI model discovery accounts")
+			writeOpenAIModelsError(c, http.StatusServiceUnavailable, "api_error", "Model catalogue unavailable")
 			return
 		}
-		writeOpenAIModelsError(c, infraerrors.Code(err), "upstream_error", infraerrors.Message(err))
+		writeOpenAIModelsError(c, infraerrors.Code(err), "api_error", "Model catalogue unavailable")
 		return
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -82,19 +82,19 @@ func writeRetrievedModel(c *gin.Context, body []byte) {
 		Data []json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &catalog); err != nil {
-		writeOpenAIModelsError(c, http.StatusBadGateway, "upstream_error", "Invalid model catalogue")
+		writeOpenAIModelsError(c, http.StatusBadGateway, "api_error", "Invalid model catalogue")
 		return
 	}
 	modelID := c.Param("model")
 	for _, raw := range catalog.Data {
 		var model map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &model); err != nil {
-			writeOpenAIModelsError(c, http.StatusBadGateway, "upstream_error", "Invalid model catalogue entry")
+			writeOpenAIModelsError(c, http.StatusBadGateway, "api_error", "Invalid model catalogue entry")
 			return
 		}
 		var id string
 		if err := json.Unmarshal(model["id"], &id); err != nil {
-			writeOpenAIModelsError(c, http.StatusBadGateway, "upstream_error", "Invalid model catalogue ID")
+			writeOpenAIModelsError(c, http.StatusBadGateway, "api_error", "Invalid model catalogue ID")
 			return
 		}
 		if id == modelID {
