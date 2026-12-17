@@ -49,7 +49,7 @@ test("cold isolate uses OVH while an unconfirmed deployment snapshot waits for r
   } finally { gate.resolve(Response.json({ nodes })); await fixture.drain(); }
 });
 
-test("confirmed memory snapshot stays usable for months during refresh failure", async (t) => {
+test("aged confirmed memory stays available through OVH during refresh failure", async (t) => {
   let now = 10000; t.mock.method(Date, "now", () => now);
   let calls = 0;
   const gate = deferred();
@@ -68,7 +68,7 @@ test("confirmed memory snapshot stays usable for months during refresh failure",
   assert.equal((await promptly(fixture.request())).status, 201);
   assert.equal(fixture.forwarded.length, 6);
   assert.equal(fixture.forwarded[4].body, "fixture");
-  assert.ok(fixture.forwarded.every((r) => r.url.startsWith(relay)));
+  assert.ok(fixture.forwarded.every((r) => r.url.startsWith(ovh)));
 });
 
 test("validated background update atomically replaces routes and preserves a newly paused node", async (t) => {
@@ -86,7 +86,7 @@ test("validated background update atomically replaces routes and preserves a new
   now += 100000000;
   await fixture.request(); await fixture.drain();
   assert.equal((await fixture.request()).status, 201);
-  assert.equal(fixture.forwarded.at(-1).url, peer + "/admin/accounts");
+  assert.equal(fixture.forwarded.at(-1).url, ovh + "/admin/accounts");
 });
 
 for (const failure of [401, 403, "malformed", "empty", "unexpected origin"]) {
@@ -190,3 +190,30 @@ for (const savedMode of [undefined, "regional"]) {
     assert.ok(fixture.forwarded.every((r) => r.url.startsWith(ovh)));
   });
 }
+
+test("idle warm isolates cannot revive a regional mode older than thirty seconds", async (t) => {
+  let now = 10000; t.mock.method(Date, "now", () => now);
+  let mode = "regional", hold = false; const gate = deferred();
+  const fixture = setup(t, () => hold ? gate.promise : Response.json({ routing_mode: mode, nodes }));
+  await fetchRoutingNodes(fixture.config);
+  await fixture.request();
+  assert.equal(fixture.forwarded.at(-1).url, relay + "/admin/accounts");
+  mode = "ovh_only"; hold = true; now += 29_999;
+  try {
+    await promptly(fixture.request());
+    assert.equal(fixture.forwarded.at(-1).url, relay + "/admin/accounts", "recent confirmations keep the regional contract");
+    now += 2;
+    for (const country of ["CN", "US", "XX"]) {
+      await promptly(fixture.request("/v1/responses", "POST", country));
+      assert.equal(fixture.forwarded.at(-1).url, ovh + "/v1/responses");
+      assert.equal(fixture.forwarded.at(-1).source, "ovh_unconfirmed_snapshot");
+    }
+  } finally { gate.resolve(Response.json({ routing_mode: mode, nodes })); await fixture.drain(); }
+  await fixture.request();
+  assert.equal(fixture.forwarded.at(-1).url, ovh + "/admin/accounts");
+  assert.equal(fixture.forwarded.at(-1).source, "snapshot");
+  hold = false; mode = "regional"; now += 2000;
+  await fetchRoutingNodes(fixture.config);
+  await fixture.request();
+  assert.equal(fixture.forwarded.at(-1).url, relay + "/admin/accounts");
+});

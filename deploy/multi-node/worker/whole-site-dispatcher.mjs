@@ -20,6 +20,7 @@ const MAX_REPLAY_BYTES = 1024 * 1024;
 const OVH_ORIGIN = ORIGINS["ovh-us-01"];
 const CONNECTION_FAILURE_STATUSES = new Set([521, 522, 523, 525, 526]);
 const RELAY_FAILURE_BACKOFF_MS = 30_000;
+const MODE_CONFIRMATION_MAX_AGE_MS = 30_000;
 const failedRelays = new Map();
 
 function resetRelayFailures() {
@@ -165,10 +166,12 @@ export default {
     if (!validNodes(nodes)) {
       nodes = [];
       metadata.source = "ovh_emergency";
-    } else if (["snapshot_bootstrap", "snapshot_persisted"].includes(metadata.source)) {
+    } else if (["snapshot_bootstrap", "snapshot_persisted"].includes(metadata.source) ||
+      !Number.isFinite(metadata.updatedAt) || Date.now() - metadata.updatedAt > MODE_CONFIRMATION_MAX_AGE_MS) {
       // Deployment and KV copies can predate a mode switch. Until this isolate
       // confirms the live runtime, use the fixed OVH path without waiting for
-      // configuration I/O. A confirmed memory snapshot remains usable on errors.
+      // configuration I/O. Idle warm isolates can also retain an old mode, so
+      // confirmation ages out while the authenticated OVH path stays available.
       nodes = [];
       metadata.source = "ovh_unconfirmed_snapshot";
     }
