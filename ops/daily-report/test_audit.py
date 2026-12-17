@@ -230,6 +230,18 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(c["abnormal"][0]["models"], [])
         self.assertEqual(len(c["abnormal"][0]["reviews"]), 1)
 
+    def test_component_review_preserves_both_formulas_without_confirming_overcharge(self):
+        r=self.conclusion_fixture()
+        r['findings']=[self.conclusion_finding(code='COMPONENT_SUM_MISMATCH',difference=None,
+            total_cost='3',rate_multiplier='0.1',component_sum='2',created_at='2026-12-17T10:00:00+08:00')]
+        review=audit.billing_conclusions(r)['abnormal'][0]['reviews'][0]
+        self.assertEqual(review['charged'],'0.3')
+        self.assertEqual(review['billed_formula_expected'],Decimal('0.3'))
+        self.assertEqual(review['component_formula_expected'],Decimal('0.2'))
+        self.assertEqual(review['billed_formula_difference'],0)
+        self.assertIsNone(review['expected']);self.assertIsNone(review['difference'])
+        self.assertEqual(review['created_at'],'2026-12-17T10:00:00+08:00')
+
     def test_conclusions_inconsistent_arithmetic_is_rejected(self):
         r = self.conclusion_fixture()
         r["findings"] = [self.conclusion_finding(difference="0.21")]
@@ -315,6 +327,26 @@ class QuantityConclusionTests(unittest.TestCase):
         r=self.quantity_result([20]);r['followthrough']['quantity_reviews'].append(copy.deepcopy(r['followthrough']['quantity_reviews'][0]))
         self.assertFalse(audit.billing_conclusions(r)['abnormal'])
 
+    def test_local_only_residuals_use_same_tolerance_without_bill_amounts(self):
+        for n in (20,21):
+            r=self.quantity_result([])
+            r['followthrough']['quantity_reviews']=[{'origin':'https://billing.example','name':'fixture',
+                'key_id':1,'model':'case','direction':'local_only','rows':n,'bills':[],
+                'local_usage':[{'id':i} for i in range(n)],'charged':None,'expected':None,'difference':None}]
+            c=audit.billing_conclusions(r)
+            self.assertEqual(bool(c['abnormal']),n>20)
+            if n>20:
+                review=c['abnormal'][0]['reviews'][0]
+                self.assertEqual(review['code'],'LOCAL_USAGE_WITHOUT_SUPPLIER_BILL')
+                self.assertIsNone(review['charged'])
+
+    def test_opposite_residual_directions_do_not_cancel_or_duplicate(self):
+        r=self.quantity_result([11])
+        local={'origin':'https://billing.example','name':'fixture','key_id':2,'model':'case',
+            'direction':'local_only','rows':10,'bills':[],'local_usage':[{'id':i} for i in range(10)]}
+        r['followthrough']['quantity_reviews'] += [local,copy.deepcopy(local)]
+        self.assertTrue(audit.billing_conclusions(r)['abnormal'])
+
     def test_quantity_tolerance_does_not_combine_different_suppliers(self):
         r=self.quantity_result([15,15]);r['providers'].append({**r['providers'][0],'origin':'https://second.example','supplier_id':'3'})
         r['brand_coverage'].append({**r['brand_coverage'][0],'supplier_id':'3'})
@@ -335,6 +367,13 @@ class QuantityConclusionTests(unittest.TestCase):
         self.assertNotIn('UNATTRIBUTED_SUPPLIER_BILL',html)
         self.assertNotIn('上游有收费记录但本站缺对应计量',html)
         self.assertIn('正常供应商',html)
+
+    def test_large_quantity_review_keeps_only_representatives_in_html(self):
+        r=self.quantity_result([100]);r['conclusions']=audit.billing_conclusions(r)
+        html=audit.report_html(r,['2026-12-10 00:00','2026-12-11 00:00','/tmp'],None)
+        self.assertEqual(html.count('账单#'),3)
+        self.assertIn('unattributed-bills.csv',html)
+        self.assertEqual(len(r['followthrough']['quantity_reviews'][0]['bills']),100)
 
 
 if __name__ == "__main__":

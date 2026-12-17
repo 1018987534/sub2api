@@ -251,16 +251,33 @@ def collect_traces(params, sql, command, accounts, columns, summary):
     indexed_count=0
     if exists:
         progress('indexed_system_log')
-        q="SELECT json_build_object('request_id',request_id,'client_request_id',client_request_id,'upstream_request_id',extra->>'upstream_request_id','account_id',account_id,'at',created_at) FROM ops_system_logs WHERE created_at>='"+start+"' AND created_at<'"+end+"' AND (account_id IN ("+scope_sql+") OR extra ? 'upstream_request_id') AND nullif(extra->>'upstream_request_id','') IS NOT NULL LIMIT 500001;"
-        try:
-            indexed=[json.loads(x) for x in sql(q).splitlines() if x.strip()]
-            if len(indexed)>500000: errors.append({'source':'indexed_system_log','reason':'ROW_LIMIT_EXCEEDED'})
-            for e in indexed:
-                at=datetime.fromisoformat(e.pop('at').replace('Z','+00:00'))
-                add(safe_traces(e,at,'indexed_system_log',scope,aliases))
-            indexed_count=len(indexed)
-        except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
-            errors.append({'source':'indexed_system_log','error_type':type(error).__name__})
+        # Bound each indexed read as well as the enclosing stage. A busy day's
+        # whole-window scan can exceed the database's 30s statement limit.
+        cursor=datetime.fromisoformat(start)
+        stop=datetime.fromisoformat(end)
+        while cursor<stop:
+            boundary=min(cursor+timedelta(minutes=30),stop)
+            q="SELECT json_build_object('request_id',request_id,'client_request_id',client_request_id,'upstream_request_id',extra->>'upstream_request_id','account_id',account_id,'at',created_at) FROM ops_system_logs WHERE created_at>='"+cursor.isoformat()+"' AND created_at<'"+boundary.isoformat()+"' AND (account_id IN ("+scope_sql+") OR extra ? 'upstream_request_id') AND nullif(extra->>'upstream_request_id','') IS NOT NULL LIMIT "+str(500001-indexed_count)+";"
+            try:
+                indexed=[json.loads(x) for x in sql(q).splitlines() if x.strip()]
+                indexed_count+=len(indexed)
+                if indexed_count>500000:
+                    errors.append({'source':'indexed_system_log','reason':'ROW_LIMIT_EXCEEDED'})
+                    break
+                for e in indexed:
+                    at=datetime.fromisoformat(e.pop('at').replace('Z','+00:00'))
+                    add(safe_traces(e,at,'indexed_system_log',scope,aliases))
+            except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
+                detail={'source':'indexed_system_log','error_type':type(error).__name__,
+                    'window_start':cursor.isoformat(),'window_end':boundary.isoformat()}
+                if isinstance(error,RuntimeError):
+                    try:
+                        safe=json.loads(str(error))
+                        detail.update({k:safe[k] for k in ('stage','exit_code','stderr_bytes','stderr_sha256') if k in safe})
+                    except (ValueError,TypeError):pass
+                errors.append(detail)
+                break
+            cursor=boundary
     q="SELECT json_build_object('request_id',e.request_id,'client_request_id',e.client_request_id,'account_id',(a->>'account_id')::bigint,'upstream_request_id',a->>'upstream_request_id','status_code',e.status_code,'upstream_status_code',a->'upstream_status_code','at',e.created_at) FROM ops_error_logs e CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.upstream_errors,'[]'::jsonb)) a WHERE e.created_at>='"+start+"' AND e.created_at<'"+end+"' AND (a->>'account_id')::bigint IN ("+scope_sql+") AND nullif(a->>'upstream_request_id','') IS NOT NULL;"
     error_ids=0
     progress('persisted_error_attempt')

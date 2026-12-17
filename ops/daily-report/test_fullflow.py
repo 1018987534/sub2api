@@ -42,6 +42,48 @@ def identity():
 
 
 class FollowthroughTests(unittest.TestCase):
+    def test_counts_use_available_provider_window_and_skip_empty_history(self):
+        c=context([local(),local(2,created_at='2026-12-13T09:00:00+08:00')])
+        counts,_=f.analyze_counts(c,envelope(),identity(),[])
+        self.assertEqual(counts[0]['local_rows'],1)
+        self.assertEqual(counts[0]['difference'],0)
+        empty=envelope();empty['providers'][0]['rows']=[]
+        self.assertEqual(f.analyze_counts(c,empty,identity(),[]),([],[]))
+
+    def test_indexed_trace_uses_contiguous_half_hour_windows_and_deduplicates(self):
+        import fullflow_remote as remote
+        import re
+        windows=[]
+        def sql(q):
+            if 'to_regclass' in q:return 't'
+            if 'FROM ops_system_logs WHERE' not in q:return ''
+            lo,hi=re.search(r"created_at>='([^']+)' AND created_at<'([^']+)'",q).groups()
+            windows.append((f.instant(lo),f.instant(hi)))
+            if (windows[-1][1]-windows[-1][0]).total_seconds()>1800:raise RuntimeError('WIDE_QUERY')
+            return json.dumps({'request_id':'11111111-1111-4111-8111-111111111111',
+                'upstream_request_id':'22222222-2222-4222-8222-222222222222','account_id':7,'at':lo})
+        result=remote.collect_traces({**{k:context()[k] for k in ('start','end')},
+            'account_ids':[7],'request_ids':[]},sql,lambda args:'',[],[],'{}')
+        self.assertEqual(result['log_coverage']['status'],'collected')
+        self.assertEqual(len(windows),40)
+        self.assertEqual(windows[0][0],f.instant(context()['start']))
+        self.assertEqual(windows[-1][1],f.instant(context()['end']))
+        self.assertTrue(all(a[1]==b[0] for a,b in zip(windows,windows[1:])))
+        self.assertEqual(len(result['traces']),1)
+
+    def test_failed_indexed_chunk_stays_partial_with_safe_command_evidence(self):
+        import fullflow_remote as remote
+        def sql(q):
+            if 'to_regclass' in q:return 't'
+            if 'FROM ops_system_logs WHERE' in q:raise RuntimeError(json.dumps({'stage':'docker','exit_code':3,
+                'stderr_bytes':17,'stderr_sha256':'abc','private_error':'PRIVATE_CANARY'}))
+            return ''
+        result=remote.collect_traces({**{k:context()[k] for k in ('start','end')},
+            'account_ids':[7],'request_ids':[]},sql,lambda args:'',[],[],'{}')
+        self.assertEqual(result['log_coverage']['status'],'partial')
+        self.assertEqual(result['log_coverage']['source_errors'][0]['exit_code'],3)
+        self.assertNotIn('PRIVATE_CANARY',json.dumps(result))
+
     def test_equal_tokens_and_time_do_not_create_request_match(self):
         links, missing = f.exact_links([local()], [bill()], [])
         self.assertEqual(links, []); self.assertEqual(len(missing), 1)

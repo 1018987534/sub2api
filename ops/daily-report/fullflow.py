@@ -6,7 +6,7 @@ Unrecoverable evidence is reported explicitly, never silently marked verified.
 from collections import Counter, defaultdict
 import base64
 import gzip
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
@@ -267,7 +267,11 @@ def analyze_counts(current, bills, identities, traces):
             groups[(k['origin'], k['account_ref'], k['key_id'])].append(a['account_id'])
     result, all_exact = [], []
     for (o, ref, key), accounts in sorted(groups.items()):
-        local = [r for r in current['usage'] if r['account_id'] in accounts]
+        available=[r for p in bills['providers'] if p['origin']==o and p.get('account_ref')==ref for r in p.get('rows',[])]
+        if not available:continue  # No retained logs is a skip, never zero consumption.
+        first=max(instant(current['start']),min(instant(r['created_at']) for r in available))
+        last=min(instant(current['end']),max(instant(r['created_at']) for r in available)+timedelta(microseconds=1))
+        local = [r for r in current['usage'] if r['account_id'] in accounts and first<=instant(r['created_at'])<last]
         supplier = [r for p in bills['providers'] if p['origin'] == o and p.get('account_ref') == ref for r in p.get('rows', []) if r.get('api_key_id') == key]
         zeros = [r for r in local if zero_free(r)]
         raw_lc = Counter(map(signature, local))
@@ -293,6 +297,7 @@ def analyze_counts(current, bills, identities, traces):
             error_candidates.append({**error,'account_id':accounts[0]})
         error_links,_=exact_links(error_candidates,extra_bills,traces)
         row = {'origin': o, 'account_ref': ref, 'key_id': key, 'production_accounts': accounts,
+            'alignment_start':first.isoformat(),'alignment_end':last.isoformat(),
             'local_rows': len(local), 'bill_rows': len(supplier), 'difference': len(supplier)-len(local),
             'status': status, 'zero_cost_zero_metering_rows': len(zeros),
             'zero_cost_records': [safe_row(r) for r in zeros] if zero_explains else [],
@@ -545,7 +550,7 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         for row in count['residual_upstream']:models[row.get('model')].append(row)
         for model,rows in models.items():
             quantity_reviews.append({'origin':count['origin'],'name':brands.get(count['origin']),
-                'key_id':count['key_id'],'model':model,'rows':len(rows),
+                'key_id':count['key_id'],'model':model,'rows':len(rows),'direction':'supplier_only',
                 'net_key_count_difference':count['difference'],
                 'charged':str(sum((Decimal(str(r.get('actual_cost') or 0)) for r in rows),Decimal(0))),
                 'currency':'supplier_credits','expected':None,'difference':None,
@@ -556,6 +561,16 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
                     'rows':[r for r in count['root_cause_analysis']['rows'] if r['model']==model],
                     'categories':dict(Counter(r['category'] for r in count['root_cause_analysis']['rows'] if r['model']==model))},
                 'conclusion':'上游账单算式未发现异常；本站缺对应计量，已查保留日志及错误链但没有精确跨站请求号。不能证明属于多扣，也不能判为已对平。'})
+        local_models=defaultdict(list)
+        for row in count['residual_local']:local_models[row.get('model')].append(row)
+        for model,rows in local_models.items():
+            quantity_reviews.append({'origin':count['origin'],'name':brands.get(count['origin']),
+                'key_id':count['key_id'],'model':model,'rows':len(rows),'direction':'local_only',
+                'net_key_count_difference':count['difference'],'charged':None,
+                'currency':'supplier_credits','expected':None,'difference':None,
+                'status':count['status'],'bills':[],'local_usage':rows,
+                'residual_selection':'multiset_representatives_not_exact_unmatched_requests',
+                'conclusion':'本站有计量但上游缺对应计量；不以净差抵消另一方向，也不推定未收费、少扣或应补款。无精确跨站标识，仍属数量待核。'})
     balances=[verify_ledger(c,current['start'],current['end']) for c in upstream.get('checks',[])]
     active=[a for a in identities if a['usage_rows']]
     discrepancies=[c for c in counts if c['difference']]

@@ -205,6 +205,7 @@ def price_findings(provider, config):
                 total = sum((daily.dec(r[cost]) for _, cost in COMPONENTS), ZERO)
                 if abs(total - daily.dec(r["total_cost"])) > Decimal("0.00000002"):
                     findings.append({**common, "code": "COMPONENT_SUM_MISMATCH", "component_sum": total,
+                                     "components": {cost: r[cost] for _, cost in COMPONENTS},
                                      "base_difference": daily.dec(r["total_cost"]) - total,
                                      "component_charge_gap": (daily.dec(r["total_cost"]) - total) * daily.dec(r["rate_multiplier"]),
                                      "reason": "分项与基础合计不一致；可能有未拆分费用，不能仅凭此认定多扣"})
@@ -574,7 +575,16 @@ def billing_conclusions(result):
             seen.add(unique)
             expected = f.get("expected_free_tier") if code == "FREE_TIER_SURCHARGE_CANDIDATE" else f.get("expected")
             if code not in ("FREE_TIER_SURCHARGE_CANDIDATE", "MULTIPLIER_MISMATCH") or any(v is None or v == "" for v in (expected, f.get("actual_cost"), f.get("difference"))):
-                reviews.append({"model": f.get("model") or "未记录模型", "code": code, "bill_id": f.get("bill_id")})
+                review={k:f.get(k) for k in ('model','code','bill_id','request_id','created_at','total_cost',
+                    'rate_multiplier','component_sum','components','base_difference','component_charge_gap','reason')}
+                review.update(model=f.get('model') or '未记录模型',currency=units.get((f['origin'],f.get('account_ref')),'supplier_credits'),
+                    charged=f.get('actual_cost'),expected=None,difference=None)
+                if code=='COMPONENT_SUM_MISMATCH' and all(f.get(k) is not None for k in ('component_sum','total_cost','rate_multiplier','actual_cost')):
+                    base,parts,rate=map(daily.dec,(f['total_cost'],f['component_sum'],f['rate_multiplier']))
+                    review.update(billed_formula_expected=base*rate,component_formula_expected=parts*rate,
+                        billed_formula_difference=daily.dec(f['actual_cost'])-base*rate,
+                        calculation=f'账单合计 {base} × 倍率 {rate} = {base*rate}；分项合计 {parts} × 倍率 {rate} = {parts*rate}；分项口径差额 {(base-parts)*rate}。')
+                reviews.append(review)
                 continue
             charged, expected, difference = map(daily.dec, (f["actual_cost"], expected, f["difference"]))
             if charged - expected != difference:
@@ -611,11 +621,12 @@ def billing_conclusions(result):
     for (_,name,sid), reviews in quantity_groups.items():
         bill_ids, missing_rows = set(), 0
         for index, review in enumerate(reviews):
-            bills=review.get('bills') or []
-            for row_index, bill in enumerate(bills):
+            local_only=review.get('direction')=='local_only'
+            records=(review.get('local_usage') if local_only else review.get('bills')) or []
+            for row_index, bill in enumerate(records):
                 identity=str(bill['id']) if bill.get('id') is not None else ('row',index,row_index)
-                bill_ids.add((review['origin'],identity))
-            missing_rows += max(0,int(review.get('rows') or 0)-len(bills))
+                bill_ids.add(('local' if local_only else review['origin'],identity))
+            missing_rows += max(0,int(review.get('rows') or 0)-len(records))
         if len(bill_ids)+missing_rows <= verdicts['quantity_reporting_policy']['tolerance_rows_inclusive']:
             continue
         if name in verdicts['normal']:verdicts['normal'].remove(name)
@@ -624,7 +635,7 @@ def billing_conclusions(result):
             supplier={'name':name,'supplier_id':sid,'models':[],'reviews':[],'overlapping_rules':False}
             verdicts['abnormal'].append(supplier)
         for review in reviews:
-            supplier['reviews'].append({**review,'code':'UNATTRIBUTED_SUPPLIER_BILL',
+            supplier['reviews'].append({**review,'code':'LOCAL_USAGE_WITHOUT_SUPPLIER_BILL' if review.get('direction')=='local_only' else 'UNATTRIBUTED_SUPPLIER_BILL',
                 'bill_id':review['bills'][0]['id'] if review.get('bills') else None})
     return verdicts
 
@@ -671,12 +682,15 @@ def report_html(result, dates, business):
         if any(x["code"] == "MULTIPLIER_MISMATCH" for x in supplier["models"]):
             body += '<p><strong>倍率差异依据：</strong>账单基础费乘所载倍率，与账单实收比较。少扣仅指低于这条账单算式，不是多扣，也不要求补款。</p>'
         for review in supplier["reviews"]:
+            if review['code']=='LOCAL_USAGE_WITHOUT_SUPPLIER_BILL':
+                body += '<p><strong>' + esc(review['model']) + '：本站有计量、上游缺对应计量候选' + str(review['rows']) + '笔；该Key净数量差' + str(review.get('net_key_count_difference','未知')) + '。</strong> ' + esc(review['conclusion']) + ' 上游实收、复算应收及多扣/少扣金额均未确认；逐请求明细见unattributed-local-usage.csv。</p>'
+                continue
             if review['code']=='UNATTRIBUTED_SUPPLIER_BILL':
                 attributed=review.get('status')=='billed_failed_local_attempts'
                 body += '<p><strong>' + esc(review['model']) + '：计量残差候选' + str(review['rows']) + '笔（该Key净数量差' + str(review.get('net_key_count_difference','未知')) + '），候选样本实收' + money(review['charged']) + '上游积分；' + ('已关联本站失败尝试，不等于已确认多扣。' if attributed else '归属无法证实，不是已确认多扣。') + '</strong></p>'
                 body += '<p>' + ('账单已通过原始请求标识关联失败请求；失败消费不等于计费算式错误。' if attributed else '计费算式未发现异常，但完整保留日志、错误重试链没有可连接两站的原始请求号；无法证明应收为零，所以不捏造多扣金额，也不列为正常。') + '</p>'
-                body += '<p>以下为按计量多重集合选出的残差候选，不冒充精确识别出的未匹配账单；它们的实收也不当作已确认多扣。</p><details data-report-evidence><summary>查看数量残差候选账单</summary><ul>'
-                for bill in review.get('bills',[]):
+                body += '<p>以下仅列最多3笔代表，完整明细见<a href="unattributed-bills.csv">数量残差候选账单CSV</a>；按计量多重集选择，不冒充精确未匹配账单或已确认多扣。</p><details data-report-evidence><summary>查看代表账单</summary><ul>'
+                for bill in review.get('bills',[])[:3]:
                     body += '<li>账单#' + esc(bill['id']) + '，北京时间' + esc(str(bill['created_at'])[:19].replace('T',' ')) + '，实收' + money(bill['actual_cost']) + '上游积分；请求号' + esc(bill.get('request_id')) + '。</li>'
                 body += '</ul></details>'
                 causes = review.get('root_cause_analysis', {})
@@ -691,13 +705,16 @@ def report_html(result, dates, business):
                           'TIMEOUT':'超时','CONTEXT_CANCELLED':'请求取消','EOF':'提前结束','SHUTDOWN':'退出/排空信号'}
                     clusters=causes.get('error_clusters',[])
                     if clusters:
-                        body += '<h4>该Key的故障簇线索</h4>'
+                        body += '<h4>该Key的代表故障簇线索（最多3簇，完整证据见JSON/CSV）</h4>'
                         body += daily.table([{'北京时间':stamp(c['start']).astimezone(TZ).strftime('%H:%M:%S')+'—'+stamp(c['end']).astimezone(TZ).strftime('%H:%M:%S'),
                             '实际错误':c['error_rows'],'同期账单候选':c['contextual_bill_rows'],
                             '原因标签':'、'.join(tags.get(t,t)+' '+str(n) for t,n in c['cause_tags'].items()) or '见错误尝试状态码',
                             '错误型号分布':daily.dump(c['error_models']),
-                            '型号数量吻合':'是（汇总证据）' if c['aggregate_model_counts_equal'] else '否'} for c in clusters])
+                            '型号数量吻合':'是（汇总证据）' if c['aggregate_model_counts_equal'] else '否'} for c in sorted(clusters,key=lambda c:c['error_rows'],reverse=True)[:3]])
                         body += '<p>故障簇按本站原始错误建立；同期账单仍为候选，数量吻合不证明逐笔关联或重复扣款。</p>'
+                continue
+            if review['code']=='COMPONENT_SUM_MISMATCH' and review.get('calculation'):
+                body += '<p><strong>' + esc(review['model']) + '</strong>，账单#' + esc(review['bill_id']) + '，北京时间' + esc(str(review.get('created_at') or '')[:19].replace('T',' ')) + '；实收' + money(review['charged']) + ' ' + esc(review['currency']) + '。' + esc(review['calculation']) + ' 分项可能未覆盖独立费用，不能据此确认多扣/少扣；应收及退款差额仍未确认。</p>'
                 continue
             reasons = {"COMPONENT_SUM_MISMATCH": "账单分项与基础合计不一致", "FREE_TIER_PRICE_UNVERIFIED": "缺少可复算的普通档单价",
                        "BILLING_FIELDS_MISSING": "账单计费字段不完整", "TOKEN_DIFFERENCE": "账单与本站Token不一致",
@@ -727,7 +744,7 @@ def report_html(result, dates, business):
     body += '<p><a href="findings.csv">异常账单</a> · <a href="accounts.csv">账号明细</a> · <a href="providers.csv">登录账号与时间范围</a> · <a href="summary.json">精确汇总</a></p>'
     if result.get("followthrough"):
         body += '<p><a href="followthrough.json">自动追查结果</a> · <a href="followthrough-evidence.json">Key归属、数量差异、请求号与余额流水证据</a></p>'
-        body += '<p><a href="unattributed-bills.csv">数量残差候选账单CSV</a>。上游历史余额流水为管理员接口，普通账号访问结果见证据。现有登录已覆盖本窗口全部已用Key；重新登录不能补出当时未保存的跨站请求号。</p>'
+        body += '<p><a href="unattributed-bills.csv">上游单边候选账单CSV</a> · <a href="unattributed-local-usage.csv">本站单边计量CSV</a>。上游历史余额流水为管理员接口，普通账号访问结果见证据。现有登录已覆盖本窗口全部已用Key；重新登录不能补出当时未保存的跨站请求号。</p>'
     body += '</details></main>'
     return body
 
@@ -849,6 +866,9 @@ def execute(args):
         daily.csv_write(dest / 'root-causes.csv',[{'supplier':q['name'],'origin':q['origin'],
             'key_id':q['key_id'],'model':q['model'],'net_key_count_difference':q.get('net_key_count_difference'),**row}
             for q in followthrough.get('quantity_reviews',[]) for row in q.get('root_cause_analysis',{}).get('rows',[])])
+        daily.csv_write(dest / 'unattributed-local-usage.csv',[{'supplier':q['name'],'origin':q['origin'],
+            'key_id':q['key_id'],'model':q['model'],'status':q['status'],'exact_unmatched_request':False,**row}
+            for q in followthrough.get('quantity_reviews',[]) if q.get('direction')=='local_only' for row in q.get('local_usage',[])])
         atomic_json(dest / "stability.json", {key: errors[key] for key in ("stability", "image_specialist")})
         atomic_json(dest / "summary.json", {k: v for k, v in result.items() if k not in ("matches", "findings")})
         atomic_json(dest / "findings.json", result["findings"])
