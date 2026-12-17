@@ -29,4 +29,4 @@
 
 实现复用 `ChannelMappingResult` 和原模型替换、转发、用量归因机制，保留渠道编号和计费模型来源。未复用旧 `fallback_model_openai` 字段，因为它属于其他平台既有的失败后降级配置。
 
-无需新增数据库迁移。邮件提醒属于独立功能，见 [账号错误邮件提醒](../account-error-notifications/README_CN.md)。生产上线及开关启用按用户要求保持暂停。
+无需新增数据库迁移。邮件提醒属于独立功能，见 [账号错误邮件提醒](../account-error-notifications/README_CN.md)。生产发布和开关启用遵循当前授权及标准平滑发布流程。
