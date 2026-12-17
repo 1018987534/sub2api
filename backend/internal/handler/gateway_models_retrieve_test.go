@@ -48,6 +48,7 @@ func TestRetrieveModelMatchesVisibleCatalogue(t *testing.T) {
 				}})
 				list := requestModelForTest(h, group, "", "")
 				require.Equal(t, http.StatusOK, list.Code, list.Body.String())
+				require.NotContains(t, list.Body.String(), "\"owned_by\"")
 				var catalog struct {
 					Data []json.RawMessage `json:"data"`
 				}
@@ -60,6 +61,7 @@ func TestRetrieveModelMatchesVisibleCatalogue(t *testing.T) {
 				retrieved := requestModelForTest(h, group, model.ID, "")
 				require.Equal(t, http.StatusOK, retrieved.Code, retrieved.Body.String())
 				require.JSONEq(t, string(catalog.Data[0]), retrieved.Body.String())
+				require.NotContains(t, retrieved.Body.String(), "owned_by")
 				require.Equal(t, http.StatusNotFound, requestModelForTest(h, group, "unknown-model", "").Code)
 				group.ModelAllowlist = service.GroupModelAllowlist{Enabled: true, Models: []string{"absent-from-source"}}
 				hidden := requestModelForTest(h, group, model.ID, "")

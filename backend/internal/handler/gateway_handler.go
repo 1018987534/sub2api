@@ -1467,7 +1467,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 
 	// Fallback to default models
 	if platform == service.PlatformOpenAI {
-		writeModelsListResponse(c, openai.DefaultModels)
+		writeOpenAIModelsList(c, openai.DefaultModelIDs())
 		return
 	}
 
@@ -1656,8 +1656,18 @@ type grokReasoningEffortOption struct {
 	Default bool   `json:"default,omitempty"`
 }
 
+// Public listings and detail responses share only the protocol fields below.
+// Internal catalogs can carry ownership and other discovery metadata.
+type publicGatewayModel struct {
+	ID          string `json:"id"`
+	Object      string `json:"object"`
+	Type        string `json:"type,omitempty"`
+	Created     int64  `json:"created,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
 type grokModelListItem struct {
-	xai.Model
+	publicGatewayModel
 	SupportsReasoningEffort bool                        `json:"supportsReasoningEffort,omitempty"`
 	ReasoningEffort         string                      `json:"reasoningEffort,omitempty"`
 	ReasoningEfforts        []grokReasoningEffortOption `json:"reasoningEfforts,omitempty"`
@@ -1677,11 +1687,12 @@ func writeGrokModelsList(c *gin.Context, modelIDs []string) {
 			model = xai.Model{
 				ID:          modelID,
 				Object:      "model",
-				OwnedBy:     "xai",
 				DisplayName: modelID,
 			}
 		}
-		item := grokModelListItem{Model: model}
+		item := grokModelListItem{publicGatewayModel: publicGatewayModel{
+			ID: model.ID, Object: model.Object, Type: model.Type, Created: model.Created, DisplayName: model.DisplayName,
+		}}
 		if grokModelSupportsConfigurableReasoning(modelID) {
 			item.SupportsReasoningEffort = true
 			item.ReasoningEffort = "high"
@@ -1716,17 +1727,18 @@ func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
 		defaultsByID[model.ID] = model
 	}
 
-	models := make([]openai.Model, 0, len(modelIDs))
+	models := make([]publicGatewayModel, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
 		if model, ok := defaultsByID[modelID]; ok {
-			models = append(models, model)
+			models = append(models, publicGatewayModel{
+				ID: model.ID, Object: model.Object, Created: model.Created, Type: model.Type, DisplayName: model.DisplayName,
+			})
 			continue
 		}
-		models = append(models, openai.Model{
+		models = append(models, publicGatewayModel{
 			ID:          modelID,
 			Object:      "model",
 			Created:     1704067200,
-			OwnedBy:     "openai",
 			Type:        "model",
 			DisplayName: modelID,
 		})
