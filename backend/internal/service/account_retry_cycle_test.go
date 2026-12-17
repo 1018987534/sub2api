@@ -3,7 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +70,25 @@ func TestAccountRetryCycleNeverRecyclesCredentialOrCompatibilityVeto(t *testing.
 		c.RecordFailure(1, &UpstreamFailoverError{Stage: stage})
 		require.False(t, c.RetrySelection(context.Background(), nil, ErrNoAvailableAccounts))
 		require.Contains(t, c.Excluded, int64(1))
+	}
+}
+
+func TestAccountRetryCycleCountTokensDefersResponseUntilSelectionFinishes(t *testing.T) {
+	for _, pass := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		ctx := WithAccountRotation(context.Background())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", nil).WithContext(ctx)
+		up := &anthropicHTTPUpstreamRecorder{resp: &http.Response{StatusCode: 502, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{\"error\":{\"message\":\"busy\"}}"))}}
+		cfg := &config.Config{}
+		svc := &GatewayService{cfg: cfg, httpUpstream: up, rateLimitService: &RateLimitService{}, responseHeaderFilter: compileResponseHeaderFilter(cfg)}
+		a := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture-key", "base_url": "https://api.anthropic.com"}, Extra: map[string]any{"anthropic_passthrough": pass}}
+		parsed := &ParsedRequest{Model: "claude-3-5-sonnet-latest", Body: NewRequestBodyRef([]byte("{\"model\":\"claude-3-5-sonnet-latest\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"))}
+		err := svc.ForwardCountTokens(ctx, c, a, parsed)
+		var failure *UpstreamFailoverError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, 502, failure.StatusCode)
+		require.False(t, c.Writer.Written())
+		require.Zero(t, rec.Body.Len())
 	}
 }

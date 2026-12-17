@@ -177,6 +177,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	// 获取凭证
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			return &UpstreamFailoverError{Stage: GatewayFailureStageAccountAuth, NextAccountAction: NextAccountRetry, ClientStatusCode: http.StatusBadGateway, ClientMessage: "Failed to get access token"}
+		}
 		s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to get access token")
 		return err
 	}
@@ -202,6 +205,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	resp, err := s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
 		setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(err.Error()), "")
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: []byte("count tokens transport failed")}
+		}
 		s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Request failed")
 		return fmt.Errorf("upstream request failed: %w", err)
 	}
@@ -289,6 +295,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		case 529:
 			errMsg = "Service overloaded"
 		}
+		if AccountRotationPreferred(ctx) && s.shouldFailoverUpstreamError(resp.StatusCode) {
+			return &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, ResponseHeaders: resp.Header}
+		}
 		s.countTokensError(c, resp.StatusCode, "upstream_error", errMsg)
 		if upstreamMsg == "" {
 			return fmt.Errorf("upstream error: %d", resp.StatusCode)
@@ -306,6 +315,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx context.Context, c *gin.Context, account *Account, body []byte, upstreamModel string) error {
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			return &UpstreamFailoverError{Stage: GatewayFailureStageAccountAuth, NextAccountAction: NextAccountRetry, ClientStatusCode: http.StatusBadGateway, ClientMessage: "Failed to get access token"}
+		}
 		s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to get access token")
 		return err
 	}
@@ -340,6 +352,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 			Kind:               "request_error",
 			Message:            sanitizeUpstreamErrorMessage(err.Error()),
 		})
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: []byte("count tokens transport failed")}
+		}
 		s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Request failed")
 		return fmt.Errorf("upstream request failed: %w", err)
 	}
@@ -405,6 +420,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 			errMsg = "Rate limit exceeded"
 		case 529:
 			errMsg = "Service overloaded"
+		}
+		if AccountRotationPreferred(ctx) && s.shouldFailoverUpstreamError(resp.StatusCode) {
+			return &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, ResponseHeaders: resp.Header}
 		}
 		s.countTokensError(c, resp.StatusCode, "upstream_error", errMsg)
 		if upstreamMsg == "" {

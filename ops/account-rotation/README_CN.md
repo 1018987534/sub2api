@@ -21,7 +21,7 @@ semantic output returns to the common account selector after ONE dispatch.
   in-service run of repeated calls before trying the next account.
 
 AccountRetryCycle is shared by HTTP, WebSocket, images/media, embeddings, model
-discovery, Live creation and search handlers. Customer API-key authentication
+discovery, Live creation, voice/realtime, count_tokens, explicit-cache creation and search handlers. Customer API-key authentication
 marks inference contexts with WithAccountRotation; Gemini, Anthropic/Bedrock,
 Antigravity and HTTP-to-WebSocket forwarding then return failures to selection
 instead of hiding generic retry loops inside one credential. Explicit fixed-account

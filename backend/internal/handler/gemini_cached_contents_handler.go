@@ -166,10 +166,14 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		return
 	}
 
+	rotation := service.NewAccountRetryCycle(excluded, nil)
 	var lastUpstreamErr *service.GeminiCachedContentUpstreamError
 	var ttlRejectedLimit time.Duration
 	for attempts := 0; attempts < geminiCachedContentCreateMaxAttempts; {
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, "", modelName, excluded, "", int64(0))
+		if rotation.RetrySelection(c.Request.Context(), selection, err) {
+			continue
+		}
 		if err != nil {
 			if failoverClientGone(c) {
 				return
@@ -182,7 +186,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			if selection.Acquired && selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
-			excluded[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		ttl, ttlAllowed := req.TTLForAccount(account)
@@ -190,7 +194,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			if selection.Acquired && selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
-			excluded[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			ttlRejectedLimit = max(ttlRejectedLimit, account.GeminiExplicitCacheUpstreamMaxTTL())
 			continue
 		}
@@ -206,7 +210,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		if vetoed {
 			accountReleaseFunc()
 			reqLog.Debug("gemini.cached_content.account_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-			excluded[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		account = latest
@@ -228,7 +232,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		if err != nil {
 			accountReleaseFunc()
 			reqLog.Warn("gemini.cached_content.upstream_model_invalid", zap.Int64("account_id", account.ID), zap.Error(err))
-			excluded[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		publicID, err := service.NewGeminiCachedContentPublicID()
@@ -246,7 +250,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 				reqLog.Info("gemini.cached_content.upstream_create_failed", zap.Int64("account_id", account.ID), zap.Int("status", upErr.StatusCode))
 				if upErr.RetryableOnOtherAccount() {
 					lastUpstreamErr = upErr
-					excluded[account.ID] = struct{}{}
+					rotation.RecordFailure(account.ID, &service.UpstreamFailoverError{StatusCode: upErr.StatusCode})
 					continue
 				}
 				h.writeGeminiCachedContentUpstreamError(c, upErr)
@@ -266,7 +270,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 				return
 			}
 			reqLog.Warn("gemini.cached_content.upstream_create_error", zap.Int64("account_id", account.ID), zap.Error(err))
-			excluded[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 )
 
 type cyclicHandlerUpstream struct {
@@ -84,5 +85,39 @@ func TestGlobalCyclicRotationGeminiRealHandlers(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type cyclicCacheCreateUpstream struct {
+	service.HTTPUpstream
+	calls []int64
+	base  *cachedBillingUpstream
+}
+
+func (u *cyclicCacheCreateUpstream) Do(req *http.Request, proxy string, id int64, limit int) (*http.Response, error) {
+	u.calls = append(u.calls, id)
+	if len(u.calls) < 3 {
+		return &http.Response{StatusCode: 502, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewBufferString(`{"error":{"code":502,"message":"fixture unavailable"}}`))}, nil
+	}
+	return u.base.Do(req, proxy, id, limit)
+}
+func TestGlobalCyclicRotationCachedContentCreate(t *testing.T) {
+	for _, ids := range [][]int64{{900}, {900, 901}} {
+		t.Run(string(rune('0'+len(ids))), func(t *testing.T) {
+			env := newCachedBillingEnv(t, 500, ids...)
+			env.upstream.createBody = cachedBillingCreateBody(time.Now().Add(time.Hour))
+			upstream := &cyclicCacheCreateUpstream{base: env.upstream}
+			compat := service.NewGeminiMessagesCompatService(&cachedBillingAccountRepo{accounts: env.accounts}, nil, nil, nil, nil, nil, upstream, nil, &config.Config{})
+			env.h.geminiCachedContentService = service.NewGeminiCachedContentService(env.repo, compat, &config.Config{})
+			rec := env.create()
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Len(t, upstream.calls, 3)
+			if len(ids) == 1 {
+				require.Equal(t, []int64{900, 900, 900}, upstream.calls)
+			} else {
+				require.NotEqual(t, upstream.calls[0], upstream.calls[1])
+				require.Equal(t, upstream.calls[0], upstream.calls[2])
+			}
+		})
 	}
 }
