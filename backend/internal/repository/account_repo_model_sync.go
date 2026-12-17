@@ -64,7 +64,7 @@ func (r *accountRepository) SetAutomaticModelSyncEnabled(ctx context.Context, id
 
 const dueModelSyncSQL = `SELECT id FROM accounts
 WHERE deleted_at IS NULL AND type='apikey'
- AND platform IN ('openai','anthropic','gemini','grok','kimi','zhipu','deepseek','minimax')
+ AND platform='openai'
  AND CASE WHEN extra ? 'upstream_model_sync_enabled'
    THEN extra->'upstream_model_sync_enabled'='true'::jsonb
    ELSE COALESCE(extra->>'manual_supplier_id','')<>'' END
@@ -124,7 +124,7 @@ func (r *accountRepository) ApplyModelSync(ctx context.Context, account *service
 		if err := tx.Commit(); err != nil {
 			return false, err
 		}
-		if mapping != nil || account.HasFreshOpenAIInferenceCatalog(time.Now()) {
+		if mapping != nil || service.ScheduledOpenAIModelSyncEnabled(account) || account.HasFreshOpenAIInferenceCatalog(time.Now()) {
 			r.syncSchedulerAccountSnapshot(ctx, account.ID)
 		}
 		return true, nil
@@ -170,7 +170,7 @@ func (r *accountRepository) applyModelSyncInTx(ctx context.Context, account *ser
 	if err != nil || count == 0 {
 		return false, err
 	}
-	if mapping != nil || account.HasFreshOpenAIInferenceCatalog(time.Now()) {
+	if mapping != nil || service.ScheduledOpenAIModelSyncEnabled(account) || account.HasFreshOpenAIInferenceCatalog(time.Now()) {
 		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil); err != nil {
 			return false, err
 		}

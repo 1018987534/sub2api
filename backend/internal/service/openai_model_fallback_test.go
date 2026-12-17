@@ -96,13 +96,14 @@ func TestOpenAIModelFallbackLookupFailurePreservesOriginal(t *testing.T) {
 	require.Equal(t, DefaultOpenAIModelFallbackModel, target)
 }
 
-func TestOpenAIModelFallbackAutomaticFollowPreservesClaimedModels(t *testing.T) {
+func TestOpenAIModelFallbackAutomaticFollowRequiresSyncedSupport(t *testing.T) {
 	svc, _, groupID := newOpenAIModelFallbackTestService(t, map[string]any{"gpt-6.1-sol": "gpt-6.1-sol"})
 	account := &svc.accountRepo.(*countingModelAvailabilityRepo).accounts[0]
 	account.Type = AccountTypeAPIKey
 	account.Extra = map[string]any{UpstreamModelSyncEnabledKey: true}
 	got, _ := svc.ResolveOpenAITextModelMapping(context.Background(), &groupID, "gpt-6-luna", PlatformOpenAI, false)
-	require.False(t, got.Mapped, "automatic-follow accounts claim every nonempty model under the existing contract")
+	require.True(t, got.Mapped, "GPT automatic accounts no longer claim every nonempty model")
+	require.Equal(t, DefaultOpenAIModelFallbackModel, got.MappedModel)
 }
 
 func TestOpenAIModelFallbackTargetUsesExactModelName(t *testing.T) {

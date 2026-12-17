@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -134,6 +137,8 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 		expected := map[int64]bool{}
 		for range 21 {
 			a := create(map[string]any{"manual_supplier_id": "7"})
+			_, err := db.ExecContext(ctx, "UPDATE accounts SET platform='openai' WHERE id=$1", a.ID)
+			require.NoError(t, err)
 			expected[a.ID] = true
 		}
 		create(map[string]any{"manual_supplier_id": "7", service.UpstreamModelSyncEnabledKey: false})
@@ -144,6 +149,42 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 		for _, id := range ids {
 			require.True(t, expected[id])
 		}
+	})
+
+	t.Run("scheduled GPT directory survives stale editors and reaches scheduler metadata", func(t *testing.T) {
+		a := create(map[string]any{service.UpstreamModelSyncEnabledKey: true})
+		_, err := db.ExecContext(ctx, "UPDATE accounts SET platform='openai' WHERE id=$1", a.ID)
+		require.NoError(t, err)
+		a, err = repo.GetByID(ctx, a.ID)
+		require.NoError(t, err)
+		identity, _ := json.Marshal([]any{a.ID, a.Platform, a.GetOpenAIProtocolAPIKey(), a.GetOpenAIFormatBaseURL(), a.ProxyID, a.Credentials["header_override_enabled"], a.Credentials["header_overrides"]})
+		digest := sha256.Sum256(identity)
+		now := time.Now().UTC()
+		snapshot := &service.UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, NextSyncAt: now.Add(5 * time.Minute), ModelCount: 1, ScheduledCatalog: &service.OpenAIInferenceCatalog{Binding: hex.EncodeToString(digest[:]), Models: []string{"gpt-6.1-sol"}}}
+		applied, err := repo.ApplyModelSync(ctx, a, nil, snapshot)
+		require.NoError(t, err)
+		require.True(t, applied)
+		require.Equal(t, 1, countEvents(a.ID), "a directory-only update must invalidate scheduling")
+		a.Name = "stale editor after scheduled sync"
+		require.NoError(t, repo.Update(ctx, a))
+		current, err := repo.GetByID(ctx, a.ID)
+		require.NoError(t, err)
+		require.True(t, current.IsModelSupported("gpt-6.1-sol"))
+		require.False(t, current.IsModelSupported("gpt-6-luna"))
+		_, payload, err := marshalSchedulerCacheAccount(*current)
+		require.NoError(t, err)
+		var projected service.Account
+		require.NoError(t, json.Unmarshal(payload, &projected))
+		require.True(t, projected.IsModelSupported("gpt-6.1-sol"))
+		require.False(t, projected.IsModelSupported("gpt-6-luna"))
+		failed := *snapshot
+		failed.Status = "failed"
+		applied, err = repo.ApplyModelSync(ctx, current, nil, &failed)
+		require.NoError(t, err)
+		require.True(t, applied)
+		retained, err := repo.GetByID(ctx, a.ID)
+		require.NoError(t, err)
+		require.True(t, retained.IsModelSupported("gpt-6.1-sol"))
 	})
 }
 

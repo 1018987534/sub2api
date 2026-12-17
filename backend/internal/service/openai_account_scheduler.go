@@ -2162,7 +2162,7 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	}) {
 		return false, "shadow_parent_unhealthy"
 	}
-	if req.RequestedModel != "" && !openAISchedulingModelSupported(ctx, account, req.RequestedModel, req.RequireCompact) {
+	if req.RequestedModel != "" && !openAISchedulingModelSupported(WithOpenAIModelSupportCapability(ctx, req.RequiredCapability), account, req.RequestedModel, req.RequireCompact) {
 		return false, "model_not_supported"
 	}
 	if req.GroupID != nil && s != nil && s.service != nil &&

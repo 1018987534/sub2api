@@ -721,6 +721,9 @@ func stringMappingFromRaw(raw any) map[string]string {
 }
 
 func (a *Account) GetModelMapping() map[string]string {
+	if ScheduledOpenAIModelSyncEnabled(a) {
+		return scheduledOpenAIModelMapping(a)
+	}
 	if AutomaticModelSyncEnabled(a) {
 		return automaticModelAliases(a)
 	}
@@ -1071,6 +1074,9 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 }
 
 func (a *Account) isModelMappingSupported(requestedModel string) bool {
+	if ScheduledOpenAIModelSyncEnabled(a) {
+		return scheduledOpenAIRequestModelSupported(a, requestedModel, false)
+	}
 	if AutomaticModelSyncEnabled(a) {
 		return strings.TrimSpace(requestedModel) != ""
 	}

@@ -1586,6 +1586,14 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
 	metadata.SetSchedulerInferenceCatalog(&account, time.Now())
+	if service.ScheduledOpenAIModelSyncEnabled(&account) {
+		if snapshot, ok := account.Extra[service.UpstreamModelSyncSnapshotKey]; ok {
+			if metadata.Extra == nil {
+				metadata.Extra = make(map[string]any)
+			}
+			metadata.Extra[service.UpstreamModelSyncSnapshotKey] = snapshot
+		}
+	}
 	// Media admission runs on this projection before full-account hydration.
 	// Preserve the live JWT tier precedence without copying tokens to metadata.
 	if account.IsGrokOAuth() {
@@ -1675,6 +1683,9 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 		// 官方地址、Vertex 认证方式与上游网关的显式缓存声明。缺这几个键时只能按类型粗筛，
 		// 不支持的账号要逐个选中后才被剔除。
 		"base_url", "auth_mode", service.GeminiExplicitCacheUpstreamCredentialKey, service.GeminiExplicitCacheUpstreamMaxTTLCredentialKey,
+		// Scheduled GPT discovery is bound to the same tenant/auth headers used
+		// by Forward; metadata must validate that same directory identity.
+		"header_override_enabled", "header_overrides",
 		// Ollama Cloud 调度阈值过滤（GetOllamaCloudAccountMode）与 generic 跨平台池候选资格
 		// （GetAPIProtocol / GetAnthropicProtocolBaseURL）均跑在本投影上：缺 account_mode
 		// 会使 credits 账号误入 legacy 窗口评估，缺 api_protocol / api_base_urls 会使多协议账号

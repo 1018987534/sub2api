@@ -5,12 +5,16 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -68,7 +72,7 @@ func (u *modelFallbackUpstream) Do(req *http.Request, _ string, _ int64, _ int) 
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
 }
 
-func serveModelFallbackRequest(t *testing.T, path, requestedModel string, modelMapping map[string]any, fail bool) (*httptest.ResponseRecorder, []string) {
+func serveModelFallbackRequest(t *testing.T, path, requestedModel string, modelMapping map[string]any, fail bool, configure ...func(*[]service.Account)) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	groupID := int64(9101)
@@ -77,6 +81,9 @@ func serveModelFallbackRequest(t *testing.T, path, requestedModel string, modelM
 	// HTTP is still intercepted by modelFallbackUpstream in every test.
 	accounts[0].Credentials["base_url"] = "https://api.openai.com"
 	accounts[0].Credentials["model_mapping"] = modelMapping
+	for _, apply := range configure {
+		apply(&accounts)
+	}
 	repo := modelFallbackHandlerRepo{&openAIWSFailoverHandlerAccountRepoStub{accounts: accounts}}
 	upstream := &modelFallbackUpstream{fail: fail}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
@@ -117,6 +124,54 @@ func serveModelFallbackRequest(t *testing.T, path, requestedModel string, modelM
 	upstream.mu.Lock()
 	defer upstream.mu.Unlock()
 	return rec, append([]string(nil), upstream.models...)
+}
+
+func configureScheduledModelFallbackAccount(account *service.Account, models ...string) {
+	if account.Extra == nil {
+		account.Extra = make(map[string]any)
+	}
+	account.Extra[service.UpstreamModelSyncEnabledKey] = true
+	account.Extra["openai_passthrough"] = true
+	identity, _ := json.Marshal([]any{account.ID, account.Platform, account.GetOpenAIProtocolAPIKey(), account.GetOpenAIFormatBaseURL(), account.ProxyID, account.Credentials["header_override_enabled"], account.Credentials["header_overrides"]})
+	digest := sha256.Sum256(identity)
+	now := time.Now().UTC()
+	account.Extra[service.UpstreamModelSyncSnapshotKey] = service.UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, ModelCount: len(models), ScheduledCatalog: &service.OpenAIInferenceCatalog{Binding: hex.EncodeToString(digest[:]), Models: models}}
+}
+
+func TestOpenAIModelFallbackHandlerScheduledDirectory(t *testing.T) {
+	for _, path := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages", "/v1/responses/input_tokens", "/v1/messages/count_tokens"} {
+		t.Run(path, func(t *testing.T) {
+			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.1-sol"}, false, func(accounts *[]service.Account) {
+				configureScheduledModelFallbackAccount(&(*accounts)[0], "gpt-6.1-sol")
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, []string{"gpt-6.1-sol"}, models, "the actual forwarded model must be the official fallback target")
+		})
+	}
+}
+
+func TestOpenAIModelFallbackHandlerSkipsUnsupportedAccountInSupportedGroup(t *testing.T) {
+	rec, models := serveModelFallbackRequest(t, "/v1/responses", "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.1-sol"}, false, func(accounts *[]service.Account) {
+		configureScheduledModelFallbackAccount(&(*accounts)[0], "gpt-6.1-sol")
+		peer := preContentAccounts(2)[1]
+		peer.Credentials["base_url"] = "https://api.openai.com"
+		configureScheduledModelFallbackAccount(&peer, "gpt-6-luna")
+		*accounts = append(*accounts, peer)
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"gpt-6-luna"}, models, "a supporting peer should receive Luna without trying the unsupported account")
+}
+
+func TestOpenAIModelFallbackHandlerScheduledAliasUsesEndpointForwardSemantics(t *testing.T) {
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"} {
+		t.Run(path, func(t *testing.T) {
+			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.2-sol"}, false, func(accounts *[]service.Account) {
+				configureScheduledModelFallbackAccount(&(*accounts)[0], "gpt-6.1-sol", "gpt-6.2-sol")
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, []string{"gpt-6.2-sol"}, models, "these endpoints apply the existing alias; group fallback must not replace it with Sol 6.1")
+		})
+	}
 }
 
 func TestOpenAIModelFallbackHandlerForwardsThroughExistingMapping(t *testing.T) {

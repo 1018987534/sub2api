@@ -19,6 +19,15 @@ const liveModelListingTimeout = 5 * time.Second
 // ListAccountModelIDs serves the test picker from the same live discovery used by
 // client catalogs. It never persists the result or falls back to a platform list.
 func (s *AccountModelSyncService) ListAccountModelIDs(ctx context.Context, account *Account) ([]string, error) {
+	if ScheduledOpenAIModelSyncEnabled(account) {
+		mapping := scheduledOpenAIListingMapping(account)
+		ids := make([]string, 0, len(mapping))
+		for id := range mapping {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		return ids, nil
+	}
 	if s == nil || s.fetch == nil {
 		return nil, infraerrors.ServiceUnavailable("UPSTREAM_MODEL_SYNC_UNAVAILABLE", "模型查询服务不可用")
 	}
@@ -84,6 +93,9 @@ func (s *AccountModelSyncService) refreshForListing(ctx context.Context, account
 			continue
 		}
 		live = true
+		if ScheduledOpenAIModelSyncEnabled(&accounts[i]) {
+			continue
+		}
 		i := i
 		views[i].Credentials = maps.Clone(accounts[i].Credentials)
 		if views[i].Credentials == nil {
@@ -142,6 +154,9 @@ func (s *AccountModelSyncService) discoverForListing(ctx context.Context, accoun
 }
 
 func modelListingMapping(account *Account) map[string]string {
+	if ScheduledOpenAIModelSyncEnabled(account) {
+		return scheduledOpenAIListingMapping(account)
+	}
 	if AutomaticModelSyncEnabled(account) {
 		return stringMappingFromRaw(account.Credentials["model_mapping"])
 	}

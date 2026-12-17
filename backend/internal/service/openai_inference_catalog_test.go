@@ -46,20 +46,20 @@ func (r *inferenceCatalogSyncRepo) ApplyModelSync(_ context.Context, _ *Account,
 func TestInferenceCatalogIncidentReplay(t *testing.T) {
 	const luna, sol = "gpt-5.6-luna", "gpt-6.1-sol"
 	for _, tc := range []struct {
-		name   string
-		models []string
-		status int
-		mutate func(*Account)
+		name      string
+		models    []string
+		supported bool
+		mutate    func(*Account)
 	}{
-		{name: "live_omission", models: []string{sol}, status: 503},
-		{name: "live_listed", models: []string{sol, luna}, status: 503},
-		{name: "unknown_catalog", status: 503},
-		{name: "listed_bad_gateway", models: []string{sol, luna}, status: 502},
-		{name: "rotated_key", models: []string{sol}, status: 503, mutate: func(a *Account) { a.Credentials["api_key"] = "fixture-rotated" }},
-		{name: "unconfigured_alias", models: []string{sol}, status: 503, mutate: func(a *Account) {
+		{name: "live_omission", models: []string{sol}},
+		{name: "live_listed", models: []string{sol, luna}, supported: true},
+		{name: "unknown_catalog"},
+		{name: "listed_bad_gateway", models: []string{sol, luna}, supported: true},
+		{name: "rotated_key", models: []string{sol}, mutate: func(a *Account) { a.Credentials["api_key"] = "fixture-rotated" }},
+		{name: "unconfigured_alias", models: []string{sol}, mutate: func(a *Account) {
 			delete(a.Credentials["model_mapping"].(map[string]any), luna)
 		}},
-		{name: "stale_catalog", models: []string{sol}, status: 503, mutate: func(a *Account) {
+		{name: "stale_catalog", models: []string{sol}, mutate: func(a *Account) {
 			a.Extra[UpstreamModelSyncSnapshotKey] = map[string]any{"last_success_at": time.Now().Add(-time.Hour).Format(time.RFC3339)}
 		}},
 	} {
@@ -91,7 +91,7 @@ func TestInferenceCatalogIncidentReplay(t *testing.T) {
 			gateway := &OpenAIGatewayService{}
 			scheduler := &defaultOpenAIAccountScheduler{service: gateway}
 			compatible, reason := scheduler.isAccountRequestCompatibleReason(ctx, account, OpenAIAccountScheduleRequest{RequestedModel: luna, RequiredCapability: OpenAIEndpointCapabilityResponses})
-			require.True(t, compatible, reason)
+			require.Equal(t, tc.supported, compatible, reason)
 			require.NotEqual(t, "upstream_model_not_listed", reason)
 
 		})

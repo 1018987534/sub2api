@@ -381,10 +381,10 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 			return false
 		}
 	}
-	if claimModel != requestedModel && supportsOpenAIRequestModel(account, claimModel, requireCompact) {
+	if claimModel != requestedModel && supportsOpenAIRequestModelForCapability(account, claimModel, requireCompact, openAIModelSupportCapability(ctx)) {
 		return true
 	}
-	return supportsOpenAIRequestModel(account, requestedModel, requireCompact)
+	return supportsOpenAIRequestModelForCapability(account, requestedModel, requireCompact, openAIModelSupportCapability(ctx))
 }
 
 // noAvailableOpenAISelectionError builds the standard "no account available" error
@@ -527,7 +527,7 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if openAIRequestModelNotListed(account, requestedModel, requireCompact, requiredCapability) {
 		return "upstream_model_not_listed"
 	}
-	if requestedModel != "" && !openAISchedulingModelSupported(ctx, account, requestedModel, requireCompact) {
+	if requestedModel != "" && !openAISchedulingModelSupported(WithOpenAIModelSupportCapability(ctx, requiredCapability), account, requestedModel, requireCompact) {
 		return "model_not_supported"
 	}
 	if !account.SupportsOpenAIEndpointCapability(requiredCapability) {

@@ -1554,6 +1554,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	if preferredMappedModel != "" {
 		fallbackRoutingModel = preferredMappedModel
 	}
+	c.Request = c.Request.WithContext(service.WithOpenAIModelSupportCapability(c.Request.Context(), service.OpenAIEndpointCapabilityChatCompletions))
 	if mapped, applied := h.gatewayService.ApplyOpenAIModelFallback(c.Request.Context(), apiKey.GroupID, fallbackRoutingModel, openAICompatibleRequestPlatform(c.Request.Context(), apiKey), false, channelMappingMsg); applied {
 		channelMappingMsg = mapped
 		preferredMappedModel = ""
