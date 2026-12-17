@@ -25,6 +25,9 @@ spec.loader.exec_module(daily)
 stability_spec = importlib.util.spec_from_file_location("daily_report_stability", HERE / "stability.py")
 stability = importlib.util.module_from_spec(stability_spec)
 stability_spec.loader.exec_module(stability)
+pricing_spec=importlib.util.spec_from_file_location('daily_audit_pricing',HERE/'pricing_compare.py')
+pricing=importlib.util.module_from_spec(pricing_spec)
+pricing_spec.loader.exec_module(pricing)
 TZ = ZoneInfo("Asia/Shanghai")
 ZERO = Decimal(0)
 COMPONENTS = [("input_tokens", "input_cost"), ("output_tokens", "output_cost"),
@@ -738,6 +741,8 @@ def report_html(result, dates, business):
                 body += '<p>账单实收' + money(sample["actual_cost"]) + '；实收－复算应收＝' + money(sample["difference"]) + '。</p></li>'
             body += '</ol></details>'
     body += '</section>'
+    if result.get('followthrough',{}).get('pricing_comparison'):
+        body += pricing.render(result['followthrough']['pricing_comparison'],daily.table,esc)
     if result.get("stability"):
         body += stability.report_html(result["stability"], result["image_specialist"])
     body += '<details data-report-evidence><summary>核算范围与完整明细</summary><p>正常结论仅限上游可查账单；按其时间范围对齐本站，无日志时段跳过。未登录账号不在正常结论覆盖内。独立余额流水尚未验证，不把候选金额当作已确认退款。</p>'
@@ -848,6 +853,16 @@ def execute(args):
             result = reconcile([current], updated_bills, config)
         result["followthrough"] = followthrough
         result['conclusions']=billing_conclusions(result)
+        price_output=output/day
+        components,price_state=pricing.load_components(current,price_output,
+            fetch=(lambda:daily.collect_remote(SimpleNamespace(ssh=args.ssh),skills,day,
+                audit_only=True,cutoff_hour=window['hours'],audit_prices_only=True)) if not args.local_input else None)
+        proof=daily.load(price_output/'followthrough-evidence.json')
+        comparison=pricing.build(result,current,updated_bills or bills,components,proof)
+        followthrough['pricing_comparison']=comparison
+        followthrough['pricing_component_evidence']=price_state
+        atomic_json(price_output/'pricing-comparison.json',{'version':1,'window':window,'evidence':price_state,'models':comparison})
+        atomic_json(price_output/'followthrough.json',followthrough)
         result["inventory_issues"] = issues
         result["window"] = window
         errors = stability.analyze(current, config)

@@ -287,6 +287,18 @@ def collect(args):
         if set(fields) - columns[table]:
             raise ValueError("Required report columns are missing: " + table)
     where = "WHERE t.created_at >= " + quote(start.isoformat()) + " AND t.created_at < " + quote(end.isoformat())
+    if getattr(args,'audit_prices_only',False):
+        # Historical persisted components only; no current catalog/configuration
+        # is substituted for the price actually stored on the original request.
+        fields='id account_id group_id model input_tokens output_tokens cache_read_tokens cache_creation_tokens input_cost output_cost cache_read_cost cache_creation_cost total_cost actual_cost rate_multiplier long_context_billing_applied created_at'.split()
+        query=section('usage_price_components','usage_logs',fields,columns,where+' ORDER BY t.id',args.max_rows+1)
+        raw=sql(args.postgres,"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL lock_timeout='3s';\n"+query+"\nCOMMIT;")
+        rows=[json.loads(line,parse_float=str)['row'] for line in raw.splitlines() if line.strip()]
+        if len(rows)>args.max_rows:raise ValueError('Price component row limit exceeded')
+        return {'date':args.date,'start':start.isoformat(),'end':end.isoformat(),'version':1,
+            'observed_at':now.isoformat(),'usage_price_components':rows,
+            'coverage':{'sql_read_only':'on','source':'persisted_usage_logs','historical_price_config':False,
+                'missing_columns':sorted(set(fields)-columns['usage_logs'])}}
     core_context_only = args.context_only and getattr(args, "core_errors", False)
     if args.context_only and not core_context_only:
         return {"date": args.date, **read_context(args, columns, where)}
@@ -425,6 +437,7 @@ def main():
     parser.add_argument("--max-rows", type=int, default=1000000)
     parser.add_argument("--compressed", action="store_true", help="Compress the SSH result before transfer")
     parser.add_argument("--context-only", action="store_true", help="Read lightweight persisted cost context for an existing snapshot")
+    parser.add_argument('--audit-prices-only',action='store_true',help='Only persisted usage price components for an immutable audit window')
     parser.add_argument("--through-now", action="store_true", help="Explicitly collect the incomplete current Asia/Shanghai day")
     parser.add_argument("--audit-only", action="store_true", help="Lightweight all-request audit; skip catalogs and historical application logs")
     parser.add_argument("--cutoff-hour", type=int, choices=(20, 24), help="Fixed Beijing cutoff, never through-now")
