@@ -4846,6 +4846,23 @@
             </div>
           </div>
 
+          <div class="card" data-testid="openai-model-fallback-settings">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t("admin.settings.openaiModelFallback.title") }}</h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.openaiModelFallback.description") }}</p>
+            </div>
+            <div class="space-y-4 p-6">
+              <div class="flex items-center justify-between gap-4">
+                <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.openaiModelFallback.enabled") }}</label>
+                <Toggle v-model="form.openai_model_fallback_enabled" :aria-label="t('admin.settings.openaiModelFallback.enabled')" data-testid="openai-model-fallback-enabled" />
+              </div>
+              <div>
+                <label class="input-label" for="openai-model-fallback-target">{{ t("admin.settings.openaiModelFallback.model") }}</label>
+                <input id="openai-model-fallback-target" v-model="form.openai_model_fallback_model" type="text" class="input max-w-md font-mono" placeholder="gpt-6.1-sol" data-testid="openai-model-fallback-model" />
+              </div>
+            </div>
+          </div>
+
           <!-- Codex Settings -->
           <div class="card">
             <div
@@ -10457,6 +10474,8 @@ const form = reactive<SettingsForm>({
   google_oauth_frontend_redirect_url: "/auth/oauth/callback",
   // Model fallback
   enable_model_fallback: false,
+  openai_model_fallback_enabled: false,
+  openai_model_fallback_model: "gpt-6.1-sol",
   fallback_model_anthropic: "claude-3-5-sonnet-20241022",
   fallback_model_openai: "gpt-4o",
   fallback_model_gemini: "gemini-2.5-pro",
@@ -12150,6 +12169,8 @@ async function saveSettings() {
       google_oauth_frontend_redirect_url:
         form.google_oauth_frontend_redirect_url,
       enable_model_fallback: form.enable_model_fallback,
+      openai_model_fallback_enabled: form.openai_model_fallback_enabled,
+      openai_model_fallback_model: form.openai_model_fallback_model.trim() || "gpt-6.1-sol",
       fallback_model_anthropic: form.fallback_model_anthropic,
       fallback_model_openai: form.fallback_model_openai,
       fallback_model_gemini: form.fallback_model_gemini,

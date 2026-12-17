@@ -1981,6 +1981,7 @@ type openAIResponsesWSUsageLogCase struct {
 	channelMapping            map[string]string
 	billingModelSource        string
 	accountModelMapping       map[string]any
+	modelFallbackEnabled      bool
 	afterFirstUpstreamRequest func(channelSvc *service.ChannelService) error
 	// group 覆盖 apiKey.Group（分组级模型白名单测试用）；nil 保持原有无分组行为。
 	group *service.Group
@@ -3432,7 +3433,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
 	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 
-	accountRepo := &openAIWSUsageHandlerAccountRepoStub{account: account}
+	var accountRepo service.AccountRepository = &openAIWSUsageHandlerAccountRepoStub{account: account}
+	var settingSvc *service.SettingService
+	if tc.modelFallbackEnabled {
+		accountRepo = modelFallbackWSHandlerRepo{accountRepo, account}
+		settingSvc = service.NewSettingService(&contentModerationHandlerSettingRepo{values: map[string]string{
+			service.SettingKeyOpenAIModelFallbackEnabled: "true",
+		}}, cfg)
+	}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, turnCount)}
 
 	if len(tc.channelMapping) > 0 {
@@ -3478,7 +3486,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		nil,
 		channelSvc,
 		nil,
-		nil,
+		settingSvc,
 		nil, // userPlatformQuotaRepo
 	)
 

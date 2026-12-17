@@ -398,6 +398,9 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// Model fallback configuration
 	updates[SettingKeyEnableModelFallback] = strconv.FormatBool(settings.EnableModelFallback)
+	settings.OpenAIModelFallbackModel = normalizeOpenAIModelFallbackModel(settings.OpenAIModelFallbackModel)
+	updates[SettingKeyOpenAIModelFallbackEnabled] = strconv.FormatBool(settings.OpenAIModelFallbackEnabled)
+	updates[SettingKeyOpenAIModelFallbackModel] = settings.OpenAIModelFallbackModel
 	updates[SettingKeyFallbackModelAnthropic] = settings.FallbackModelAnthropic
 	updates[SettingKeyFallbackModelOpenAI] = settings.FallbackModelOpenAI
 	updates[SettingKeyFallbackModelGemini] = settings.FallbackModelGemini
@@ -715,6 +718,13 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 	if settings == nil {
 		return
 	}
+	s.openAIModelFallbackMu.Lock()
+	s.openAIModelFallbackCache = &cachedOpenAIModelFallback{
+		enabled:   settings.OpenAIModelFallbackEnabled,
+		model:     normalizeOpenAIModelFallbackModel(settings.OpenAIModelFallbackModel),
+		expiresAt: time.Now().Add(openAIModelFallbackCacheTTL),
+	}
+	s.openAIModelFallbackMu.Unlock()
 
 	// 先使 inflight singleflight 失效，再刷新缓存，缩小旧值覆盖新值的竞态窗口
 	versionBoundsSF.Forget("version_bounds")

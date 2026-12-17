@@ -172,11 +172,13 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeySMTPPort:                                  "587",
 		SettingKeySMTPUseTLS:                                "false",
 		// Model fallback defaults
-		SettingKeyEnableModelFallback:      "false",
-		SettingKeyFallbackModelAnthropic:   "claude-3-5-sonnet-20241022",
-		SettingKeyFallbackModelOpenAI:      "gpt-4o",
-		SettingKeyFallbackModelGemini:      "gemini-2.5-pro",
-		SettingKeyFallbackModelAntigravity: "gemini-2.5-pro",
+		SettingKeyEnableModelFallback:        "false",
+		SettingKeyOpenAIModelFallbackEnabled: "false",
+		SettingKeyOpenAIModelFallbackModel:   DefaultOpenAIModelFallbackModel,
+		SettingKeyFallbackModelAnthropic:     "claude-3-5-sonnet-20241022",
+		SettingKeyFallbackModelOpenAI:        "gpt-4o",
+		SettingKeyFallbackModelGemini:        "gemini-2.5-pro",
+		SettingKeyFallbackModelAntigravity:   "gemini-2.5-pro",
 		// Identity patch defaults
 		SettingKeyEnableIdentityPatch: "true",
 		SettingKeyIdentityPatchPrompt: "",
@@ -780,6 +782,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 
 	// Model fallback settings
 	result.EnableModelFallback = settings[SettingKeyEnableModelFallback] == "true"
+	result.OpenAIModelFallbackEnabled = settings[SettingKeyOpenAIModelFallbackEnabled] == "true"
+	result.OpenAIModelFallbackModel = normalizeOpenAIModelFallbackModel(settings[SettingKeyOpenAIModelFallbackModel])
 	result.FallbackModelAnthropic = s.getStringOrDefault(settings, SettingKeyFallbackModelAnthropic, "claude-3-5-sonnet-20241022")
 	result.FallbackModelOpenAI = s.getStringOrDefault(settings, SettingKeyFallbackModelOpenAI, "gpt-4o")
 	result.FallbackModelGemini = s.getStringOrDefault(settings, SettingKeyFallbackModelGemini, "gemini-2.5-pro")

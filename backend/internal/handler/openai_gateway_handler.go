@@ -658,7 +658,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	channelMapping, _ := h.gatewayService.ResolveOpenAITextModelMapping(c.Request.Context(), apiKey.GroupID, reqModel, openAICompatibleRequestPlatform(c.Request.Context(), apiKey), legacyCompact)
 	// composite 账号池请求：composite 作用域的渠道查找会跨平台行匹配（无 resolved
 	// 平台），映射/限制不可靠。canonical body 保持公开模型、选号也用公开模型；
 	// 真正的平台作用域映射/限制在账号选定后按选中平台解析
@@ -1550,6 +1550,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	// 解析渠道级模型映射
 	channelMappingMsg, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	fallbackRoutingModel := openAIChannelForwardModel(channelMappingMsg, reqModel)
+	if preferredMappedModel != "" {
+		fallbackRoutingModel = preferredMappedModel
+	}
+	if mapped, applied := h.gatewayService.ApplyOpenAIModelFallback(c.Request.Context(), apiKey.GroupID, fallbackRoutingModel, openAICompatibleRequestPlatform(c.Request.Context(), apiKey), false, channelMappingMsg); applied {
+		channelMappingMsg = mapped
+		preferredMappedModel = ""
+	}
 	// composite 账号池请求：composite 作用域的渠道查找会跨平台行匹配（无 resolved
 	// 平台），映射/限制不可靠。平台作用域映射/限制在账号选定后按选中平台解析，
 	// 非池请求保持原语义。
@@ -3305,7 +3313,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMappingWS, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, wsRouteModel)
+	channelMappingWS, _ := h.gatewayService.ResolveOpenAITextModelMapping(ctx, apiKey.GroupID, wsRouteModel, openAICompatibleRequestPlatform(ctx, apiKey), false)
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMappingWS = service.ChannelMappingResult{MappedModel: wsRouteModel}
 	}
@@ -3797,7 +3805,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					routeModel = wsRouteModel
 				}
-				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(wsAttemptCtx, apiKey.GroupID, routeModel)
+				mapping, _ := h.gatewayService.ResolveOpenAITextModelMapping(wsAttemptCtx, apiKey.GroupID, routeModel, openAICompatibleRequestPlatform(wsAttemptCtx, apiKey), false)
 				mappedModelUnchanged := false
 				if previous := turnChannelMapping.Load(); previous != nil && previous.turn < turn {
 					mappedModelUnchanged = strings.TrimSpace(previous.mapping.MappedModel) == strings.TrimSpace(mapping.MappedModel)
