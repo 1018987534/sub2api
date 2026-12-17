@@ -124,6 +124,25 @@ function validNodes(nodes) {
     nodes.every((node) => Object.hasOwn(ORIGINS, node.id) && ORIGINS[node.id] === node.origin);
 }
 
+function logOriginFailure(request, origin, source, status, retrying, error) {
+  const path = new URL(request.url).pathname;
+  const endpoint = /^\/(v1\/|backend-api\/codex\/)?responses\/?$/.test(path) ? "responses" :
+    /^\/(v1\/)?chat\/completions\/?$/.test(path) ? "chat_completions" :
+    /^\/(v1\/)?(messages|models)\/?$/.test(path) ? path.split("/").filter(Boolean).at(-1) :
+    /^\/(v1\/)?images\//.test(path) ? "images" : "site";
+  const ray = request.headers.get("CF-Ray") ?? "";
+  console.warn("edge_origin_failure", {
+    origin_node_id: Object.keys(ORIGINS).find((id) => ORIGINS[id] === origin),
+    routing_source: source ?? "unknown",
+    endpoint,
+    method: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(request.method) ? request.method : "OTHER",
+    status,
+    ray_id: /^[a-zA-Z0-9-]{1,80}$/.test(ray) ? ray : null,
+    retrying,
+    error_name: error ? (["Error", "TypeError", "AbortError", "TimeoutError"].includes(error.name) ? error.name : "Error") : null,
+  });
+}
+
 export default {
   async fetch(request, env, context) {
     if (new URL(request.url).hostname !== SITE) {
@@ -146,6 +165,12 @@ export default {
     if (!validNodes(nodes)) {
       nodes = [];
       metadata.source = "ovh_emergency";
+    } else if (["snapshot_bootstrap", "snapshot_persisted"].includes(metadata.source)) {
+      // Deployment and KV copies can predate a mode switch. Until this isolate
+      // confirms the live runtime, use the fixed OVH path without waiting for
+      // configuration I/O. A confirmed memory snapshot remains usable on errors.
+      nodes = [];
+      metadata.source = "ovh_unconfirmed_snapshot";
     }
     const timing = Math.max(0, Date.now() - start);
     const origins = selectOrigins(env, crypto, nodes.filter((node) =>
@@ -164,7 +189,8 @@ export default {
       let response;
       try {
         response = await fetch(originRequest(pending, origin, env, nonce, timing, metadata.source ?? "unknown"));
-      } catch {
+      } catch (error) {
+        logOriginFailure(pending, origin, metadata.source, 503, Boolean(next && retryableRead(pending)), error);
         if (origin !== OVH_ORIGIN) failedRelays.set(origin, Date.now() + RELAY_FAILURE_BACKOFF_MS);
         if (next && retryableRead(pending)) {
           pending = next;
@@ -178,6 +204,9 @@ export default {
       const capacity = capacityRejected(response, nonce);
       const connection = await connectionRejected(response);
       const safeReadFailure = retryableRead(pending) && response.status >= 500;
+      if (response.status >= 500) {
+        logOriginFailure(pending, origin, metadata.source, response.status, Boolean(next && (capacity || connection || safeReadFailure)));
+      }
       if (!(capacity || connection || safeReadFailure)) {
         if (next?.body) void next.body.cancel().catch(() => {});
         return observedResponse(response, origin, origin === OVH_ORIGIN && !ordinaryOVH);
