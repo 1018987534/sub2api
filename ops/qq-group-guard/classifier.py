@@ -27,6 +27,11 @@ def normal(value):
 
 
 def corroborate(result, media, threshold=0.95):
+    if (not isinstance(result, dict) or type(result.get('is_ad')) is not bool
+            or type(result.get('quote_or_question')) is not bool
+            or not isinstance(result.get('evidence'), list)
+            or not all(isinstance(span, str) for span in result['evidence'])):
+        return {'verdict': 'review', 'reason': 'invalid_model_result'}
     confidence = result.get('confidence')
     if isinstance(confidence, bool) or not isinstance(confidence, (float, int)) or not math.isfinite(confidence):
         return {'verdict': 'review', 'reason': 'invalid_model_result'}

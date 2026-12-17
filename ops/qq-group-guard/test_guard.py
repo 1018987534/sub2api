@@ -168,6 +168,10 @@ class EvidenceTests(unittest.TestCase):
         sample = {**self.media, 'text': '', 'ocr': self.media['text'], 'incomplete': True}
         self.assertEqual('review', corroborate(self.result, sample)['verdict'])
 
+    def test_malformed_model_booleans_are_never_enforced(self):
+        for changed in [{'is_ad': 'false'}, {'is_ad': 1}, {'quote_or_question': None}, {'evidence': '低价代充'}]:
+            self.assertEqual('review', corroborate({**self.result, **changed}, self.media)['verdict'])
+
     def test_private_ip_and_non_qq_image_targets_rejected(self):
         for target in ['http://127.0.0.1/a', 'https://evil.example/image', 'file:///etc/passwd']:
             with self.assertRaises(ValueError):
