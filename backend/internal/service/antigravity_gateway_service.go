@@ -93,7 +93,7 @@ var errAntigravityProjectIDRequired = errors.New("该 standard-tier Antigravity 
 type AntigravityAccountSwitchError struct {
 	OriginalAccountID int64
 	RateLimitedModel  string
-	IsStickySession   bool // 是否为粘性会话切换（决定是否缓存计费）
+	IsStickySession   bool // 是否为粘性会话切换（仅路由元数据，不影响计费）
 	upstream429       *UpstreamFailoverError
 }
 
@@ -107,8 +107,7 @@ func (e *AntigravityAccountSwitchError) failoverError() *UpstreamFailoverError {
 		return e.upstream429
 	}
 	return &UpstreamFailoverError{
-		StatusCode:        http.StatusServiceUnavailable,
-		ForceCacheBilling: e.IsStickySession,
+		StatusCode: http.StatusServiceUnavailable,
 	}
 }
 

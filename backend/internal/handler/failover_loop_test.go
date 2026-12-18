@@ -183,8 +183,8 @@ func TestSameAccountRetryLogLimitMatchesEnforcedBudget(t *testing.T) {
 func TestHandleFailoverErrorLogsEffectiveRetryBudget(t *testing.T) {
 	core, observed := observer.New(zap.WarnLevel)
 	ctx := logger.IntoContext(context.Background(), zap.New(core))
-	fs := NewFailoverState(3, false)
-	err := newTestFailoverErr(429, true, false)
+	fs := NewFailoverState(3)
+	err := newTestFailoverErr(429, true)
 	err.SameAccountRetryDeadline = time.Now().Add(time.Minute)
 	require.Equal(t, FailoverContinue, fs.HandleFailoverError(ctx, &mockTempUnscheduler{}, 100, "gemini", 9, err))
 	require.Empty(t, observed.FilterMessage("gateway.failover_same_account_retry").All())
@@ -196,11 +196,10 @@ func TestHandleFailoverErrorLogsEffectiveRetryBudget(t *testing.T) {
 // Helper
 // ---------------------------------------------------------------------------
 
-func newTestFailoverErr(statusCode int, retryable, forceBilling bool) *service.UpstreamFailoverError {
+func newTestFailoverErr(statusCode int, retryable bool) *service.UpstreamFailoverError {
 	return &service.UpstreamFailoverError{
 		StatusCode:             statusCode,
 		RetryableOnSameAccount: retryable,
-		ForceCacheBilling:      forceBilling,
 	}
 }
 
@@ -210,7 +209,7 @@ func newTestFailoverErr(statusCode int, retryable, forceBilling bool) *service.U
 
 func TestNewFailoverState(t *testing.T) {
 	t.Run("初始化字段正确", func(t *testing.T) {
-		fs := NewFailoverState(5, true)
+		fs := NewFailoverState(5)
 		require.Equal(t, 5, fs.MaxSwitches)
 		require.Equal(t, 0, fs.SwitchCount)
 		require.NotNil(t, fs.FailedAccountIDs)
@@ -218,18 +217,15 @@ func TestNewFailoverState(t *testing.T) {
 		require.NotNil(t, fs.SameAccountRetryCount)
 		require.Empty(t, fs.SameAccountRetryCount)
 		require.Nil(t, fs.LastFailoverErr)
-		require.False(t, fs.ForceCacheBilling)
-		require.True(t, fs.hasBoundSession)
 	})
 
 	t.Run("无绑定会话", func(t *testing.T) {
-		fs := NewFailoverState(3, false)
+		fs := NewFailoverState(3)
 		require.Equal(t, 3, fs.MaxSwitches)
-		require.False(t, fs.hasBoundSession)
 	})
 
 	t.Run("零最大切换次数", func(t *testing.T) {
-		fs := NewFailoverState(0, false)
+		fs := NewFailoverState(0)
 		require.Equal(t, 0, fs.MaxSwitches)
 	})
 }
@@ -294,7 +290,7 @@ func TestSleepWithContext(t *testing.T) {
 func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 	t.Run("显式停止不切换账号且旧错误默认仍切换", func(t *testing.T) {
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
+		fs := NewFailoverState(3)
 		stopErr := &service.UpstreamFailoverError{
 			Stage:             service.GatewayFailureStageAccountAuth,
 			Scope:             service.GatewayFailureScopeProvider,
@@ -308,7 +304,7 @@ func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 		require.Empty(t, fs.FailedAccountIDs)
 		require.Equal(t, stopErr, fs.LastFailoverErr)
 
-		legacyErr := newTestFailoverErr(http.StatusTooManyRequests, false, false)
+		legacyErr := newTestFailoverErr(http.StatusTooManyRequests, false)
 		action = fs.HandleFailoverError(context.Background(), mock, 100, service.PlatformGrok, maxSameAccountRetries, legacyErr)
 
 		require.Equal(t, FailoverContinue, action)
@@ -320,7 +316,7 @@ func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
+		fs := NewFailoverState(3)
 		err := &service.UpstreamFailoverError{
 			Stage:             service.GatewayFailureStageAccountAuth,
 			Scope:             service.GatewayFailureScopeAccount,
@@ -338,8 +334,8 @@ func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 
 	t.Run("非重试错误_非Antigravity_直接切换", func(t *testing.T) {
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
-		err := newTestFailoverErr(500, false, false)
+		fs := NewFailoverState(3)
+		err := newTestFailoverErr(500, false)
 
 		action := fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err)
 
@@ -347,15 +343,14 @@ func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 		require.Equal(t, 1, fs.SwitchCount)
 		require.Contains(t, fs.FailedAccountIDs, int64(100))
 		require.Equal(t, err, fs.LastFailoverErr)
-		require.False(t, fs.ForceCacheBilling)
 		require.Empty(t, mock.calls, "不应调用 TempUnschedule")
 	})
 
 	t.Run("非重试错误_Antigravity_第一次切换无延迟", func(t *testing.T) {
 		// switchCount 从 0→1 时，sleepFailoverDelay(ctx, 1) 的延时 = (1-1)*1s = 0
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
-		err := newTestFailoverErr(500, false, false)
+		fs := NewFailoverState(3)
+		err := newTestFailoverErr(500, false)
 
 		start := time.Now()
 		action := fs.HandleFailoverError(context.Background(), mock, 100, service.PlatformAntigravity, maxSameAccountRetries, err)
@@ -369,10 +364,10 @@ func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 	t.Run("非重试错误_Antigravity_第二次切换有1秒延迟", func(t *testing.T) {
 		// switchCount 从 1→2 时，sleepFailoverDelay(ctx, 2) 的延时 = (2-1)*1s = 1s
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
+		fs := NewFailoverState(3)
 		fs.SwitchCount = 1 // 模拟已切换一次
 
-		err := newTestFailoverErr(500, false, false)
+		err := newTestFailoverErr(500, false)
 		start := time.Now()
 		action := fs.HandleFailoverError(context.Background(), mock, 200, service.PlatformAntigravity, maxSameAccountRetries, err)
 		elapsed := time.Since(start)
@@ -385,22 +380,22 @@ func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 
 	t.Run("连续切换直到耗尽", func(t *testing.T) {
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(2, false)
+		fs := NewFailoverState(2)
 
 		// 第一次切换：0→1
-		err1 := newTestFailoverErr(500, false, false)
+		err1 := newTestFailoverErr(500, false)
 		action := fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err1)
 		require.Equal(t, FailoverContinue, action)
 		require.Equal(t, 1, fs.SwitchCount)
 
 		// 第二次切换：1→2
-		err2 := newTestFailoverErr(502, false, false)
+		err2 := newTestFailoverErr(502, false)
 		action = fs.HandleFailoverError(context.Background(), mock, 200, "openai", maxSameAccountRetries, err2)
 		require.Equal(t, FailoverContinue, action)
 		require.Equal(t, 2, fs.SwitchCount)
 
 		// 第三次已耗尽：SwitchCount(2) >= MaxSwitches(2)
-		err3 := newTestFailoverErr(503, false, false)
+		err3 := newTestFailoverErr(503, false)
 		action = fs.HandleFailoverError(context.Background(), mock, 300, "openai", maxSameAccountRetries, err3)
 		require.Equal(t, FailoverExhausted, action)
 		require.Equal(t, 2, fs.SwitchCount, "耗尽时不应继续递增")
@@ -417,105 +412,13 @@ func TestHandleFailoverError_BasicSwitch(t *testing.T) {
 
 	t.Run("MaxSwitches为0时首次即耗尽", func(t *testing.T) {
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(0, false)
-		err := newTestFailoverErr(500, false, false)
+		fs := NewFailoverState(0)
+		err := newTestFailoverErr(500, false)
 
 		action := fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err)
 		require.Equal(t, FailoverExhausted, action)
 		require.Equal(t, 0, fs.SwitchCount)
 		require.Contains(t, fs.FailedAccountIDs, int64(100))
-	})
-}
-
-// ---------------------------------------------------------------------------
-// HandleFailoverError — 缓存计费 (ForceCacheBilling)
-// ---------------------------------------------------------------------------
-
-func TestHandleFailoverError_CacheBilling(t *testing.T) {
-	for _, bound := range []bool{false, true} {
-		fs := NewFailoverState(3, bound)
-		fs.SetBoundAccountID(100)
-		err := newTestFailoverErr(502, true, false)
-		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 100, "gemini", 3, err))
-		require.False(t, fs.ForceCacheBillingFor(100), "returning to original account uses actual cache usage")
-		require.Equal(t, bound, fs.ForceCacheBillingFor(200))
-	}
-	fs := NewFailoverState(3, false)
-	fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 100, "gemini", 3, newTestFailoverErr(502, true, true))
-	require.True(t, fs.ForceCacheBillingFor(200))
-}
-
-// ---------------------------------------------------------------------------
-// ForceCacheBillingFor — 最终服务账号与粘性绑定账号 (#9298)
-// ---------------------------------------------------------------------------
-
-func TestFailoverState_ForceCacheBillingFor(t *testing.T) {
-	const boundID, otherID = int64(100), int64(200)
-
-	t.Run("切换后回到原绑定账号时不强制缓存计费", func(t *testing.T) {
-		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, true)
-		fs.SetBoundAccountID(boundID)
-
-		// 绑定 A 时先调度到 B，B 返回 429 → 切换回 A。
-		err := newTestFailoverErr(http.StatusTooManyRequests, false, false)
-		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, otherID, "anthropic", maxSameAccountRetries, err))
-
-		require.True(t, fs.ForceCacheBilling)
-		require.False(t, fs.ForceCacheBillingFor(boundID), "原绑定账号的上游 usage 已反映真实缓存命中")
-	})
-
-	t.Run("原绑定账号失败后由其他账号完成时仍强制缓存计费", func(t *testing.T) {
-		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, true)
-		fs.SetBoundAccountID(boundID)
-
-		err := newTestFailoverErr(500, false, false)
-		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, boundID, "anthropic", maxSameAccountRetries, err))
-
-		require.True(t, fs.ForceCacheBillingFor(otherID))
-	})
-
-	t.Run("显式标记在回到原绑定账号时同样不强制", func(t *testing.T) {
-		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, true)
-		fs.SetBoundAccountID(boundID)
-
-		err := newTestFailoverErr(503, false, true)
-		fs.HandleFailoverError(context.Background(), mock, otherID, service.PlatformAntigravity, maxSameAccountRetries, err)
-
-		require.False(t, fs.ForceCacheBillingFor(boundID))
-		require.True(t, fs.ForceCacheBillingFor(otherID))
-	})
-
-	t.Run("无绑定会话时保持原行为", func(t *testing.T) {
-		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
-		fs.SetBoundAccountID(boundID) // hasBoundSession=false 时忽略
-
-		err := newTestFailoverErr(500, false, true)
-		fs.HandleFailoverError(context.Background(), mock, otherID, "openai", maxSameAccountRetries, err)
-
-		require.True(t, fs.ForceCacheBillingFor(boundID))
-		require.True(t, fs.ForceCacheBillingFor(otherID))
-	})
-
-	t.Run("未记录绑定账号ID时保持原行为", func(t *testing.T) {
-		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, true)
-
-		err := newTestFailoverErr(500, false, false)
-		fs.HandleFailoverError(context.Background(), mock, otherID, "openai", maxSameAccountRetries, err)
-
-		require.True(t, fs.ForceCacheBillingFor(boundID))
-	})
-
-	t.Run("未触发强制缓存计费时任何账号都不强制", func(t *testing.T) {
-		fs := NewFailoverState(3, true)
-		fs.SetBoundAccountID(boundID)
-
-		require.False(t, fs.ForceCacheBillingFor(boundID))
-		require.False(t, fs.ForceCacheBillingFor(otherID))
 	})
 }
 
@@ -526,15 +429,15 @@ func TestFailoverState_ForceCacheBillingFor(t *testing.T) {
 func TestHandleFailoverError_SameAccountRetry(t *testing.T) {
 	for _, platform := range []string{"openai", "anthropic", "gemini", "grok"} {
 		for _, poolLimit := range []int{0, 1, 3, 10} {
-			fs := NewFailoverState(5, false)
+			fs := NewFailoverState(5)
 			mock := &mockTempUnscheduler{}
 			for i := 0; i < 5; i++ {
 				id := int64(i%2 + 1)
-				require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, id, platform, poolLimit, newTestFailoverErr(502, true, false)))
+				require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, id, platform, poolLimit, newTestFailoverErr(502, true)))
 				require.Equal(t, i+1, fs.SwitchCount)
 				require.Contains(t, fs.FailedAccountIDs, id)
 			}
-			require.Equal(t, FailoverExhausted, fs.HandleFailoverError(context.Background(), mock, 2, platform, poolLimit, newTestFailoverErr(502, true, false)))
+			require.Equal(t, FailoverExhausted, fs.HandleFailoverError(context.Background(), mock, 2, platform, poolLimit, newTestFailoverErr(502, true)))
 			require.Empty(t, fs.SameAccountRetryCount)
 			require.Empty(t, mock.calls)
 		}
@@ -546,10 +449,10 @@ func TestHandleFailoverError_SameAccountRetry(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestHandleFailoverError_TempUnschedule(t *testing.T) {
-	fs := NewFailoverState(3, false)
+	fs := NewFailoverState(3)
 	mock := &mockTempUnscheduler{}
 	for _, id := range []int64{1, 2, 1} {
-		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, id, "gemini", 1, newTestFailoverErr(502, true, false)))
+		require.Equal(t, FailoverContinue, fs.HandleFailoverError(context.Background(), mock, id, "gemini", 1, newTestFailoverErr(502, true)))
 	}
 	require.Empty(t, mock.calls, "ordinary cycle exhaustion must not cool down healthy credentials")
 }
@@ -561,8 +464,8 @@ func TestHandleFailoverError_TempUnschedule(t *testing.T) {
 func TestHandleFailoverError_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	fs := NewFailoverState(3, false)
-	require.Equal(t, FailoverCanceled, fs.HandleFailoverError(ctx, &mockTempUnscheduler{}, 1, "gemini", 3, newTestFailoverErr(502, true, false)))
+	fs := NewFailoverState(3)
+	require.Equal(t, FailoverCanceled, fs.HandleFailoverError(ctx, &mockTempUnscheduler{}, 1, "gemini", 3, newTestFailoverErr(502, true)))
 	require.Zero(t, fs.SwitchCount)
 	require.Empty(t, fs.FailedAccountIDs)
 }
@@ -572,9 +475,9 @@ func TestHandleFailoverError_ContextCanceled(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestHandleFailoverError_FailedAccountIDs(t *testing.T) {
-	fs := NewFailoverState(5, false)
+	fs := NewFailoverState(5)
 	for _, id := range []int64{1, 2} {
-		fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, id, "gemini", 2, newTestFailoverErr(502, true, false))
+		fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, id, "gemini", 2, newTestFailoverErr(502, true))
 	}
 	require.Len(t, fs.FailedAccountIDs, 2)
 	require.Equal(t, FailoverContinue, fs.HandleSelectionExhausted(context.Background()))
@@ -589,22 +492,22 @@ func TestHandleFailoverError_FailedAccountIDs(t *testing.T) {
 func TestHandleFailoverError_LastFailoverErr(t *testing.T) {
 	t.Run("每次调用都更新LastFailoverErr", func(t *testing.T) {
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
+		fs := NewFailoverState(3)
 
-		err1 := newTestFailoverErr(500, false, false)
+		err1 := newTestFailoverErr(500, false)
 		fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err1)
 		require.Equal(t, err1, fs.LastFailoverErr)
 
-		err2 := newTestFailoverErr(502, false, false)
+		err2 := newTestFailoverErr(502, false)
 		fs.HandleFailoverError(context.Background(), mock, 200, "openai", maxSameAccountRetries, err2)
 		require.Equal(t, err2, fs.LastFailoverErr)
 	})
 
 	t.Run("同账号重试时也更新LastFailoverErr", func(t *testing.T) {
 		mock := &mockTempUnscheduler{}
-		fs := NewFailoverState(3, false)
+		fs := NewFailoverState(3)
 
-		err := newTestFailoverErr(400, true, false)
+		err := newTestFailoverErr(400, true)
 		fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err)
 		require.Equal(t, err, fs.LastFailoverErr)
 	})
@@ -615,7 +518,7 @@ func TestHandleFailoverError_LastFailoverErr(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestHandleFailoverError_IntegrationScenario(t *testing.T) {
-	fs := NewFailoverState(5, false)
+	fs := NewFailoverState(5)
 	ctx := context.Background()
 	var trace []int64
 	for searches := 0; len(trace) < 6 && searches < 30; searches++ {
@@ -631,7 +534,7 @@ func TestHandleFailoverError_IntegrationScenario(t *testing.T) {
 			continue
 		}
 		trace = append(trace, id)
-		action := fs.HandleFailoverError(ctx, &mockTempUnscheduler{}, id, "gemini", 3, newTestFailoverErr(502, true, false))
+		action := fs.HandleFailoverError(ctx, &mockTempUnscheduler{}, id, "gemini", 3, newTestFailoverErr(502, true))
 		if len(trace) < 6 {
 			require.Equal(t, FailoverContinue, action)
 		} else {
@@ -646,9 +549,9 @@ func TestHandleFailoverError_IntegrationScenario(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestHandleFailoverError_EdgeCases(t *testing.T) {
-	fs := NewFailoverState(0, false)
-	require.Equal(t, FailoverExhausted, fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 3, newTestFailoverErr(502, true, false)))
-	require.Equal(t, FailoverExhausted, NewFailoverState(3, false).HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 3, nil))
+	fs := NewFailoverState(0)
+	require.Equal(t, FailoverExhausted, fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 3, newTestFailoverErr(502, true)))
+	require.Equal(t, FailoverExhausted, NewFailoverState(3).HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 3, nil))
 }
 
 // ---------------------------------------------------------------------------
@@ -657,18 +560,18 @@ func TestHandleFailoverError_EdgeCases(t *testing.T) {
 
 func TestHandleSelectionExhausted(t *testing.T) {
 	for _, status := range []int{429, 500, 502, 503, 504} {
-		fs := NewFailoverState(3, false)
-		fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 2, newTestFailoverErr(status, true, false))
+		fs := NewFailoverState(3)
+		fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 2, newTestFailoverErr(status, true))
 		require.Equal(t, FailoverContinue, fs.HandleSelectionExhausted(context.Background(), service.ErrNoAvailableAccounts))
 		require.Equal(t, FailoverContinue, fs.HandleSelectionExhausted(context.Background(), service.ErrNoAvailableAccounts))
 		require.Empty(t, fs.FailedAccountIDs)
 		require.Equal(t, FailoverExhausted, fs.HandleSelectionExhausted(context.Background(), service.ErrNoAvailableAccounts))
 	}
-	fs := NewFailoverState(3, false)
+	fs := NewFailoverState(3)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.Equal(t, FailoverCanceled, fs.HandleSelectionExhausted(ctx))
-	fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 2, newTestFailoverErr(502, true, false))
+	fs.HandleFailoverError(context.Background(), &mockTempUnscheduler{}, 1, "gemini", 2, newTestFailoverErr(502, true))
 	require.Equal(t, FailoverExhausted, fs.HandleSelectionExhausted(context.Background(), errors.New("repository unavailable")))
 }
 

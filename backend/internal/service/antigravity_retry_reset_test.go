@@ -101,7 +101,6 @@ func TestAntigravityRetryLoop_ExplicitRetryAfter(t *testing.T) {
 				require.Equal(t, http.StatusTooManyRequests, failover.StatusCode)
 				require.Equal(t, retryAfter, failover.ResponseHeaders.Get("Retry-After"))
 				require.Equal(t, test.body, string(failover.ResponseBody))
-				require.True(t, failover.ForceCacheBilling)
 				require.Len(t, repo.modelRateLimitCalls, 1)
 				require.Equal(t, "claude-sonnet-4-5", repo.modelRateLimitCalls[0].modelKey)
 				require.Equal(t, test.wantCooldown, repo.modelRateLimitCalls[0].resetAt.Sub(start))

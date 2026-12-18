@@ -243,9 +243,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 
 	// 3. Account selection + failover loop
-	fs := NewFailoverState(h.maxAccountSwitches, false)
+	fs := NewFailoverState(h.maxAccountSwitches)
 	if groupPlatform == service.PlatformGemini {
-		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
+		fs = NewFailoverState(h.maxAccountSwitchesGemini)
 	}
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	schedAPIKey := apiKey

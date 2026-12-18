@@ -141,6 +141,9 @@ def build(result,current,bills,components,proof):
                         'association':'same_metering_example_not_exact_request_match','candidate_rows':len(candidates),
                         'warning':'两站请求号未连通；仅比较同计量算式，不认定同一请求或实际利润。'}
             causes=[]
+            if any(r['code']=='INPUT_CACHE_REDISTRIBUTION' for r in reviews):
+                causes.append({'kind':'input_cache_redistribution_risk','certainty':'see_per_risk_association',
+                    'text':'输入/缓存分类变化会改变计费，不是单纯数量误差；即使双方各自算式正确或数量残差≤20也单列风险。候选不是精确同笔，未确认亏损或退款。'})
             for finding in financial:
                 causes.append({'kind':'billing_formula_difference','certainty':'bill_formula' if finding['code']=='MULTIPLIER_MISMATCH' else 'historical_policy_verified' if finding.get('policy_verified') else 'historical_policy_unverified',
                     'text':f'账单实收{finding["charged"]}，复算{finding["expected"]}，差额{finding["difference"]}（{finding["currency"]}）；'+

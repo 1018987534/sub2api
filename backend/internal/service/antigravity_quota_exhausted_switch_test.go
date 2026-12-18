@@ -168,7 +168,6 @@ func TestAntigravityRetrySwitchToFailover(t *testing.T) {
 	failover := antigravityRetrySwitchToFailover(c, account, fmt.Errorf("wrapped: %w", switchErr))
 	require.NotNil(t, failover)
 	require.Equal(t, http.StatusServiceUnavailable, failover.StatusCode)
-	require.True(t, failover.ForceCacheBilling)
 
 	require.Nil(t, antigravityRetrySwitchToFailover(c, account, errors.New("dial tcp: timeout")))
 	require.Nil(t, antigravityRetrySwitchToFailover(c, account, nil))

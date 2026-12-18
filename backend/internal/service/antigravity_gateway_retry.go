@@ -36,7 +36,7 @@ type antigravityRetryLoopParams struct {
 	accountRepo     AccountRepository // 用于智能重试的模型级别限流
 	handleError     func(ctx context.Context, prefix string, account *Account, statusCode int, headers http.Header, body []byte, requestedModel string, groupID int64, sessionHash string, isStickySession bool) *handleModelRateLimitResult
 	requestedModel  string // 用于限流检查的原始请求模型
-	isStickySession bool   // 是否为粘性会话（用于账号切换时的缓存计费判断）
+	isStickySession bool   // 是否为粘性会话（仅路由元数据，不影响计费）
 	groupID         int64  // 用于模型级限流时清除粘性会话
 	sessionHash     string // 用于模型级限流时清除粘性会话
 }
@@ -378,10 +378,9 @@ func (s *AntigravityGatewayService) cooldownAndSwitchAntigravity429(
 		// Keep the actual 429 so selection exhaustion never treats it as a
 		// capacity 503 and retries the single account before its deadline.
 		switchErr.upstream429 = &UpstreamFailoverError{
-			StatusCode:        resp.StatusCode,
-			ResponseBody:      respBody,
-			ResponseHeaders:   resp.Header.Clone(),
-			ForceCacheBilling: p.isStickySession,
+			StatusCode:      resp.StatusCode,
+			ResponseBody:    respBody,
+			ResponseHeaders: resp.Header.Clone(),
 		}
 	}
 	logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d %s account=%d body=%s (cool down and switch account, skip same-account retries)",

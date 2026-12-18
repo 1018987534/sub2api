@@ -28,6 +28,9 @@ stability_spec.loader.exec_module(stability)
 pricing_spec=importlib.util.spec_from_file_location('daily_audit_pricing',HERE/'pricing_compare.py')
 pricing=importlib.util.module_from_spec(pricing_spec)
 pricing_spec.loader.exec_module(pricing)
+metering_spec=importlib.util.spec_from_file_location('daily_audit_metering',HERE/'metering_risks.py')
+metering=importlib.util.module_from_spec(metering_spec)
+metering_spec.loader.exec_module(metering)
 TZ = ZoneInfo("Asia/Shanghai")
 ZERO = Decimal(0)
 COMPONENTS = [("input_tokens", "input_cost"), ("output_tokens", "output_cost"),
@@ -640,6 +643,17 @@ def billing_conclusions(result):
         for review in reviews:
             supplier['reviews'].append({**review,'code':'LOCAL_USAGE_WITHOUT_SUPPLIER_BILL' if review.get('direction')=='local_only' else 'UNATTRIBUTED_SUPPLIER_BILL',
                 'bill_id':review['bills'][0]['id'] if review.get('bills') else None})
+    # Token classification changes are monetary risks, never quantity tolerance.
+    for risk in result.get('followthrough', {}).get('metering_risks', []):
+        sid = str(risk['supplier_id'])
+        name = names.get(sid, risk.get('name') or risk['origin'])
+        if name in verdicts['normal']:
+            verdicts['normal'].remove(name)
+        supplier = next((x for x in verdicts['abnormal'] if str(x['supplier_id']) == sid), None)
+        if supplier is None:
+            supplier = {'name': name, 'supplier_id': sid, 'models': [], 'reviews': [], 'overlapping_rules': False}
+            verdicts['abnormal'].append(supplier)
+        supplier['reviews'].append(risk)
     return verdicts
 
 
@@ -685,6 +699,16 @@ def report_html(result, dates, business):
         if any(x["code"] == "MULTIPLIER_MISMATCH" for x in supplier["models"]):
             body += '<p><strong>倍率差异依据：</strong>账单基础费乘所载倍率，与账单实收比较。少扣仅指低于这条账单算式，不是多扣，也不要求补款。</p>'
         for review in supplier["reviews"]:
+            if review['code']=='INPUT_CACHE_REDISTRIBUTION':
+                level = '原始请求号已关联' if review['exact_request_attribution'] else '守恒计量候选，非逐笔关联'
+                body += '<p><strong>' + esc(review['model']) + '：输入/缓存分类变化金额风险（' + level + '）。</strong> 不适用20条数量容差；不能据此认定已亏损或退款。</p>'
+                examples = []
+                for side, field, currency in [('本站', 'local_examples', 'site_coins'), ('供应商', 'supplier_examples', review['supplier_currency'])]:
+                    for row in review[field][:3]:
+                        examples.append({'侧别': side, '记录': row['id'], '普通输入': row['input_tokens'], '缓存读': row['cache_read_tokens'],
+                            '输出': row['output_tokens'], '已记实扣': str(row['actual_cost']) + ' ' + currency})
+                body += daily.table(examples) + '<p>' + esc(review['warning']) + ' 完整证据见metering-risks.json / metering-risks.csv。</p>'
+                continue
             if review['code']=='LOCAL_USAGE_WITHOUT_SUPPLIER_BILL':
                 body += '<p><strong>' + esc(review['model']) + '：本站有计量、上游缺对应计量候选' + str(review['rows']) + '笔；该Key净数量差' + str(review.get('net_key_count_difference','未知')) + '。</strong> ' + esc(review['conclusion']) + ' 上游实收、复算应收及多扣/少扣金额均未确认；逐请求明细见unattributed-local-usage.csv。</p>'
                 continue
@@ -858,6 +882,10 @@ def execute(args):
             fetch=(lambda:daily.collect_remote(SimpleNamespace(ssh=args.ssh),skills,day,
                 audit_only=True,cutoff_hour=window['hours'],audit_prices_only=True)) if not args.local_input else None)
         proof=daily.load(price_output/'followthrough-evidence.json')
+        followthrough['metering_risks']=metering.build(current,updated_bills or bills,proof)
+        result['conclusions']=billing_conclusions(result)
+        atomic_json(price_output/'metering-risks.json',{'version':1,'window':window,'risks':followthrough['metering_risks']})
+        daily.csv_write(price_output/'metering-risks.csv',followthrough['metering_risks'])
         comparison=pricing.build(result,current,updated_bills or bills,components,proof)
         followthrough['pricing_comparison']=comparison
         followthrough['pricing_component_evidence']=price_state

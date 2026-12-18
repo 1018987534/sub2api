@@ -79,17 +79,11 @@ const (
 	compositeModelOwnershipCachePrefix = "composite-owner|"
 )
 
-// ForceCacheBillingContextKey 强制缓存计费上下文键
-// 用于粘性会话切换时，将 input_tokens 转为 cache_read_input_tokens 计费
-type forceCacheBillingKeyType struct{}
-
 // accountWithLoad 账号与负载信息的组合，用于负载感知调度
 type accountWithLoad struct {
 	account  *Account
 	loadInfo *AccountLoadInfo
 }
-
-var ForceCacheBillingContextKey = forceCacheBillingKeyType{}
 
 var (
 	windowCostPrefetchCacheHitTotal  atomic.Int64
@@ -225,17 +219,6 @@ func cloneStringSlice(src []string) []string {
 	dst := make([]string, len(src))
 	copy(dst, src)
 	return dst
-}
-
-// IsForceCacheBilling 检查是否启用强制缓存计费
-func IsForceCacheBilling(ctx context.Context) bool {
-	v, _ := ctx.Value(ForceCacheBillingContextKey).(bool)
-	return v
-}
-
-// WithForceCacheBilling 返回带有强制缓存计费标记的上下文
-func WithForceCacheBilling(ctx context.Context) context.Context {
-	return context.WithValue(ctx, ForceCacheBillingContextKey, true)
 }
 
 func (s *GatewayService) debugModelRoutingEnabled() bool {
@@ -794,7 +777,6 @@ type UpstreamFailoverError struct {
 	StatusCode               int
 	ResponseBody             []byte        // 上游响应体，用于错误透传规则匹配
 	ResponseHeaders          http.Header   // 上游响应头，用于透传 cf-ray/cf-mitigated/content-type 等诊断信息
-	ForceCacheBilling        bool          // Antigravity 粘性会话切换时设为 true
 	RetryableOnSameAccount   bool          // 临时性错误（如 Google 间歇性 400、空响应），应在同一账号上重试 N 次再切换
 	SameAccountRetryDelay    time.Duration // 同账号重试的最小间隔；零值使用 handler 默认值
 	UpstreamRetryAfter       time.Duration // 上游原始 Retry-After 建议时长（未截断），用于决策与可观测日志
