@@ -11,6 +11,26 @@ spec.loader.exec_module(audit)
 
 
 class AuditTests(unittest.TestCase):
+    def test_current_scope_excludes_yuandian_and_preserves_qiao_retained_keys(self):
+        config = audit.daily.load(Path(__file__).with_name("upstreams.json"))
+        data = {"suppliers": [
+            {"id": 1, "name": "哈基米", "base_url": "https://active.example"},
+            {"id": 10, "name": "元点 AI", "base_url": "https://www.airelay.pro"}],
+            "accounts": [
+                {"id": 1010, "type": "apikey", "supplier_id": 10, "base_origin": "https://www.airelay.pro"},
+                {"id": 1002, "type": "apikey", "supplier_id": None, "base_origin": "https://mdkj.lol"}]}
+        original = copy.deepcopy(data)
+        providers, issues = audit.provider_inventory(data, config)
+        self.assertNotIn(10, config["active_supplier_ids"])
+        self.assertEqual(len(config["expected_suppliers"]), 7)
+        self.assertFalse(any("元点" in name for name in config["expected_suppliers"]))
+        self.assertFalse(any(p["supplier_id"] == "10" or p["origin"] == "https://www.airelay.pro" for p in providers))
+        qiao = next(p for p in providers if p["name"] == "Qiao")
+        self.assertTrue(qiao["audit_only"])
+        self.assertEqual(qiao["local_account_ids"], [1002])
+        self.assertEqual(issues, [])
+        self.assertEqual(data, original)
+
     def test_default_retry_only_for_incomplete_cache_of_exact_window_and_config(self):
         bills = {"cache_key": "same", "start": "START", "end": "END",
                  "providers": [{"status": "collected"}, {"status": "unverified"}]}
