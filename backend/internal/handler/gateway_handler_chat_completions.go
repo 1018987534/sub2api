@@ -253,7 +253,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				h.chatCompletionsErrorResponse(c, cls.Status, cls.ErrType, message)
 				return
 			}
-			action := fs.HandleSelectionExhausted(c.Request.Context())
+			action := fs.HandleSelectionExhausted(c.Request.Context(), err)
 			switch action {
 			case FailoverContinue:
 				continue
@@ -332,7 +332,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					poolDenials.deny(account.Platform)
 				}
 				lastPolicyFailure = attemptPolicy.Failure
-				fs.FailedAccountIDs[account.ID] = struct{}{}
+				fs.RejectAccount(account.ID)
 				// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 				if _, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials); !ok {
 					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
@@ -399,7 +399,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
-			fs.FailedAccountIDs[account.ID] = struct{}{}
+			fs.RejectAccount(account.ID)
 			continue
 		}
 

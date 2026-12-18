@@ -104,14 +104,15 @@ func (r *OpenAIImagesRequest) FailoverRequestIdentity() []byte {
 	return identity
 }
 
-// A fresh client request prefers untried routes. Only its inherited failures
-// are soft. Current-turn attempts, policy vetoes and active owners never are.
+// Prefer untried routes on every round. Completed failures are soft; policy
+// vetoes and active owners remain hard and are never cleared by rotation.
 type OpenAIRequestRotation struct {
 	Excluded      map[int64]struct{}
 	history       map[int64]struct{}
 	key, owner    string
 	lastAccountID int64
 	relaxed       bool
+	cycle         *AccountRetryCycle
 }
 
 func (s *OpenAIGatewayService) NewOpenAIRequestRotation(ctx context.Context, key string) (*OpenAIRequestRotation, error) {
@@ -125,24 +126,22 @@ func (s *OpenAIGatewayService) NewOpenAIRequestRotation(ctx context.Context, key
 func NewOpenAIRequestPreference(key string, history map[int64]struct{}) *OpenAIRequestRotation {
 	excluded := make(map[int64]struct{}, len(history))
 	maps.Copy(excluded, history)
-	return &OpenAIRequestRotation{Excluded: excluded, history: history, key: key}
+	return &OpenAIRequestRotation{Excluded: excluded, history: history, key: key, cycle: NewAccountRetryCycle(excluded, history)}
 }
 
-// RetrySelection asks the SAME selector once without its inherited preference.
-// No second pass for a failed lookup, a cancelled request or after dispatch.
+// RetrySelection reuses the SAME selector and eligibility checks each round.
 func (r *OpenAIRequestRotation) RetrySelection(ctx context.Context, selected *AccountSelectionResult, err error) bool {
-	if len(r.history) == 0 || r.relaxed || r.lastAccountID != 0 || ctx.Err() != nil || selected != nil {
+	if r == nil {
 		return false
 	}
-	if err != nil && !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
-		return false
-	}
-	r.relaxed = true
-	for id := range r.history {
-		delete(r.Excluded, id)
-	}
-	return true
+	retry := r.cycle.RetrySelection(ctx, selected, err)
+	r.relaxed = r.relaxed || retry
+	return retry
 }
+func (r *OpenAIRequestRotation) RecordFailure(id int64, failures ...*UpstreamFailoverError) {
+	r.cycle.RecordFailure(id, failures...)
+}
+func (r *OpenAIRequestRotation) RejectAccount(id int64) { r.cycle.RejectAccount(id) }
 
 func (s *OpenAIGatewayService) OpenAIRequestFailedAccounts(ctx context.Context, key string) (map[int64]struct{}, error) {
 	failed := make(map[int64]struct{})
@@ -206,11 +205,6 @@ func (s *OpenAIGatewayService) BeginOpenAIRequestAttempt(ctx context.Context, r 
 		s.RecordOpenAIAccountSwitch()
 	}
 	r.lastAccountID, r.owner = account.ID, owner
-	// An exhausted pool permits one previously failed route, not another
-	// traversal of the failed pool in the same request.
-	if r.relaxed {
-		maps.Copy(r.Excluded, r.history)
-	}
 	return true, nil
 }
 

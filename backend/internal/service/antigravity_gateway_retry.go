@@ -101,6 +101,13 @@ type smartRetryResult struct {
 // handleSmartRetry 处理 OAuth 账号的智能重试逻辑
 // 将 429/503 限流处理逻辑抽取为独立函数，减少 antigravityRetryLoop 的复杂度
 func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParams, resp *http.Response, respBody []byte, baseURL string, urlIdx int, availableURLs []string) *smartRetryResult {
+	// Return to the common selector; preserve actual cooldowns.
+	if AccountRotationPreferred(p.ctx) {
+		s.applyAntigravity429Cooldown(p, resp, respBody)
+		return &smartRetryResult{action: smartRetryActionBreakWithResp, resp: &http.Response{
+			StatusCode: resp.StatusCode, Header: resp.Header.Clone(), Body: io.NopCloser(bytes.NewReader(respBody)),
+		}}
+	}
 	retryAfter := time.Duration(0)
 	if p.account.Platform == PlatformAntigravity {
 		retryAfter = time.Until(antigravity429RetryAt(resp.StatusCode, resp.Header, respBody))
@@ -596,7 +603,11 @@ urlFallbackLoop:
 	for urlIdx, baseURL := range availableURLs {
 		usedBaseURL = baseURL
 		allAttemptsInternal500 := true // 追踪本轮所有 attempt 是否全部命中 INTERNAL 500
-		for attempt := 1; attempt <= antigravityMaxRetries; attempt++ {
+		maxAttempts := antigravityMaxRetries
+		if AccountRotationPreferred(p.ctx) {
+			maxAttempts = 1
+		}
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
 			select {
 			case <-p.ctx.Done():
 				logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled error=%v", p.prefix, p.ctx.Err())
@@ -630,7 +641,7 @@ urlFallbackLoop:
 					logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (connection error): %s -> %s", p.prefix, baseURL, availableURLs[urlIdx+1])
 					continue urlFallbackLoop
 				}
-				if attempt < antigravityMaxRetries {
+				if attempt < maxAttempts {
 					logger.LegacyPrintf("service.antigravity_gateway", "%s status=request_failed retry=%d/%d error=%v", p.prefix, attempt, antigravityMaxRetries, err)
 					if !sleepAntigravityBackoffWithContext(p.ctx, attempt, 0) {
 						logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled_during_backoff", p.prefix)
@@ -640,6 +651,9 @@ urlFallbackLoop:
 				}
 				logger.LegacyPrintf("service.antigravity_gateway", "%s status=request_failed retries_exhausted error=%v", p.prefix, err)
 				setOpsUpstreamError(p.c, 0, safeErr, "")
+				if AccountRotationPreferred(p.ctx) && p.ctx.Err() == nil {
+					return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: []byte("upstream transport failed")}
+				}
 				return nil, fmt.Errorf("upstream request failed after retries: %w", err)
 			}
 
@@ -691,7 +705,7 @@ urlFallbackLoop:
 					// smartRetryActionContinue: 继续默认重试逻辑
 
 					// 账户/模型配额限流，重试 3 次（指数退避）- 默认逻辑（非 OAuth 账号或解析失败）
-					if attempt < antigravityMaxRetries {
+					if attempt < maxAttempts {
 						upstreamMsg := strings.TrimSpace(extractAntigravityErrorMessage(respBody))
 						upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 						appendOpsUpstreamError(p.c, OpsUpstreamErrorEvent{
@@ -732,7 +746,7 @@ urlFallbackLoop:
 
 				// 其他可重试错误（500/502/504/529，不包括 429 和 503）
 				if shouldRetryAntigravityError(resp.StatusCode) {
-					if attempt < antigravityMaxRetries {
+					if attempt < maxAttempts {
 						upstreamMsg := strings.TrimSpace(extractAntigravityErrorMessage(respBody))
 						upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 						appendOpsUpstreamError(p.c, OpsUpstreamErrorEvent{
@@ -762,7 +776,7 @@ urlFallbackLoop:
 				}
 
 				// INTERNAL 500 渐进惩罚：3 次重试全部命中特定 500 时递增计数器并惩罚
-				if allAttemptsInternal500 && isAntigravityInternalServerError(resp.StatusCode, respBody) {
+				if !AccountRotationPreferred(p.ctx) && allAttemptsInternal500 && isAntigravityInternalServerError(resp.StatusCode, respBody) {
 					s.handleInternal500ForModel(p.ctx, p.prefix, p.account, resolveFinalAntigravityModelKey(p.ctx, p.account, p.requestedModel))
 				}
 

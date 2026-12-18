@@ -1059,7 +1059,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if reason == "invalid_encrypted_content" && recoverInvalidEncryptedContent(attempt) {
 				continue
 			}
-			if account.IsOpenAI() && ctx.Err() == nil && (retryable || reason == "auth_failed") {
+			if (account.IsOpenAI() || AccountRotationPreferred(ctx)) && ctx.Err() == nil && (retryable || reason == "auth_failed") {
 				status, _, _, message, _ := resolveOpenAIWSFallbackErrorResponse(wsErr)
 				if status == 0 {
 					status = http.StatusBadGateway

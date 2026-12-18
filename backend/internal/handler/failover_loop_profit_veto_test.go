@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"testing"
 	"time"
 
@@ -133,6 +134,7 @@ func TestHandleSelectionExhaustedUnaffectedWithoutProfitVeto(t *testing.T) {
 	fs.LastFailoverErr = newTestFailoverErr(503, false, false)
 	fs.SwitchCount = 1
 	fs.FailedAccountIDs[100] = struct{}{}
+	fs.rotation = service.NewAccountRetryCycle(fs.FailedAccountIDs, map[int64]struct{}{100: {}})
 
 	require.Equal(t, FailoverContinue, fs.HandleSelectionExhausted(context.Background()))
 	require.Empty(t, fs.FailedAccountIDs, "无利润否决时排除列表应被完全清空")

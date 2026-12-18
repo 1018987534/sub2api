@@ -53,8 +53,8 @@ func TestAlphaSearchBadRequestFailover(t *testing.T) {
 		wantBody       string
 	}{
 		{"next account succeeds", 2, 2, 2, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusOK, alphaSearchSuccess},
-		{"single account", 1, 0, 2, service.AccountTypeAPIKey, []int64{1}, http.StatusBadRequest, alphaSearchRejection(1)},
-		{"all accounts reject", 2, 0, 3, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusBadRequest, alphaSearchRejection(2)},
+		{"single account", 1, 0, 2, service.AccountTypeAPIKey, []int64{1, 1, 1}, http.StatusBadRequest, alphaSearchRejection(1)},
+		{"all accounts reject", 2, 0, 3, service.AccountTypeAPIKey, []int64{1, 2, 1, 2}, http.StatusBadRequest, alphaSearchRejection(2)},
 		{"switch limit", 3, 3, 1, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusBadRequest, alphaSearchRejection(2)},
 		{"oauth passes through", 2, 2, 2, service.AccountTypeOAuth, []int64{1}, http.StatusBadRequest, alphaSearchRejection(1)},
 	} {

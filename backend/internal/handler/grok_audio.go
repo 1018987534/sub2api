@@ -65,12 +65,13 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	// Realtime is not an HTTP streaming response; using reqStream=true here would
 	// let the wait queue flush an SSE ping before the WebSocket handshake succeeds.
 	failed := map[int64]struct{}{}
+	rotation := service.NewAccountRetryCycle(failed, nil)
 	var selection *service.AccountSelectionResult
 	var release func()
 	var token string
 	var upstream *service.GrokRealtimeUpstream
 	var candidateSeen bool
-	for attempts := 0; attempts < 4; attempts++ {
+	for attempts := 0; attempts < 4; {
 		// Realtime's voice model is not a text-model capability. Passing a
 		// concrete text model here would reject accounts mapped only to an
 		// older/default text model before the upstream handshake can decide.
@@ -82,9 +83,13 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			service.OpenAIEndpointCapabilityChatCompletions,
 			false, false, false, service.PlatformGrok,
 		)
+		if rotation.RetrySelection(c.Request.Context(), candidate, selectErr) {
+			continue
+		}
 		if selectErr != nil || candidate == nil || candidate.Account == nil {
 			break
 		}
+		attempts++
 		candidateSeen = true
 		account := candidate.Account
 		var streamStarted bool
@@ -94,7 +99,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			if slotStatus == openAISlotAcquireFailed {
 				return
 			}
-			failed[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		var credErr error
@@ -102,7 +107,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		if credErr != nil {
 			release()
 			release = nil
-			failed[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		probeCtx, cancelProbe := context.WithTimeout(c.Request.Context(), service.DefaultGrokRealtimeDialTimeout)
@@ -118,7 +123,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), account, statusCode, []byte(openErr.Error()))
 			release()
 			release = nil
-			failed[account.ID] = struct{}{}
+			rotation.RecordFailure(account.ID, &service.UpstreamFailoverError{StatusCode: statusCode})
 			continue
 		}
 		selection, upstream = candidate, candidateUpstream
@@ -251,11 +256,12 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 	}
 
 	failed := map[int64]struct{}{}
+	rotation := service.NewAccountRetryCycle(failed, nil)
 	var last *service.UpstreamFailoverError
 	reqLog := requestLogger(c, "handler.openai_gateway.grok_voice", zap.String("endpoint", endpoint))
 	selectionModel := "grok-4.5"
 
-	for attempts := 0; attempts < 4; attempts++ {
+	for attempts := 0; attempts < 4; {
 		selection, _, selectErr := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			c.Request.Context(),
 			apiKey.GroupID,
@@ -270,6 +276,9 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			false,
 			service.PlatformGrok,
 		)
+		if rotation.RetrySelection(c.Request.Context(), selection, selectErr) {
+			continue
+		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
 			if last != nil {
 				h.handleFailoverExhausted(c, last, false)
@@ -278,6 +287,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			}
 			return
 		}
+		attempts++
 		account := selection.Account
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
@@ -285,7 +295,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		var started bool
 		release, status := h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", selection, false, &started, reqLog)
 		if status == openAISlotAcquireProfitVetoed {
-			failed[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		if status != openAISlotAcquireOK {
@@ -294,7 +304,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 				// Slot path wrote the response; stop.
 				return
 			}
-			failed[account.ID] = struct{}{}
+			rotation.RejectAccount(account.ID)
 			continue
 		}
 		result, forwardErr := func() (*service.OpenAIForwardResult, error) {
@@ -307,7 +317,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		}
 		var failoverErr *service.UpstreamFailoverError
 		if errors.As(forwardErr, &failoverErr) && failoverErr.ShouldRetryNextAccount() {
-			failed[account.ID] = struct{}{}
+			rotation.RecordFailure(account.ID, failoverErr)
 			last = failoverErr
 			continue
 		}

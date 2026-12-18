@@ -94,6 +94,10 @@ func NewGatewayHandler(
 		if cfg.Gateway.MaxAccountSwitchesGemini > 0 {
 			maxAccountSwitchesGemini = cfg.Gateway.MaxAccountSwitchesGemini
 		}
+		// Move the former same-account budget into the rotation loop.
+		if cfg.Gateway.MaxSameAccountRetriesGemini > maxAccountSwitchesGemini {
+			maxAccountSwitchesGemini = cfg.Gateway.MaxSameAccountRetriesGemini
+		}
 	}
 
 	// 初始化用户消息串行队列 helper
@@ -387,7 +391,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
 					return
 				}
-				action := fs.HandleSelectionExhausted(c.Request.Context())
+				action := fs.HandleSelectionExhausted(c.Request.Context(), err)
 				switch action {
 				case FailoverContinue:
 					ctx := service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled())
@@ -766,7 +770,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
 					return
 				}
-				action := fs.HandleSelectionExhausted(c.Request.Context())
+				action := fs.HandleSelectionExhausted(c.Request.Context(), err)
 				switch action {
 				case FailoverContinue:
 					ctx := service.WithSingleAccountRetry(c.Request.Context(), true, h.metadataBridgeEnabled())
@@ -859,7 +863,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						poolDenials.deny(account.Platform)
 					}
 					lastPolicyFailure = attemptPolicy.Failure
-					fs.FailedAccountIDs[account.ID] = struct{}{}
+					fs.RejectAccount(account.ID)
 					// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 					if _, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials); !ok {
 						streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
@@ -2534,50 +2538,65 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	// OpenAI 族账号时该账号不可计数：跳过（记入排除集重选）而不是对
 	// /v1/messages/count_tokens 报 500；可计数账号与单目标请求按既有语义直接转发。
 	isPoolRequest := service.GenericCompositePoolActive(c.Request.Context())
-	var excludedAccountIDs map[int64]struct{}
-	var account *service.Account
+	fs := NewFailoverState(h.maxAccountSwitches, false)
+	originalModel := parsedReq.Model
+	originalBody := append([]byte(nil), parsedReq.Body.Bytes()...)
 	for {
-		account, err = h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, sessionHash, parsedReq.Model, excludedAccountIDs)
-		if err != nil {
-			reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
-			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
+		account, selectErr := h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, sessionHash, originalModel, fs.FailedAccountIDs)
+		if selectErr != nil {
+			if failoverClientGone(c) {
+				return
+			}
+			if fs.LastFailoverErr != nil {
+				if fs.HandleSelectionExhausted(c.Request.Context(), selectErr) == FailoverContinue {
+					continue
+				}
+				h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformAnthropic, false)
+				return
+			}
+			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, originalModel, originalModel, service.PlatformAnthropic)
 			if !cls.ModelNotFound {
-				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				markOpsRoutingCapacityLimitedIfNoAvailable(c, selectErr)
 			}
 			h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
 			return
 		}
-		if service.GenericCompositePoolCountableAccount(account) {
-			break
-		}
-		if !isPoolRequest {
-			// ClaudeCodeOnly 等跨组降级选到不可计数的外平台账号时，不得把其凭据送进
-			// Anthropic /v1/messages/count_tokens 链路。
+		if !service.GenericCompositePoolCountableAccount(account) {
 			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
+			if !isPoolRequest {
+				h.errorResponse(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
+				return
+			}
+			fs.RejectAccount(account.ID)
+			continue
+		}
+		setOpsSelectedAccount(c, account.ID, account.Platform)
+		parsedReq.Model = originalModel
+		if replaceErr := parsedReq.ReplaceBody(originalBody); replaceErr != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to restore request body")
 			return
 		}
-		reqLog.Info("gateway.count_tokens_pool_skip_uncountable_account",
-			zap.Int64("account_id", account.ID),
-			zap.String("account_platform", account.Platform),
-		)
-		// 选号链可能已为该账号注册会话槽：排除前释放，再用排除集重选。
-		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
-		if excludedAccountIDs == nil {
-			excludedAccountIDs = make(map[int64]struct{})
+		forwardErr := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq)
+		if forwardErr == nil {
+			return
 		}
-		excludedAccountIDs[account.ID] = struct{}{}
-	}
-	setOpsSelectedAccount(c, account.ID, account.Platform)
-
-	// 转发请求（不记录使用量）
-	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {
-		reqLog.Error("gateway.count_tokens_forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-		// 错误响应已在 ForwardCountTokens 中处理
-		// 上游未服务该会话，立即释放选号时注册的会话槽（客户端可能已断开，用独立 ctx）
 		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
+		var failure *service.UpstreamFailoverError
+		if errors.As(forwardErr, &failure) && !c.Writer.Written() {
+			switch fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failure) {
+			case FailoverContinue:
+				continue
+			case FailoverCanceled:
+				return
+			default:
+				h.handleFailoverExhausted(c, failure, account.Platform, false)
+				return
+			}
+		}
+		reqLog.Error("gateway.count_tokens_forward_failed", zap.Int64("account_id", account.ID), zap.Error(forwardErr))
 		return
 	}
+
 }
 
 // InterceptType 表示请求拦截类型

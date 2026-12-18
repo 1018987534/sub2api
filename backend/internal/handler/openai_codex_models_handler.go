@@ -100,11 +100,15 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		maxAccountSwitches = 3
 	}
 	failedAccountIDs := make(map[int64]struct{})
+	rotation := service.NewAccountRetryCycle(failedAccountIDs, nil)
 	switchCount := 0
 	var lastUpstreamErr error
 
 	for {
 		account, err := h.gatewayService.SelectAccountForModelWithExclusions(c.Request.Context(), apiKey.GroupID, "", "", failedAccountIDs)
+		if account == nil && rotation.RetrySelection(c.Request.Context(), nil, err) {
+			continue
+		}
 		if err != nil {
 			if c.Request.Context().Err() != nil {
 				return
@@ -131,7 +135,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 			}
 			if service.IsRetryableCodexModelsManifestError(err) {
 				if switchCount < maxAccountSwitches {
-					failedAccountIDs[account.ID] = struct{}{}
+					rotation.RecordFailure(account.ID)
 					switchCount++
 					lastUpstreamErr = err
 					continue

@@ -188,7 +188,7 @@ func TestOpenAIGatewayHandlerResponses_FailoverContinuesForConnectedClient(t *te
 
 	handler.Responses(c)
 
-	require.Equal(t, []int64{1, 2}, upstream.calls(), "非池账号失败后应直接切换账号，不做同账号重试")
+	require.Equal(t, []int64{1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1}, upstream.calls(), "每次失败优先换号，轮完循环并受总预算限制")
 	require.Equal(t, http.StatusBadGateway, rec.Code)
-	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+	require.Equal(t, "api_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 }

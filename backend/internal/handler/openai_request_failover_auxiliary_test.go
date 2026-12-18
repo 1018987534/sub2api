@@ -109,6 +109,7 @@ func TestOpenAIRequestFailoverSingleAlphaSearch(t *testing.T) {
 	a.Concurrency = 0
 	u := &requestFailoverAuxiliaryUpstream{successAccount: 99, successBody: alphaSearchSuccess}
 	h := newOpenAIImagesSizeRoutingTestHandler(t, []service.Account{a}, u)
+	h.maxAccountSwitches = 0
 	for i := range 2 {
 		c, out, _ := newOpenAIPassthroughKeepaliveContext(t)
 		c.Request.URL.Path = "/v1/alpha/search"
