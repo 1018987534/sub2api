@@ -31,6 +31,9 @@ pricing_spec.loader.exec_module(pricing)
 metering_spec=importlib.util.spec_from_file_location('daily_audit_metering',HERE/'metering_risks.py')
 metering=importlib.util.module_from_spec(metering_spec)
 metering_spec.loader.exec_module(metering)
+brief_spec=importlib.util.spec_from_file_location('daily_audit_brief',HERE/'pricing_brief.py')
+brief=importlib.util.module_from_spec(brief_spec)
+brief_spec.loader.exec_module(brief)
 TZ = ZoneInfo("Asia/Shanghai")
 ZERO = Decimal(0)
 COMPONENTS = [("input_tokens", "input_cost"), ("output_tokens", "output_cost"),
@@ -895,8 +898,32 @@ def execute(args):
         result["window"] = window
         errors = stability.analyze(current, config)
         result.update(stability=errors["stability"], image_specialist=errors["image_specialist"])
+        watch_input=getattr(args,'model_watch_input',None)
+        watch={}
+        if watch_input:
+            watch=daily.load(watch_input)
+            atomic_json(price_output/'model-watch.json',watch)
+        elif not args.bills_input and config.get('model_watch',{}).get('enabled'):
+            watch_request={'providers':(updated_bills or bills)['providers'],'identity':proof['identity'],
+                'window':proof['window'],'skills':str(skills),'output':str(price_output/'model-watch.json'),
+                'max_requests':config['model_watch'].get('max_requests_per_day',20)}
+            stage=subprocess.run(['node',str(HERE/'model_watch.mjs'),'--execute'],input=daily.dump(watch_request),
+                text=True,capture_output=True,timeout=1800)
+            if (price_output/'model-watch.json').is_file():
+                watch=daily.load(price_output/'model-watch.json')
+            if stage.returncode:
+                watch.setdefault('gaps',[]).append({'supplier':'目录检查','reason':'MODEL_WATCH_EXIT_'+str(stage.returncode)})
+                watch['status']='incomplete'
+                atomic_json(price_output/'model-watch.json',watch)
+        pricing_brief=brief.build(current,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
+        result['pricing_brief']=pricing_brief
         dest = output / day
         dest.mkdir(exist_ok=True)
+        atomic_json(dest/'pricing-brief.json',pricing_brief)
+        daily.csv_write(dest/'new-models.csv',[{'供应商':r['supplier'],'型号':r['model'],
+            '对方分组':r.get('group') or r.get('group_id'),'状态':r['status'],
+            '本次真实请求数':len(r.get('checks',[])),'上游实测基础单价':r.get('measured_rates'),
+            '本站配置对照':r.get('comparisons'),'首次发现时间':r.get('first_seen')} for r in watch.get('probes',[])])
         for name in ("matches", "findings", "providers", "accounts"):
             daily.csv_write(dest / (name + ".csv"), result[name])
         daily.csv_write(dest / "core-errors.csv", errors["error_evidence"])
@@ -916,11 +943,11 @@ def execute(args):
         atomic_json(dest / "summary.json", {k: v for k, v in result.items() if k not in ("matches", "findings")})
         atomic_json(dest / "findings.json", result["findings"])
         body = dest / "body.html"
-        body.write_text(report_html(result, [day + ' 00:00', stamp(end).astimezone(TZ).strftime('%Y-%m-%d %H:%M'), str(dest)], business), encoding="utf-8")
+        body.write_text(brief.render(pricing_brief), encoding="utf-8")
         candidate = dest / ".index-next.html"
         candidate.unlink(missing_ok=True)
         tool = skills / "html-report/scripts/report.py"
-        daily.run_command([sys.executable, str(tool), "render", "--title", "每日上游扣费与稳定性结论", "--body", str(body), "--output", str(candidate), "--kind", "current"])
+        daily.run_command([sys.executable, str(tool), "render", "--title", "定价、费用、调度与模型目录", "--body", str(body), "--output", str(candidate), "--kind", "current"])
         daily.run_command([sys.executable, str(tool), "check", str(candidate)])
         candidate.replace(dest / "index.html")
         manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir() if p.is_file() and p.name != "manifest.json"}
@@ -935,6 +962,7 @@ def execute(args):
                   "image_specialist": {**{key: value for key, value in errors["image_specialist"].items() if key not in ("causes", "by_owner")},
                                        "by_owner": {key: value[:6] for key, value in errors["image_specialist"]["by_owner"].items()}},
                   "followthrough": followthrough,
+                  "pricing_brief": pricing_brief,
                   "unverified": [{k: p.get(k) for k in ("name", "origin", "account_ref", "reason", "auth_state")} for p in result["providers"] if p["status"] != "collected"]}
         atomic_json(dest / "analysis.json", digest)
         manifest["analysis.json"] = hashlib.sha256((dest / "analysis.json").read_bytes()).hexdigest()
@@ -958,6 +986,7 @@ def main():
     parser.add_argument("--retry-unverified", action="store_true", help="Reuse completed exact-window bills and retry only failed supplier accounts")
     parser.add_argument("--followthrough-input", help="Replay sanitized complete followthrough evidence without external reads")
     parser.add_argument("--metadata-input", help="Apply independently verified current supplier metadata to historical immutable usage")
+    parser.add_argument('--model-watch-input', help='Replay a separately timestamped catalogue/plaza/probe snapshot; never charge in offline replay')
     print(daily.dump(execute(parser.parse_args())))
 
 

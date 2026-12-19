@@ -251,7 +251,8 @@ class Day20Tests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((dest / name).read_bytes()).hexdigest(), sha)
             body = (dest / "index.html").read_text()
             self.assertIn("2026-12-10 20:00", body)
-            self.assertIn("生图分组调度专项", body)
+            self.assertIn('3. 哪些供应商调度错误多', body)
+            self.assertIn('4. 广场漏展示与新型号实测', body)
 
 
 if __name__ == "__main__":

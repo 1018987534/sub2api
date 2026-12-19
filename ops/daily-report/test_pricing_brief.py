@@ -1,0 +1,96 @@
+import copy
+import unittest
+import pricing_brief as brief
+
+
+def fixture():
+    def row(id, rates):
+        return {'id': id, 'account_id': 9, 'group_id': 114, 'api_key_id': 7,
+            'model': 'deepseek-v4.1-flash-1214', 'created_at': '2026-12-18T10:00:00+08:00',
+            'input_tokens': 100, 'output_tokens': 10, 'cache_read_tokens': 50, 'cache_creation_tokens': 0,
+            'input_cost': str(100*rates[0]), 'output_cost': str(10*rates[1]),
+            'cache_read_cost': str(50*rates[2]), 'cache_creation_cost': '0',
+            'total_cost': str(100*rates[0]+10*rates[1]+50*rates[2]), 'actual_cost': '999', 'rate_multiplier': '999'}
+    local=row(1,(.15e-6,.6e-6,.003e-6));up=row(2,(1e-6,4e-6,.02e-6))
+    current={'date':'2026-12-18','start':'2026-12-18T00:00:00+08:00','end':'2026-12-18T20:00:00+08:00',
+        'groups':[{'id':114,'name':'DeepSeek'}], 'usage':[local],
+        'accounts':[{'id':9,'base_origin':'https://vendor.test'}]}
+    bills={'providers':[{'origin':'https://vendor.test','account_ref':'ref','name':'黄桃','rows':[up]}]}
+    proof={'count_checks':[{'origin':'https://vendor.test','account_ref':'ref','key_id':7,'production_accounts':[9]}],
+        'identity':[{'account_id':9,'match':'exact_origin_key','upstream':[{'origin':'https://vendor.test','account_ref':'ref','key_id':7}]}]}
+    return current,bills,proof
+
+
+class PricingBriefTests(unittest.TestCase):
+    def build(self, data=None, errors=None):
+        return brief.build(*(data or fixture()),{},errors or {})
+
+    def test_previously_normal_model_is_compared_without_old_abnormal_list(self):
+        r=self.build()
+        self.assertEqual(len(r['price_differences']),1)
+        self.assertEqual(r['price_differences'][0]['model'],'deepseek-v4.1-flash-1214')
+        self.assertEqual(r['price_differences'][0]['local_rows'],1)
+        self.assertEqual(r['price_differences'][0]['supplier_reference_rows'],1)
+
+    def test_multipliers_never_change_unit_or_base_comparison(self):
+        data=fixture();a=self.build(data)
+        data[0]['usage'][0].update(rate_multiplier='0',actual_cost='0')
+        data[1]['providers'][0]['rows'][0].update(rate_multiplier='100000',actual_cost='999999')
+        b=self.build(data)
+        self.assertEqual(a,b)
+
+    def test_matching_prices_have_no_difference(self):
+        data=fixture();data[1]['providers'][0]['rows']=[{**data[0]['usage'][0],'id':2}]
+        r=self.build(data)
+        self.assertFalse(r['price_differences']);self.assertFalse(r['base_fee_differences'])
+
+    def test_identity_required(self):
+        data=fixture();data[2]['identity']=[]
+        self.assertFalse(self.build(data)['price_differences'])
+
+    def test_cross_key_bills_are_not_compared(self):
+        data=fixture();data[1]['providers'][0]['rows'][0]['api_key_id']=8
+        r=self.build(data)
+        self.assertFalse(r['price_differences']);self.assertEqual(len(r['unverified']),1)
+
+    def test_multiple_quotes_are_not_arbitrarily_paired(self):
+        data=fixture();u=copy.deepcopy(data[1]['providers'][0]['rows'][0]);u.update(id=3,input_cost='.0002',total_cost='.000241')
+        data[1]['providers'][0]['rows'].append(u)
+        r=self.build(data);self.assertFalse(r['price_differences']);self.assertEqual(r['unverified'][0]['reason'],'ambiguous_quote')
+
+    def test_zero_token_tools_are_not_token_price_errors(self):
+        data=fixture()
+        for r in [data[0]['usage'][0],data[1]['providers'][0]['rows'][0]]:
+            r.update(input_tokens=0,output_tokens=0,cache_read_tokens=0,total_cost='.01')
+        self.assertFalse(self.build(data)['base_fee_differences'])
+
+    def test_missing_cache_is_not_zero_price(self):
+        r=self.build();self.assertEqual(r['price_differences'][0]['local_units'][3],[])
+        self.assertIn('—',brief.render(r))
+
+    def test_component_conflict_is_unverified_not_a_trusted_quote(self):
+        data=fixture();data[0]['usage'][0]['total_cost']='5'
+        r=self.build(data);self.assertFalse(r['price_differences'])
+        self.assertEqual(r['unverified'][0]['reason'],'incomplete_or_inconsistent_components')
+
+    def test_duplicate_bills_do_not_inflate_counts(self):
+        data=fixture();data[1]['providers'][0]['rows']*=2
+        self.assertEqual(self.build(data)['price_differences'][0]['supplier_reference_rows'],1)
+
+    def test_out_of_window_rows_are_excluded(self):
+        data=fixture();data[0]['usage'][0]['created_at']='2026-12-18T20:00:00+08:00'
+        self.assertFalse(self.build(data)['price_differences'])
+
+    def test_routing_counts_final_and_recovered_separately_and_resolves_unlinked_origin(self):
+        errors={'error_evidence':[{'outcome':kind,'account_id':9,'owner':'upstream','model':'gemini-case',
+                    'code':'STREAM_INCOMPLETE'} for kind in ['final_failure']*23+['recovered']*4]}
+        r=self.build(errors=errors);row=r['routing_high'][0]
+        self.assertEqual(row['supplier'],'黄桃（HT）');self.assertEqual(row['final_failure'],23);self.assertEqual(row['recovered'],4)
+
+    def test_only_four_visible_sections_and_no_effective_prices(self):
+        text=brief.render(self.build())
+        self.assertEqual(text.count('<h2>'),4)
+        self.assertNotIn('>999<',text);self.assertNotIn('rate_multiplier',text);self.assertNotIn('折后',text)
+
+
+if __name__=='__main__':unittest.main()
