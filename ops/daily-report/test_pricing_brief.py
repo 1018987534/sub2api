@@ -92,5 +92,14 @@ class PricingBriefTests(unittest.TestCase):
         self.assertEqual(text.count('<h2>'),4)
         self.assertNotIn('>999<',text);self.assertNotIn('rate_multiplier',text);self.assertNotIn('折后',text)
 
+    def test_autofill_report_shows_before_after_and_no_remaining_gap(self):
+        current,bills,proof=fixture()
+        watch={'plaza':{'status':'collected','observed_at':'2026-12-19T08:00:00Z',
+            'models':[{'id':'deepseek-v4.1-flash-1214','tiers':[{}]}]},
+            'plaza_autofill':{'applied_count':75,'before_count':50,'after_count':119,'issues':[]}}
+        text=brief.render(brief.build(current,bills,proof,{}, {}, {},watch))
+        self.assertIn('75个展示项',text);self.assertIn('50个增至119个型号',text)
+        self.assertIn('没有剩余漏项',text);self.assertEqual(text.count('<h2>'),4)
+
 
 if __name__=='__main__':unittest.main()

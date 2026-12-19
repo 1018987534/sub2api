@@ -49,4 +49,11 @@ class ModelWatchTests(unittest.TestCase):
         d,w=fixture();d['usage'][0]['created_at']=d['end']
         self.assertEqual(model_watch.compare(d,w)['counts']['missing_successful_requests'],0)
 
+    def test_autofill_readback_resolves_missing_and_preserves_result(self):
+        d,w=fixture();w['plaza']['models']=[{'id':'new-model','tiers':[{}]}]
+        w['plaza_autofill']={'applied_count':1,'before_count':0,'after_count':1,'issues':[]}
+        r=model_watch.compare(d,w)
+        self.assertEqual(r['counts']['missing_models'],0)
+        self.assertEqual(r['autofill'],w['plaza_autofill'])
+
 if __name__=='__main__':unittest.main()

@@ -270,12 +270,17 @@ def catalogue_html(catalogue):
     if catalogue['status'] != 'checked':
         return body + '<p>模型广场未完成实时读取，不能认定没有漏展示。原因：' + escape(catalogue.get('reason', '待核实')) + '。</p></section>'
     c = catalogue['counts']
+    if catalogue.get('autofill'):
+        filled = catalogue['autofill']
+        body += '<p><strong>本次自动新增或补齐' + str(filled['applied_count']) + '个展示项，广场由' + str(filled['before_count']) + '个增至' + str(filled['after_count']) + '个型号。</strong>只补展示，实际计费配置保持不变。</p>'
+        if filled.get('issues'):
+            body += '<p>另有' + str(len(filled['issues'])) + '项补录需要核实，未当作已补齐。</p>'
     body += '<p>固定窗口成功请求中，<strong>' + str(c['missing_models']) + '个型号未在适用广场价表展示，涉及' + str(c['missing_successful_requests']) + '次成功调用</strong>。</p>'
     body += '<p>广场读取时间：' + escape(beijing_time(catalogue['plaza_checked_at'])) + '（北京时间）。这是当前广场，不是历史广场快照。</p>'
     reasons = {'model_absent': '广场没有此精确型号', 'no_rendered_price_row': '有目录项但没有可展示价行', 'group_offer_missing': '只有其他分组展示价'}
     body += table(['供应商', '未展示型号', '成功次数', '本站分组及次数', '展示差别'],
         [[r['supplier'], r['model'], r['successful_requests'], '、'.join(g + ' ' + str(n) for g, n in r['groups'].items()), reasons[r['reason']]]
-         for r in catalogue['missing_successful_models']])
+         for r in catalogue['missing_successful_models']]) if catalogue['missing_successful_models'] else '<p>本次核查的成功调用型号均已展示，没有剩余漏项。</p>'
     body += '<p>目录盘点共' + str(c['supplier_group_catalogue_models']) + '个供应商/分组/型号组合。首次盘点无已验账记录或后续新增的待验组合' + str(c['new_supplier_group_models']) + '个，已发起真实测试' + str(c['probed_models']) + '个。首次发现不等于供应商今天刚上新。</p>'
     rows = []; pending = Counter()
     probe_times = [check['started_at'] for r in catalogue['new_models'] for check in r.get('checks', []) if check.get('started_at')]

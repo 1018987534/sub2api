@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import uuid
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -786,6 +787,41 @@ def billing_cache_has_gaps(bills, cache_key, start, end):
                 and any(p.get("status") != "collected" for p in bills.get("providers", [])))
 
 
+def autofill_plaza(current, watch, output, skills, *, enabled=False, offline=False):
+    """Display-only live action; never trust a checkpoint from an earlier run."""
+    if offline or not enabled:
+        return watch
+    run_id = uuid.uuid4().hex
+    result_path = output / 'plaza-autofill.json'
+    request = {'current': {'usage': current.get('usage', []), 'suppliers': current.get('suppliers', [])},
+               'watch': watch, 'skills': str(skills), 'output': str(result_path), 'run_id': run_id}
+    reason = None
+    try:
+        stage = subprocess.run(['node', str(HERE / 'plaza_auto.mjs'), '--execute'],
+            input=daily.dump(request), text=True, capture_output=True, timeout=1800)
+        synced = daily.load(result_path) if result_path.is_file() else {}
+        if synced.get('run_id') != run_id or not synced.get('finished_at'):
+            reason = 'PLAZA_AUTOFILL_NO_COMPLETE_CURRENT_READBACK'
+        else:
+            watch.setdefault('plaza_before_autofill', watch.get('plaza', {}))
+            watch['plaza'] = {'status': 'collected', 'observed_at': synced['finished_at'],
+                'url': 'https://xiaohondou.com/api/v1/custom-model-plaza', 'models': synced['public_after']}
+            watch['plaza_autofill'] = {'applied_count': len(synced['applied']),
+                'before_count': synced['public_before_count'], 'after_count': synced['public_after_count'],
+                'missing_models': synced['missing_after'], 'issues': synced['issues'],
+                'billing_unchanged': synced['billing_unchanged'], 'finished_at': synced['finished_at']}
+        if stage.returncode:
+            reason = 'PLAZA_AUTOFILL_EXIT_' + str(stage.returncode)
+    except subprocess.TimeoutExpired:
+        reason = 'PLAZA_AUTOFILL_TIMEOUT_INSPECT_CHECKPOINT_BEFORE_RETRY'
+    except (OSError, ValueError, KeyError, TypeError):
+        reason = 'PLAZA_AUTOFILL_INVALID_RESULT'
+    if reason:
+        watch.setdefault('gaps', []).append({'supplier': '模型广场补录', 'reason': reason})
+    atomic_json(output / 'model-watch.json', watch)
+    return watch
+
+
 def execute(args):
     project = Path(args.project_root).expanduser().resolve()
     output = project / "验证产物/Sub2API-每日调度与扣费报告/上游对账"
@@ -915,6 +951,8 @@ def execute(args):
                 watch.setdefault('gaps',[]).append({'supplier':'目录检查','reason':'MODEL_WATCH_EXIT_'+str(stage.returncode)})
                 watch['status']='incomplete'
                 atomic_json(price_output/'model-watch.json',watch)
+        watch = autofill_plaza(current, watch, price_output, skills,
+            enabled=config.get('model_watch', {}).get('plaza_autofill', False), offline=bool(args.bills_input))
         pricing_brief=brief.build(current,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
         result['pricing_brief']=pricing_brief
         dest = output / day

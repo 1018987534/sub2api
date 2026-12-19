@@ -29,6 +29,8 @@ def compare(current, watch, suppliers=None):
         'plaza_checked_at': plaza.get('observed_at'), 'plaza_url': plaza.get('url'),
         'missing_successful_models': [], 'new_models': watch.get('probes', []),
         'directory_gaps': watch.get('gaps', []), 'counts': {}}
+    if watch.get('plaza_autofill'):
+        result['autofill'] = watch['plaza_autofill']
     if plaza.get('status') != 'collected':
         result['reason'] = plaza.get('reason', 'MODEL_PLAZA_SNAPSHOT_MISSING')
         return result

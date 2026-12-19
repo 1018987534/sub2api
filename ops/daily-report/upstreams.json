@@ -17,5 +17,5 @@
   "session_cache": "device-private-encrypted",
   "snapshot_cache_minutes": 15,
   "late_billing_recheck_days": 1,
-  "model_watch": {"enabled": true, "max_requests_per_day": 20}
+  "model_watch": {"enabled": true, "max_requests_per_day": 20, "plaza_autofill": true}
 }
