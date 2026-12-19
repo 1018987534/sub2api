@@ -36,6 +36,10 @@ def number(value):
     return format(dec(value).normalize(), 'f')
 
 
+def beijing_time(value):
+    return stamp(value).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M:%S') if value else '未记录'
+
+
 def signature(row, local=False):
     if row.get('billing_mode') not in (None, '', 'token') or row.get('image_count'):
         return None
@@ -267,13 +271,16 @@ def catalogue_html(catalogue):
         return body + '<p>模型广场未完成实时读取，不能认定没有漏展示。原因：' + escape(catalogue.get('reason', '待核实')) + '。</p></section>'
     c = catalogue['counts']
     body += '<p>固定窗口成功请求中，<strong>' + str(c['missing_models']) + '个型号未在适用广场价表展示，涉及' + str(c['missing_successful_requests']) + '次成功调用</strong>。</p>'
-    body += '<p>广场读取时间：' + escape(str(catalogue['plaza_checked_at'])) + '。这是当前广场，不是历史广场快照。</p>'
+    body += '<p>广场读取时间：' + escape(beijing_time(catalogue['plaza_checked_at'])) + '（北京时间）。这是当前广场，不是历史广场快照。</p>'
     reasons = {'model_absent': '广场没有此精确型号', 'no_rendered_price_row': '有目录项但没有可展示价行', 'group_offer_missing': '只有其他分组展示价'}
     body += table(['供应商', '未展示型号', '成功次数', '本站分组及次数', '展示差别'],
         [[r['supplier'], r['model'], r['successful_requests'], '、'.join(g + ' ' + str(n) for g, n in r['groups'].items()), reasons[r['reason']]]
          for r in catalogue['missing_successful_models']])
     body += '<p>目录盘点共' + str(c['supplier_group_catalogue_models']) + '个供应商/分组/型号组合。首次盘点无已验账记录或后续新增的待验组合' + str(c['new_supplier_group_models']) + '个，已发起真实测试' + str(c['probed_models']) + '个。首次发现不等于供应商今天刚上新。</p>'
     rows = []; pending = Counter()
+    probe_times = [check['started_at'] for r in catalogue['new_models'] for check in r.get('checks', []) if check.get('started_at')]
+    if probe_times:
+        body += '<p>真实探测时间：' + beijing_time(min(probe_times)) + '—' + beijing_time(max(probe_times)) + '（北京时间）。实验另计，不混进前述历史核账。</p>'
     labels = {'verified': '调用成功且账单精确关联', 'call_failed_billed': '调用未通过但已查到账单', 'call_failed': '调用失败', 'bill_pending': '账单待确认', 'bill_unverified': '未取得精确账单', 'budget_pending': '达到观察额度，等待后续批次', 'billing_paused': '前次账单未核清，暂停后续测试', 'protocol_adapter_required': '协议尚未实测', 'outcome_unknown_no_retry': '结果未知，不重发'}
     for r in catalogue['new_models']:
         if not r.get('checks'):
@@ -290,7 +297,13 @@ def catalogue_html(catalogue):
             note = '；'.join(d['component'] + '：上游' + number(d['supplier']) + '，本站' + number(d['local']) for d in q.get('differences', []))
             if not note: note = '已触发费项一致，其余未知' if q.get('comparison_status') == 'partially_equal' else '按图片计费，不能按Token反推' if q.get('reason') == 'NATIVE_UNIT_PRICE_NOT_TOKEN_PRICE' else '本站分组或适用价仍待核实'
             error = r['checks'][-1].get('error_code')
-            rows.append([r['supplier'], r['model'] + '\n' + str(r.get('group') or r.get('group_id')), labels.get(r['status'], r['status']) + (('：' + str(error)) if error else ''), rate(r.get('measured_rates')), str(q.get('group') or '未核实分组') + '\n' + rate(q.get('rates')), note])
+            supplier_rate = rate(r.get('measured_rates'))
+            local_rate = rate(q.get('rates'))
+            bill = r.get('bill') or {}
+            if bill.get('billing_mode') == 'image' and bill.get('image_count') and bill.get('total_cost') is not None:
+                supplier_rate = number(dec(bill['total_cost']) / dec(bill['image_count'])) + ' / 张'
+                local_rate = '图片单价待核'
+            rows.append([r['supplier'], r['model'] + '\n' + str(r.get('group') or r.get('group_id')), labels.get(r['status'], r['status']) + (('：' + str(error)) if error else ''), supplier_rate, str(q.get('group') or '未核实分组') + '\n' + local_rate, note])
     body += table(['供应商', '实测型号 / 对方分组', '真实调用及账单结果', '上游实测基础单价', '本站分组 / 当前配置单价', '具体差别'], rows) if rows else '<p>本轮尚无真实调用完成的新增型号，不能认定价格已对齐。</p>'
     if pending:
         body += '<p>尚未实测：' + escape('、'.join(s + str(n) + '个组合' for s, n in sorted(pending.items()))) + '。</p>'
