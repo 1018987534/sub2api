@@ -12,6 +12,14 @@ def fixture():
 
 
 class ModelWatchTests(unittest.TestCase):
+    def test_known_bill_does_not_remove_previously_verified_result(self):
+        d,w=fixture();w['catalogue_results']=[{'model':'old-verified','status':'verified'},
+            {'model':'historical','status':'historical_billed'}]
+        r=model_watch.compare(d,w)
+        self.assertEqual(r['counts']['exact_bill_verified_models'],1)
+        self.assertEqual(r['counts']['historical_billed_models'],1)
+        self.assertEqual(r['counts']['catalogue_result_rows'],2)
+
     def test_missing_model_has_exact_count_and_group(self):
         r=model_watch.compare(*fixture());self.assertEqual(r['counts']['missing_models'],1)
         self.assertEqual(r['missing_successful_models'][0]['successful_requests'],1)

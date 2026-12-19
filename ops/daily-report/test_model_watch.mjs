@@ -1,5 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {knownModels,plannedModels,measuredRates,normalizeModels,protocol} from './model_watch.mjs';
+import {catalogueResults,identity as catalogueID} from './model_watch.mjs';
+test('full catalogue retains known bills and previously verified probes without dispatch',()=>{
+ const origin='https://fixture.invalid',id=catalogueID(origin,1,'verified');
+ const dirs=[{origin,group_id:1,models:[{id:'known'},{id:'verified'},{id:'new'}]}];
+ const known=new Set([catalogueID(origin,1,'known'),id]);
+ const rows=catalogueResults(dirs,[],{[id]:{id,model:'verified',status:'verified',checks:[{request_id:'EXACT'}]}},known);
+ assert.equal(rows.length,3);assert.equal(rows.find(x=>x.model==='known').status,'historical_billed');
+ assert.equal(rows.find(x=>x.model==='verified').status,'verified');assert.equal(rows.find(x=>x.model==='new').status,'pending');
+});
 import {buildRequest,parseResult} from './model_probe.mjs';
 import {resolvedFlat,compareQuotes} from './watch_quotes.mjs';
 test('unknown/unused catalogue model has a result; known bill is scoped to supplier/group',()=>{

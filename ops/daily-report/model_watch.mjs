@@ -28,6 +28,15 @@ export function plannedModels(directories,known){
  }
  return [...plan.values()];
 }
+export function catalogueResults(directories,probes=[],previous={},known=new Set()){
+ const pending=new Map(probes.map(r=>[r.id,r]));
+ return plannedModels(directories,new Set()).map(row=>{
+  const saved=pending.get(row.id)??previous[row.id];
+  return saved?{...row,...saved,historical_billed:known.has(row.id)}:
+   {...row,status:known.has(row.id)?'historical_billed':'pending',historical_billed:known.has(row.id),
+    novelty:known.has(row.id)?'previously_observed_billed':'unverified'};
+ });
+}
 export function measuredRates(bill){
  if((bill.billing_mode&&!['token',''].includes(bill.billing_mode))||Number(bill.image_count??0)>0)return null;
  const parts=[['input','input_tokens','input_cost'],['output','output_tokens','output_cost'],['cache_read','cache_read_tokens','cache_read_cost'],['cache_write','cache_creation_tokens','cache_creation_cost']];
@@ -70,7 +79,7 @@ export async function run(input,{vault,execute=false,call=http,store=new Session
  const statePath=join(stateRoot,'verified-probes.json');
  const previous=existsSync(statePath)?JSON.parse(readFileSync(statePath)):{};
  const out={version:1,observed_at:new Date().toISOString(),historical_window:input.window,plaza:{},directories:[],probes:[],gaps:[],limits:{max_requests:Math.min(input.max_requests??20,20),max_output_tokens:128,observed_cost_stop_per_supplier:'0.05',note:'事后停止线，不是供应商硬支出上限；超时或结果未知不重发。'}};
- const checkpoint=()=>save(input.output,out);
+ const checkpoint=()=>{out.catalogue_results=catalogueResults(out.directories,out.probes,previous,new Set(previous.__known_billed??[]));save(input.output,out);};
  try{
   try{out.plaza={status:'collected',observed_at:new Date().toISOString(),url:'https://xiaohondou.com/api/v1/custom-model-plaza',models:unwrap(call('https://xiaohondou.com','/api/v1/custom-model-plaza'))};}
   catch(e){out.plaza={status:'unverified',reason:safeReason(e)};}checkpoint();

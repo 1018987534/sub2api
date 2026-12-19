@@ -28,7 +28,7 @@ def compare(current, watch, suppliers=None):
     result = {'status': 'unverified', 'catalogue_checked_at': watch.get('observed_at'),
         'plaza_checked_at': plaza.get('observed_at'), 'plaza_url': plaza.get('url'),
         'missing_successful_models': [], 'new_models': watch.get('probes', []),
-        'directory_gaps': watch.get('gaps', []), 'counts': {}}
+        'directory_gaps': watch.get('gaps', []), 'catalogue_results': watch.get('catalogue_results', []), 'counts': {}}
     if watch.get('plaza_autofill'):
         result['autofill'] = watch['plaza_autofill']
     if plaza.get('status') != 'collected':
@@ -81,6 +81,8 @@ def compare(current, watch, suppliers=None):
         'missing_successful_requests': sum(r['successful_requests'] for r in grouped.values()),
         'supplier_group_catalogue_models': len(catalogue), 'new_supplier_group_models': len(probes),
         'probed_models': sum(bool(r.get('checks')) for r in probes),
-        'exact_bill_verified_models': sum(r.get('status') == 'verified' for r in probes),
+        'exact_bill_verified_models': sum(r.get('status') == 'verified' for r in watch.get('catalogue_results', probes)),
+        'historical_billed_models': sum(r.get('status') == 'historical_billed' for r in watch.get('catalogue_results', [])),
+        'catalogue_result_rows': len(watch.get('catalogue_results', [])),
         'pending_or_unverified_models': sum(not r.get('comparisons') or any(q.get('comparison_status') != 'equal' for q in r['comparisons']) for r in probes)}
     return result

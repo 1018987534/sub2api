@@ -306,6 +306,8 @@ def catalogue_html(catalogue):
         [[r['supplier'], r['model'], r['successful_requests'], '、'.join(g + ' ' + str(n) for g, n in r['groups'].items()), reasons[r['reason']]]
          for r in catalogue['missing_successful_models']]) if catalogue['missing_successful_models'] else '<p>本次核查的成功调用型号均已展示，没有剩余漏项。</p>'
     body += '<p>目录盘点共' + str(c['supplier_group_catalogue_models']) + '个供应商/分组/型号组合。首次盘点无已验账记录或后续新增的待验组合' + str(c['new_supplier_group_models']) + '个，已发起真实测试' + str(c['probed_models']) + '个。首次发现不等于供应商今天刚上新。</p>'
+    if c.get('catalogue_result_rows'):
+        body += '<p>完整目录保留' + str(c['catalogue_result_rows']) + '行结果：其中' + str(c['exact_bill_verified_models']) + '个已通过真实调用精确验账，另' + str(c.get('historical_billed_models',0)) + '个已有历史账单、但不冒称四项单价均已实测。<a href="model-catalogue.csv">全型号结果附件</a>保留已验、首次盘点、后续新增和待验状态；缓存未触发仍未知。</p>'
     rows = []; pending = Counter()
     probe_times = [check['started_at'] for r in catalogue['new_models'] for check in r.get('checks', []) if check.get('started_at')]
     if probe_times:

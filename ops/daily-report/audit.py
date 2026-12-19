@@ -962,6 +962,11 @@ def execute(args):
             '对方分组':r.get('group') or r.get('group_id'),'状态':r['status'],
             '本次真实请求数':len(r.get('checks',[])),'上游实测基础单价':r.get('measured_rates'),
             '本站配置对照':r.get('comparisons'),'首次发现时间':r.get('first_seen')} for r in watch.get('probes',[])])
+        daily.csv_write(dest/'model-catalogue.csv',[{'供应商':r['supplier'],'型号':r['model'],
+            '对方分组':r.get('group') or r.get('group_id'),'状态':r['status'],
+            '发现类别':r.get('novelty'),'已有历史账单':r.get('historical_billed',False),
+            '已记录真实请求数':len(r.get('checks',[])),'上游实测基础单价':r.get('measured_rates'),
+            '本站配置对照':r.get('comparisons')} for r in watch.get('catalogue_results',[])])
         for name in ("matches", "findings", "providers", "accounts"):
             daily.csv_write(dest / (name + ".csv"), result[name])
         daily.csv_write(dest / "core-errors.csv", errors["error_evidence"])
