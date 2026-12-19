@@ -48,6 +48,31 @@ class PricingBriefTests(unittest.TestCase):
         data=fixture();data[2]['identity']=[]
         self.assertFalse(self.build(data)['price_differences'])
 
+    def test_missing_identity_cannot_render_empty_prices_as_normal(self):
+        data=fixture();data[2].update(identity=[],count_checks=[])
+        result=self.build(data)
+        self.assertEqual(result['unverified'][0]['reason'],'key_identity_unverified')
+        self.assertEqual(result['unverified'][0]['local_rows'],1)
+        text=brief.render(result)
+        self.assertIn('价格核验未完成',text)
+        self.assertNotIn('可对照样本未发现单价差异',text)
+        self.assertNotIn('可对照样本未发现基础费用差异',text)
+
+    def test_verified_identity_without_count_scope_remains_explicit(self):
+        data=fixture();data[2]['count_checks']=[]
+        result=self.build(data)
+        self.assertEqual(result['unverified'][0]['reason'],'bill_scope_unverified')
+        self.assertEqual(result['coverage']['unverified_counts']['bill_scope_unverified'],1)
+
+    def test_routing_threshold_and_counts_are_per_group(self):
+        evidence=[{'outcome':'final_failure','account_id':9,'owner':'upstream','model':'gemini-case',
+                   'code':'STREAM_INCOMPLETE','group_id':gid,'group':str(gid)}
+                  for gid,n in [(127,23),(128,4)] for _ in range(n)]
+        result=self.build(errors={'error_evidence':evidence})
+        self.assertEqual(len(result['routing']),2)
+        self.assertEqual([(r['group_id'],r['final_failure']) for r in result['routing_high']],[(127,23)])
+        self.assertIn('127',brief.render(result))
+
     def test_cross_key_bills_are_not_compared(self):
         data=fixture();data[1]['providers'][0]['rows'][0]['api_key_id']=8
         r=self.build(data)

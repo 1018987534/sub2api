@@ -66,6 +66,14 @@ test('runtime makes real-request-shaped probes and exact bills, never persists c
  const raw=readFileSync(f.input.output,'utf8');assert.ok(!raw.includes('TEST_ONLY_KEY'));assert.ok(!raw.includes('TEST_ONLY_ACCESS'));assert.ok(!raw.includes('TEST_ONLY_ADMIN'));
  }finally{f.cleanup();}
 });
+test('missing identity proof is a directory gap, not checked empty catalogue',async()=>{
+ const f=setup();try{
+  const r=await run({...f.input,identity:[]},f.options);
+  assert.equal(f.calls(),0);assert.equal(r.directories.length,0);
+  assert.ok(r.gaps.some(g=>g.reason==='PRODUCTION_KEY_IDENTITY_UNVERIFIED'&&g.origin===f.input.providers[0].origin));
+  assert.equal(r.status,'checked_with_gaps');
+ }finally{f.cleanup();}
+});
 test('observed-cost stop and daily request budget survive rerun',async()=>{
  const f=setup({cost:'.1'});try{const a=await run(f.input,f.options);assert.equal(f.calls(),1);assert.equal(a.probes.filter(x=>x.status==='budget_pending').length,1);
  await run(f.input,f.options);assert.equal(f.calls(),1);

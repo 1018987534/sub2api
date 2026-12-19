@@ -190,6 +190,25 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
             item['examples'].append({'local': sample(row), 'supplier': sample(other),
                 'local_base': str(token_base(row)), 'supplier_base': str(base), 'base_numeric_difference': str(gap),
                 'association': 'exact_request_id' if linked else 'same_metering_quote_not_exact_request'})
+    # A failed ownership/count prerequisite is missing evidence, not zero
+    # differences. Preserve every in-window token model that was never scoped.
+    checked_ids = {identity[1] for identity in checked}
+    verified_accounts = {entry['account_id'] for entry in proof.get('identity', [])
+                         if entry.get('match') in ('exact_origin_key', 'registered_gateway_key')}
+    account_origins = {a['id']: a.get('base_origin') for a in current.get('accounts', [])}
+    unscoped = 0
+    for row in unique(usage):
+        source = account_origins.get(row.get('account_id'))
+        if source not in supplier_for_origin or row['id'] in checked_ids or not signature(row, True):
+            continue
+        if not stamp(current['start']) <= stamp(row['created_at']) < stamp(current['end']):
+            continue
+        code = 'key_identity_unverified' if row.get('account_id') not in verified_accounts else 'bill_scope_unverified'
+        name = supplier_for_origin[source]
+        key = (name, row.get('model'), code)
+        missing.setdefault(key, {'supplier': name, 'model': row.get('model'), 'reason': code, 'local_ids': set()})['local_ids'].add(row['id'])
+        ambiguous[code] += 1
+        unscoped += 1
     output = []
     for item in findings.values():
         for side in ('local_units', 'supplier_units'):
@@ -227,9 +246,13 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         if row.get('owner') in ('local', 'client') or not supplier:
             if row['outcome'] == 'final_failure': local_failure[row.get('model') or '未知型号'] += 1
             continue
-        key = (supplier, row.get('model') or '未知型号')
+        group_id = row.get('group_id')
+        group = row.get('group') or groups.get(group_id)
+        if group_id is None:
+            group_id = next((gid for gid, name in groups.items() if name == group), None)
+        key = (supplier, row.get('model') or '未知型号', group_id, group)
         item = routing.setdefault(key, {'supplier': supplier, 'model': key[1], 'final_failure': 0,
-            'recovered': 0, 'causes': Counter(), 'samples': []})
+            'group_id': group_id, 'group': group, 'recovered': 0, 'causes': Counter(), 'samples': []})
         item[row['outcome']] += 1
         item['causes'][row['code']] += 1
         if len(item['samples']) < 2:
@@ -245,7 +268,8 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         'local_failures_not_attributed_to_supplier': dict(local_failure),
         'unverified': [{**{k: v for k, v in x.items() if k != 'local_ids'}, 'local_rows': len(x['local_ids'])} for x in missing.values()],
         'coverage': {'local_token_rows_checked': len(checked), 'local_rows_with_unambiguous_quote': len(comparable),
-            'supplier_token_rows_in_verified_scopes': len(upstream_checked), 'unverified_counts': dict(ambiguous)},
+            'supplier_token_rows_in_verified_scopes': len(upstream_checked), 'unverified_counts': dict(ambiguous),
+            'local_token_rows_without_verified_scope': unscoped},
         'scope_note': '覆盖全部已用型号，不依赖旧异常清单；只用已核实来源/Key和同窗口。对照条数不是精确请求配对或实际损失。'}
 
 
@@ -331,7 +355,10 @@ def render(report):
     rows = [[r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), price_text(r['supplier_units']),
              price_text(r['local_units']), str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']), r['reason']]
             for r in report['price_differences']]
-    body += table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], rows) if rows else '<p>可对照样本未发现单价差异。</p>'
+    incomplete = report['coverage'].get('local_token_rows_without_verified_scope', 0)
+    gap_notice = '<p>价格核验未完成：' + str(incomplete) + '条本站记录缺已验证Key身份或可查账单范围；未知不当作正常。</p>' if incomplete else ''
+    body += gap_notice
+    body += table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], rows) if rows else '<p>尚无足够证据判断单价是否一致。</p>' if incomplete else '<p>可对照样本未发现单价差异。</p>'
     for notice in report.get('notices', []):
         body += '<p>' + escape(notice) + '</p>'
     body += '</section><section id="fee"><h2>2. 哪些模型基础费用不同</h2>'
@@ -347,8 +374,9 @@ def render(report):
         note = '候选，输入/缓存分类不同' if r in report['classification_risks'] else '同计量，未精确关联' if not r['exact_request_rows'] else '含精确请求关联'
         rows.append([r['supplier'], r['model'], str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']),
             counts, number(s['supplier_base']), number(s['local_base']), number(s['base_numeric_difference']), note])
+    body += gap_notice
     body += table(['供应商', '模型', '差异本站条数 / 上游对照条数', '代表用量：入 / 出 / 缓读 / 缓写',
-                   '上游基础费', '本站基础费', '本站－上游', '关联程度'], rows) if rows else '<p>可对照样本未发现基础费用差异。</p>'
+                   '上游基础费', '本站基础费', '本站－上游', '关联程度'], rows) if rows else '<p>尚无足够证据判断基础费用是否一致。</p>' if incomplete else '<p>可对照样本未发现基础费用差异。</p>'
     body += '<p>数量已按两侧记录分别去重。多数只证明相同计量下报价不同，不能说已逐笔对应；上游积分与本站coins不自动换汇。</p></section>'
     body += '<section id="routing"><h2>3. 哪些供应商调度错误多</h2>'
     body += '<p>达到门槛的供应商/型号组合' + str(len(report['routing_high'])) + '个；最终失败' + str(sum(r['final_failure'] for r in report['routing_high'])) + '次，重试恢复' + str(sum(r['recovered'] for r in report['routing_high'])) + '次。</p>'
@@ -364,8 +392,9 @@ def render(report):
                '收到空图/拒绝；需核对原始终态，不能仅凭标签判断是供图还是解析问题。' if 'EMPTY_IMAGE_OUTPUT' in codes else
                '型号能力不匹配；换号后恢复的不算最终失败。' if 'MODEL_UNSUPPORTED' in codes else
                '对方服务错误或拒绝；更深原因须按原请求链核验。')
-        rows.append([r['supplier'], r['model'], r['final_failure'], r['recovered'], summary, why])
-    body += table(['供应商', '模型', '最终失败请求', '重试恢复请求', '主要错误及次数', '原因判断'], rows) if rows else '<p>没有最终失败或重试恢复达到20次的供应商型号。</p>'
+        group = str(r.get('group') or '分组未核实') + ((' #' + str(r['group_id'])) if r.get('group_id') is not None else '')
+        rows.append([r['supplier'], r['model'] + '\n' + group, r['final_failure'], r['recovered'], summary, why])
+    body += table(['供应商', '模型 / 本站分组', '最终失败请求', '重试恢复请求', '主要错误及次数', '原因判断'], rows) if rows else '<p>没有最终失败或重试恢复达到20次的供应商型号。</p>'
     body += '<p>按请求去重，失败与恢复分开；只列任一项达到20次的供应商/型号。生图包含在内，不重复相加。权限、余额不足与客户端取消不算供应商故障。</p>'
     if report['local_failures_not_attributed_to_supplier']:
         body += '<p>本站或归属未明的最终失败另计：' + escape('、'.join(k + str(v) + '次' for k, v in sorted(report['local_failures_not_attributed_to_supplier'].items(), key=lambda x: -x[1])[:3])) + '，不强行归给供应商。</p>'

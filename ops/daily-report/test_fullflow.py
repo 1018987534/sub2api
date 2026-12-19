@@ -197,6 +197,12 @@ class FollowthroughTests(unittest.TestCase):
         self.assertEqual(d['accounts'],metadata['accounts'])
         self.assertEqual(d['log_coverage']['status'],'unavailable')
 
+    def test_identity_transport_has_full_snapshot_budget_but_trace_remains_bounded(self):
+        metadata={'accounts':[{'account_id':7}], 'database':{'upstream_request_ids':0}}
+        with patch.object(f,'run_json',return_value=metadata) as stage:
+            f.collect_host(context(),envelope(),Path('/unused'),'unused')
+        self.assertEqual([c.kwargs['timeout'] for c in stage.call_args_list],[1800,300])
+
     def test_failed_live_host_stage_does_not_turn_missing_cache_into_none_crash(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

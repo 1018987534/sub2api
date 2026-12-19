@@ -87,7 +87,7 @@ export async function run(input,{vault,execute=false,call=http,store=new Session
    const items=json('Resolve exact upstream identities for daily catalogue checks',['list','items']);
    for(const provider of input.providers.filter(p=>p.status==='collected')){
     const scope=[...scopes.values()].filter(s=>s.origin===provider.origin&&s.account_ref===provider.account_ref);
-    if(!scope.length)continue;
+    if(!scope.length){out.gaps.push({supplier:provider.name,origin:provider.origin,account_ref:provider.account_ref,reason:'PRODUCTION_KEY_IDENTITY_UNVERIFIED'});checkpoint();continue;}
     const names=[...new Set(items.filter(x=>x.type===1&&!x.deletedDate&&x.login?.uris?.some(v=>{try{return new URL(v.uri).origin===provider.origin;}catch{return false;}})).map(x=>x.login.username))];
     const account=names.find(a=>hash(provider.origin+':'+a).slice(0,16)===provider.account_ref);
     if(!account){out.gaps.push({supplier:provider.name,origin:provider.origin,reason:'EXACT_VAULT_IDENTITY_NOT_FOUND'});checkpoint();continue;}
@@ -159,7 +159,7 @@ export async function run(input,{vault,execute=false,call=http,store=new Session
    daily.costs=Object.fromEntries(costs);daily.stopped=[...stopped];previous.__daily=daily;
    previous[row.id]=row;save(statePath,previous);checkpoint();
   }
-  out.executed_requests=requests;out.daily_requests=daily.requests;out.observed_cost_by_origin=Object.fromEntries(costs);out.status='checked';out.finished_at=new Date().toISOString();checkpoint();return out;
+  out.executed_requests=requests;out.daily_requests=daily.requests;out.observed_cost_by_origin=Object.fromEntries(costs);out.status=out.gaps.length?'checked_with_gaps':'checked';out.finished_at=new Date().toISOString();checkpoint();return out;
  }finally{rmSync(lock,{recursive:true,force:true});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
