@@ -90,6 +90,7 @@ func (s *SQLStore) AddModel(ctx context.Context, c Config) (Config, error) {
 }
 
 func (s *SQLStore) save(ctx context.Context, c Config, addModel bool) (Config, error) {
+	c = c.ForExecution()
 	c.Model = strings.TrimSpace(c.Model)
 	if err := c.Validate(); err != nil {
 		return c, err
@@ -229,14 +230,14 @@ func scanConfig(raw []byte, version int, key ProbeKey) (Config, error) {
 	var c Config
 	err := json.Unmarshal(raw, &c)
 	c.Version, c.GroupID, c.ProbeID = version, key.GroupID, key.ProbeID
-	return c, err
+	return c.ForExecution(), err
 }
 
 func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 	// Usage is persisted asynchronously after the completed response. Wait only
 	// for this exact request/key/group, never guess from recent group traffic.
 	// Every model contributes to the same attributed account protection history.
-	if s.Protect != nil && r.RequestID != "" {
+	if claim.Config.Detector != DetectorDubias && s.Protect != nil && r.RequestID != "" {
 		lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		r.AccountID = s.resolveAccount(lookupCtx, claim.Config, r.RequestID)
 		cancel()
@@ -271,6 +272,11 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 		if err != nil {
 			return err
 		}
+	}
+	// Group sampling is not a single-account verdict.
+	if claim.Config.Detector == DetectorDubias {
+		eligible = false
+		r.AccountID = 0
 	}
 	if eligible && r.AccountID > 0 {
 		// Lock before reading AND writing history. Results from different groups
@@ -393,6 +399,7 @@ func scanRecord(row interface{ Scan(...any) error }) (Record, error) {
 		return Record{}, err
 	}
 	err := json.Unmarshal(raw, &r.Config)
+	r.Fingerprint = DecodeDubias(r.Answer)
 	return r, err
 }
 
@@ -410,7 +417,7 @@ func (s *SQLStore) Timelines(ctx context.Context, configs []Config, since time.T
  FROM unnest($1::bigint[],$2::bigint[],$3::text[]) AS c(group_id,probe_id,model)
  CROSS JOIN LATERAL (
    SELECT id,checked_at,duration_ms,status FROM intelligence_check_runs
-   WHERE group_id=c.group_id AND probe_id=c.probe_id AND checked_at>=$4 AND config_snapshot->>'model'=c.model
+   WHERE group_id=c.group_id AND probe_id=c.probe_id AND checked_at>=$4 AND config_snapshot->>'model'=c.model AND config_snapshot->>'detector'='dubias-v1'
    ORDER BY id DESC LIMIT $5
  ) r ORDER BY c.group_id,c.probe_id,r.id DESC`, pq.Array(groups), pq.Array(probes), pq.Array(models), since, limit)
 	if err != nil {
@@ -476,7 +483,7 @@ func (s *SQLStore) reconcileProtection(ctx context.Context, changedScopesOnly bo
 	}
 	query := `SELECT a.id,r.status,r.config_snapshot FROM accounts a
  JOIN LATERAL (SELECT status,config_snapshot FROM intelligence_check_runs
- WHERE account_id=a.id AND protection_eligible ORDER BY id DESC LIMIT 1) r ON TRUE
+ WHERE account_id=a.id AND protection_eligible AND config_snapshot->>'detector'='dubias-v1' ORDER BY id DESC LIMIT 1) r ON TRUE
  WHERE ((a.temp_unschedulable_until>NOW() AND a.temp_unschedulable_reason LIKE 'intelligence:%')
  OR a.extra->'intelligence_recovery_required'='true'::jsonb)`
 	if changedScopesOnly {

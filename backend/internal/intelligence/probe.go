@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -28,25 +27,11 @@ type HTTPProbe struct {
 	ResolveEndpoint func(context.Context, Config) (string, error)
 	Resolve         CredentialResolver
 	Client          *http.Client
+	LoadDubias      DubiasLoader
 }
 
 func (p *HTTPProbe) Run(parent context.Context, c Config) Record {
-	start := time.Now()
-	r := Record{GroupID: c.GroupID, CheckedAt: start.UTC(), Status: "error"}
-	ctx, cancel := context.WithTimeout(parent, time.Duration(c.TimeoutSeconds)*time.Second)
-	defer cancel()
-	answer, err := p.request(ctx, c, &r)
-	r.DurationMS = time.Since(start).Milliseconds()
-	if err != nil {
-		r.Error = err.Error()
-		return r
-	}
-	r.Answer = answer
-	r.Status = "degraded"
-	if Matches(answer, c) {
-		r.Status = "normal"
-	}
-	return r
+	return RunDubias(parent, c, p.request, p.LoadDubias)
 }
 
 func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (string, error) {
@@ -110,7 +95,7 @@ func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (stri
 // public monitor checks and fixed-account internal recovery checks.
 func ProbeRequest(c Config) (string, []byte, error) {
 	payload := map[string]any{"model": c.Model}
-	prompt := probePrompt(c)
+	prompt := c.Prompt
 	path := "/v1/responses"
 	switch c.Protocol {
 	case "responses":
@@ -130,7 +115,13 @@ func ProbeRequest(c Config) (string, []byte, error) {
 	case "messages":
 		path = "/v1/messages"
 		payload["messages"] = []map[string]string{{"role": "user", "content": prompt}}
-		payload["max_tokens"] = 4096
+		payload["max_tokens"] = 8192
+		if c.ReasoningEffort == "none" {
+			payload["thinking"] = map[string]string{"type": "disabled"}
+		} else {
+			payload["thinking"] = map[string]string{"type": "adaptive"}
+			payload["output_config"] = map[string]string{"effort": c.ReasoningEffort}
+		}
 	default:
 		return "", nil, ErrInvalid
 	}

@@ -25,8 +25,8 @@
    <div class="mt-1 flex justify-between text-[9px] uppercase tracking-widest text-gray-400"><span>PAST</span><span>NOW</span></div>
 
   </div>
-  <section v-if="row.platform === 'openai' || records !== undefined || models?.length" class="intelligence-section mt-4 border-t border-gray-200/70 pt-3 dark:border-dark-700/60" aria-label="降智状态">
-   <h4 class="text-xs font-semibold">降智状态</h4>
+  <section v-if="row.platform === 'openai' || records !== undefined || models?.length" class="intelligence-section mt-4 border-t border-gray-200/70 pt-3 dark:border-dark-700/60" aria-label="指纹检测">
+   <h4 class="text-xs font-semibold">指纹检测</h4>
    <p class="intelligence-caption mb-2 mt-1 text-[10px] leading-[15px] text-gray-500 dark:text-gray-400">{{ INTELLIGENCE_CAPTION }}</p>
    <div class="divide-y divide-gray-200/70 dark:divide-dark-700/60 [&>*+*]:mt-2 [&>*+*]:pt-2">
     <IntelligenceTimelineRow v-if="probeMetadata || !models?.length" :key="'legacy:' + (probeMetadata?.model ?? '')" :probe-id="0" :records="records" :metadata="probeMetadata" :now="now" @open="openRecord" />
@@ -38,7 +38,7 @@
     <div v-if="tooltip" :id="tooltipId" class="timeline-tooltip" role="tooltip" :style="{ left: tooltip.left + 'px', top: tooltip.top + 'px', '--tooltip-x': tooltip.x }">{{ tooltip.text }}</div>
    </Transition>
   </Teleport>
-  <BaseDialog :show="selectedRecord !== null" title="降智检测回答" width="wide" :close-on-click-outside="true" @close="closeRecord">
+  <BaseDialog :show="selectedRecord !== null" title="Dubias 检测详情" width="wide" :close-on-click-outside="true" @close="closeRecord">
    <p v-if="detailLoading" role="status" class="py-8 text-center text-sm text-gray-500">正在读取回答…</p>
    <div v-else-if="detailError" role="alert" class="space-y-3 py-6 text-center text-sm">
     <p class="text-red-600 dark:text-red-400">回答加载失败，请重试。</p>

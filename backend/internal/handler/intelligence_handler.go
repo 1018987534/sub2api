@@ -414,7 +414,7 @@ func (h *IntelligenceHandler) RecordDetail(c *gin.Context) {
 	}
 	response.Success(c, gin.H{
 		"id": record.ID, "group_id": record.GroupID, "status": record.Status,
-		"answer": record.Answer, "model": model, "reasoning_effort": effort,
+		"answer": intelligence.PublicAnswer(record), "model": model, "reasoning_effort": effort,
 	})
 }
 

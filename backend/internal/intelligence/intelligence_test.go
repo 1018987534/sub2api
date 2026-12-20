@@ -19,19 +19,18 @@ func TestIntelligenceDefaultAndValidation(t *testing.T) {
 	require.NoError(t, c.Validate())
 	require.False(t, c.Enabled)
 	require.Equal(t, 10, c.IntervalMinutes)
-	require.Equal(t, "gpt-6-astra", c.Model)
-	require.Contains(t, c.Prompt, "\n")
+	require.Equal(t, "gpt-6.3-astra", c.Model)
+	require.Equal(t, DetectorDubias, c.Detector)
 	for name, mutate := range map[string]func(*Config){
 		"group":               func(c *Config) { c.GroupID = 0 },
 		"enabled without key": func(c *Config) { c.Enabled = true },
 		"interval":            func(c *Config) { c.IntervalMinutes = 0 },
 		"timeout":             func(c *Config) { c.TimeoutSeconds = 901 },
 		"model":               func(c *Config) { c.Model = " " },
-		"prompt bytes":        func(c *Config) { c.Prompt = strings.Repeat("糖", 11000) },
-		"protocol":            func(c *Config) { c.Protocol = "arbitrary-url" },
-		"effort":              func(c *Config) { c.ReasoningEffort = "invalid" },
-		"rule":                func(c *Config) { c.MatchMode = "regex" },
-		"empty keyword":       func(c *Config) { c.Expected = []string{" "} },
+
+		"protocol": func(c *Config) { c.Protocol = "arbitrary-url" },
+		"effort":   func(c *Config) { c.ReasoningEffort = "invalid" },
+		"detector": func(c *Config) { c.Detector = "unsupported" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := DefaultConfig(7)
@@ -39,18 +38,6 @@ func TestIntelligenceDefaultAndValidation(t *testing.T) {
 			require.ErrorIs(t, bad.Validate(), ErrInvalid)
 		})
 	}
-}
-func TestIntelligenceAnswerMatching(t *testing.T) {
-	c := DefaultConfig(1)
-	for _, answer := range []string{"21", " ２１ "} {
-		require.True(t, Matches(answer, c), answer)
-	}
-	for _, answer := range []string{"", "29", "不知道", "根据手感区分", "答案 21", "121", "答案不是21，而是27"} {
-		require.False(t, Matches(answer, c), answer)
-	}
-	c.MatchMode = "exact"
-	require.True(t, Matches(" ２１ ", c))
-	require.False(t, Matches("答案21", c))
 }
 func TestIntelligenceStrictResponseParsing(t *testing.T) {
 	for _, tc := range []struct {
@@ -104,7 +91,7 @@ func TestIntelligenceHTTPProtocolsAndRedaction(t *testing.T) {
 					require.Equal(t, true, body["stream"])
 					require.Equal(t, false, body["store"])
 					require.Equal(t, "high", body["reasoning"].(map[string]any)["effort"])
-					require.Equal(t, "custom prompt", body["input"])
+					require.NotEmpty(t, body["input"])
 					w.Header().Set("Content-Type", "text/event-stream")
 					_, _ = w.Write([]byte("data: " + `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"21 sk-private-probe-key"}]}]}}` + "\n\n"))
 				case "chat_completions":
@@ -119,7 +106,7 @@ func TestIntelligenceHTTPProtocolsAndRedaction(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			p := HTTPProbe{Endpoint: server.URL, Resolve: func(context.Context, Config) (string, error) { return key, nil }}
+			p := HTTPProbe{LoadDubias: fixtureDubiasLoader, Endpoint: server.URL, Resolve: func(context.Context, Config) (string, error) { return key, nil }}
 			c := DefaultConfig(1)
 			c.Protocol = protocol
 			c.Model = "real-model"
@@ -127,11 +114,12 @@ func TestIntelligenceHTTPProtocolsAndRedaction(t *testing.T) {
 			c.Prompt = "custom prompt"
 			c.MatchMode = "contains_any"
 			record := p.Run(context.Background(), c)
-			require.Equal(t, "client:gateway-generated-fixture", record.RequestID)
+			require.Empty(t, record.RequestID)
+			require.Equal(t, "client:gateway-generated-fixture", record.Fingerprint.Samples[0].RequestID)
 			require.Equal(t, "normal", record.Status)
 			require.NotContains(t, record.Answer, key)
 			require.Contains(t, record.Answer, "[REDACTED]")
-			require.EqualValues(t, 1, calls.Load())
+			require.EqualValues(t, 3, calls.Load())
 		})
 	}
 }
@@ -155,15 +143,15 @@ func TestIntelligenceHTTPFailClosedNoRetry(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer s.Close()
-			p := HTTPProbe{Endpoint: s.URL, Resolve: func(context.Context, Config) (string, error) { return "secret-key", nil }}
+			p := HTTPProbe{LoadDubias: fixtureDubiasLoader, Endpoint: s.URL, Resolve: func(context.Context, Config) (string, error) { return "secret-key", nil }}
 			r := p.Run(context.Background(), DefaultConfig(1))
 			require.Equal(t, "error", r.Status)
-			require.Empty(t, r.Answer)
+			require.Equal(t, "sample_failed", r.Fingerprint.Reason)
 			require.NotContains(t, r.Error, "secret")
 			require.EqualValues(t, 1, calls.Load())
 		})
 	}
-	p := HTTPProbe{Endpoint: "http://127.0.0.1:1", Resolve: func(context.Context, Config) (string, error) { return "", nil }}
+	p := HTTPProbe{LoadDubias: fixtureDubiasLoader, Endpoint: "http://127.0.0.1:1", Resolve: func(context.Context, Config) (string, error) { return "", nil }}
 	require.Equal(t, "error", p.Run(context.Background(), DefaultConfig(1)).Status)
 	p.Resolve = func(context.Context, Config) (string, error) { return "", errors.New("secret raw credential failure") }
 	require.NotContains(t, p.Run(context.Background(), DefaultConfig(1)).Error, "secret")
@@ -178,12 +166,12 @@ func TestIntelligenceCancellation(t *testing.T) {
 	}))
 	defer server.Close()
 	defer close(release)
-	p := HTTPProbe{Endpoint: server.URL, Resolve: func(context.Context, Config) (string, error) { return "key", nil }}
+	p := HTTPProbe{LoadDubias: fixtureDubiasLoader, Endpoint: server.URL, Resolve: func(context.Context, Config) (string, error) { return "key", nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	r := p.Run(ctx, DefaultConfig(1))
 	require.Equal(t, "error", r.Status)
-	require.Contains(t, r.Error, "取消")
+	require.Equal(t, "sample_failed", r.Error)
 }
 
 type runnerStore struct {

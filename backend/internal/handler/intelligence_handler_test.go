@@ -226,7 +226,7 @@ func TestIntelligenceRecordDetailReturnsAnswerWithoutTimingOrPrivateFields(t *te
 			require.Equal(t, http.StatusOK, w.Code)
 			var body struct{ Data map[string]any }
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-			require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": status, "answer": "完整回答：21\n保留推导", "model": "saved-model", "reasoning_effort": "high"}, body.Data)
+			require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": status, "answer": "Dubias 指纹检测：无有效结果。", "model": "saved-model", "reasoning_effort": "high"}, body.Data)
 			require.Equal(t, []int64{1}, store.requested)
 			require.Equal(t, int64(42), store.recordID)
 			require.WithinDuration(t, time.Now().Add(-7*24*time.Hour), store.since, 5*time.Second)

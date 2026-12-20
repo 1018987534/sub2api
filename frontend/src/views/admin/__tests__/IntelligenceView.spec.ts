@@ -13,8 +13,8 @@ vi.mock('@/api/intelligence', () => ({
 }))
 const config: IntelligenceConfig = {
   group_id: 1, version: 2, enabled: false, interval_minutes: 10, timeout_seconds: 30,
-  model: 'actual-model', reasoning_effort: 'low', protocol: 'responses', prompt: 'prompt',
-  api_key_id: 12, expected: ['21', '手感'], match_mode: 'contains_any', updated_by: 9
+  model: 'actual-model', reasoning_effort: 'low', protocol: 'responses', prompt: '',
+  api_key_id: 12, detector: 'dubias-v1', expected: [], match_mode: 'exact', updated_by: 9
 }
 const mountView = () => mount(IntelligenceView, { global: { stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' } } } })
 beforeEach(() => {
@@ -107,26 +107,26 @@ describe('intelligence admin', () => {
 
   it('opens global recovery records independently of the selected group and preserves unsaved config', async () => {
     const wrapper = mountView(); await flushPromises()
-    await wrapper.findAll('textarea')[0].setValue('unsaved config')
+    await wrapper.get('input[maxlength="128"]').setValue('unsaved-model')
     await wrapper.get('[role="tab"][aria-selected="false"]').trigger('click'); await flushPromises()
     expect(getIntelligenceRecoveryHistory).toHaveBeenCalledWith(0, expect.any(AbortSignal))
     expect(wrapper.get('[aria-label="恢复检测调度"]').exists()).toBe(true)
     await wrapper.findAll('[role="tab"]').find(b => b.text() === '分组检测')!.trigger('click')
-    expect((wrapper.findAll('textarea')[0].element as HTMLTextAreaElement).value).toBe('unsaved config')
+    expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe('unsaved-model')
     wrapper.unmount()
   })
   it('saves the configured interval and answers', async () => {
     const wrapper = mountView(); await flushPromises()
-    expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('每 1 分钟检测 · 近 60 次 · 仅显示已检测记录')
+    expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('Dubias 三样本指纹检测 · 近 60 次 · 按配置间隔运行')
     expect(wrapper.get('[data-testid="public-model-label"]').text()).toBe('actual-model · low')
-    const textareas = wrapper.findAll('textarea')
-    await textareas[1].setValue('42\nnew')
+    expect(wrapper.findAll('textarea')).toHaveLength(0)
+    expect(wrapper.text()).toContain('Dubias 模型指纹')
     await wrapper.findAll('.config-panel input[type="number"]')[0].setValue(15)
-    expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('每 1 分钟检测 · 近 60 次 · 仅显示已检测记录')
+    expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('Dubias 三样本指纹检测 · 近 60 次 · 按配置间隔运行')
     vi.mocked(saveIntelligenceConfig).mockImplementation(async c => ({ ...c, version: 3 }))
     await wrapper.findAll('button').find(b => b.text() === '保存配置')!.trigger('click')
     await flushPromises()
-    expect(saveIntelligenceConfig).toHaveBeenCalledWith(expect.objectContaining({ interval_minutes: 15, expected: ['42', 'new'], version: 2, model: 'actual-model' }))
+    expect(saveIntelligenceConfig).toHaveBeenCalledWith(expect.objectContaining({ interval_minutes: 15, expected: [], detector: 'dubias-v1', version: 2, model: 'actual-model' }))
     expect(wrapper.text()).toContain('实际运行间隔为 15 分钟')
     wrapper.unmount()
   })
@@ -137,7 +137,7 @@ describe('intelligence admin', () => {
     await wrapper.get('input[maxlength="128"]').setValue('configured-model')
     const effort = wrapper.findAll('select').find(s => s.find('option[value="xhigh"]').exists())!
     await effort.setValue('high')
-    expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('每 1 分钟检测 · 近 60 次 · 仅显示已检测记录')
+    expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('Dubias 三样本指纹检测 · 近 60 次 · 按配置间隔运行')
     expect(wrapper.get('[data-testid="public-model-label"]').text()).toBe('configured-model · high')
     expect((wrapper.findAll('.config-panel input[type="number"]')[0].element as HTMLInputElement).value).toBe('10')
     expect(saveIntelligenceConfig).not.toHaveBeenCalled()
@@ -277,11 +277,11 @@ describe('intelligence admin', () => {
   })
   it('shows conflicts without overwriting the unsaved draft', async () => {
     const wrapper = mountView(); await flushPromises()
-    await wrapper.findAll('textarea')[0].setValue('unsaved prompt')
+    await wrapper.get('input[maxlength="128"]').setValue('unsaved-model')
     vi.mocked(saveIntelligenceConfig).mockRejectedValue({ response: { data: { message: 'configuration changed' } } })
     await wrapper.findAll('button').find(b => b.text() === '保存配置')!.trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('configuration changed')
-    expect(wrapper.findAll('textarea')[0].element.value).toBe('unsaved prompt')
+    expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe('unsaved-model')
     wrapper.unmount()
   })
   it('selects an owned group key and saves its numeric ID without credentials', async () => {
@@ -320,7 +320,7 @@ describe('intelligence admin', () => {
     const wrapper = mountView(); await flushPromises()
     expect((wrapper.get('[data-testid="intelligence-key-picker"]').element as HTMLSelectElement).value).toBe('12')
     expect(wrapper.findAll('button').find(b => b.text() === '立即检测')!.attributes('disabled')).toBeDefined()
-    await wrapper.findAll('textarea')[0].setValue('updated')
+    await wrapper.get('input[maxlength="128"]').setValue('updated-model')
     expect(wrapper.findAll('button').find(b => b.text() === '保存配置')!.attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })

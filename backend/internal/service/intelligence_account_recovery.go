@@ -47,43 +47,39 @@ func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, c
 	if slot.ReleaseFunc != nil {
 		defer slot.ReleaseFunc()
 	}
-	path, body, err := intelligence.ProbeRequest(claim.Config)
-	if err != nil {
-		return r
-	}
-	writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
-	c, _ := gin.CreateTestContext(writer)
-	c.Request, err = http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
-	if err != nil {
-		return r
-	}
-	c.Request.Header.Set("Content-Type", "application/json")
-	SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
-	switch claim.Config.Protocol {
-	case "responses":
-		_, err = s.Forward(ctx, c, account, body)
-	case "chat_completions":
-		_, err = s.ForwardAsChatCompletions(ctx, c, account, body, "", "")
-	case "messages":
-		_, err = s.ForwardAsAnthropic(ctx, c, account, body, "", "")
-	default:
-		return r
-	}
-	r.DurationMS = time.Since(start).Milliseconds()
-	if err != nil || writer.overflow || ctx.Err() != nil || writer.status < 200 || writer.status >= 300 {
-		return r
-	}
-	answer, err := intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), claim.Config.Protocol)
-	if err != nil {
-		return r
-	}
-	r.Status = "degraded"
-	if intelligence.Matches(answer, claim.Config) {
-		r.Status = "normal"
-	}
-	// Deliberately discard the answer and gateway metrics: internal recovery has
-	// no intelligence_check_runs, usage_logs or customer monitor representation.
-	return r
+	// Every sample uses the exact isolated account; no group fallback is possible.
+	result := intelligence.RunDubias(ctx, claim.Config, func(sampleCtx context.Context, config intelligence.Config, _ *intelligence.Record) (string, error) {
+		path, body, err := intelligence.ProbeRequest(config)
+		if err != nil {
+			return "", err
+		}
+		writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
+		c, _ := gin.CreateTestContext(writer)
+		c.Request, err = http.NewRequestWithContext(sampleCtx, http.MethodPost, path, bytes.NewReader(body))
+		if err != nil {
+			return "", err
+		}
+		c.Request.Header.Set("Content-Type", "application/json")
+		SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+		switch config.Protocol {
+		case "responses":
+			_, err = s.Forward(sampleCtx, c, account, body)
+		case "chat_completions":
+			_, err = s.ForwardAsChatCompletions(sampleCtx, c, account, body, "", "")
+		case "messages":
+			_, err = s.ForwardAsAnthropic(sampleCtx, c, account, body, "", "")
+		default:
+			return "", intelligence.ErrInvalid
+		}
+		if err != nil || writer.overflow || sampleCtx.Err() != nil || writer.status < 200 || writer.status >= 300 {
+			return "", errors.New("fixed account sample failed")
+		}
+		return intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
+	}, nil)
+	result.AccountID = claim.AccountID
+	// Recovery history retains status only, never public samples or billing metrics.
+	result.Answer, result.Error, result.Fingerprint = "", "", nil
+	return result
 }
 
 type intelligenceRecoveryWriter struct {

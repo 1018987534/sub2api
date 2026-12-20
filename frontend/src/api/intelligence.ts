@@ -2,6 +2,7 @@ import { apiClient } from './client'
 import { repeatedArrayParamsSerializer } from './channelMonitorV2'
 
 export interface IntelligenceConfig {
+ detector?: 'dubias-v1'
  group_id: number
  probe_id?: number
  version: number
@@ -17,7 +18,18 @@ export interface IntelligenceConfig {
  expected: string[]
  updated_by: number
 }
+export interface DubiasResult {
+ detector: 'dubias-v1'
+ sdk_revision: string
+ data_sha256: string
+ built_at: string
+ expected_model: string
+ reason: string
+ samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string}>
+ analysis?: {probability: number | null; results: Array<{model: string; display_name: string; probability: number | null}>}
+}
 export interface IntelligenceRecord {
+ fingerprint?: DubiasResult
  account_id?: number
  id: number
  group_id: number
