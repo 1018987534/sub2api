@@ -870,7 +870,7 @@ func (r *groupRepository) DeleteAccountGroupsByGroupID(ctx context.Context, grou
 		DELETE FROM account_groups WHERE group_id = $1 RETURNING account_id
 	), released AS (
 		UPDATE accounts SET extra = (COALESCE(extra, '{}'::jsonb)
-			- 'intelligence_pause_until' - 'intelligence_allowed_groups' - 'intelligence_protected_groups')
+			- 'intelligence_recovery_config' - 'intelligence_pause_until' - 'intelligence_allowed_groups' - 'intelligence_protected_groups')
 			|| '{"intelligence_recovery_required":false}'::jsonb, updated_at = NOW()
 		WHERE id IN (SELECT account_id FROM removed) AND deleted_at IS NULL
 		RETURNING id
@@ -1004,7 +1004,7 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 
 	// 3. Delete account_groups join rows.
 	resetRows, err := exec.QueryContext(ctx, `UPDATE accounts SET extra = (COALESCE(extra, '{}'::jsonb)
-		- 'intelligence_pause_until' - 'intelligence_allowed_groups' - 'intelligence_protected_groups')
+		- 'intelligence_recovery_config' - 'intelligence_pause_until' - 'intelligence_allowed_groups' - 'intelligence_protected_groups')
 		|| '{"intelligence_recovery_required":false}'::jsonb, updated_at = NOW()
 		WHERE id IN (SELECT account_id FROM account_groups WHERE group_id = $1) AND deleted_at IS NULL RETURNING id`, id)
 	if err != nil {

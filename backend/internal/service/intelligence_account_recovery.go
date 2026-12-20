@@ -18,6 +18,10 @@ type intelligenceRecoveryContextKey struct{}
 // handlers, but reuses the exact account's authentication, proxy and protocol
 // forwarding. There is no fallback to another account and no latency recording.
 func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, claim *intelligence.RecoveryClaim) intelligence.Record {
+	return s.runIntelligenceRecovery(parent, claim, nil)
+}
+
+func (s *OpenAIGatewayService) runIntelligenceRecovery(parent context.Context, claim *intelligence.RecoveryClaim, loader intelligence.DubiasLoader) intelligence.Record {
 	start := time.Now()
 	r := intelligence.Record{AccountID: claim.AccountID, CheckedAt: start.UTC(), Status: "error"}
 	ctx, cancel := context.WithTimeout(context.WithValue(parent, intelligenceRecoveryContextKey{}, true), time.Duration(claim.Config.TimeoutSeconds)*time.Second)
@@ -47,8 +51,19 @@ func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, c
 	if slot.ReleaseFunc != nil {
 		defer slot.ReleaseFunc()
 	}
+	result := s.runIntelligenceFixedAccount(ctx, cancel, account, claim.Config, loader)
+	result.AccountID = claim.AccountID
+	// Recovery history retains status only, never public samples or billing metrics.
+	result.Answer, result.Error, result.Fingerprint = "", "", nil
+	return result
+}
+
+// The trusted internal marker is a context key, never a client-supplied header.
+// No scheduler or failover loop exists inside the three-sample callback.
+func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, cancel context.CancelFunc, account *Account, config intelligence.Config, loader intelligence.DubiasLoader) intelligence.Record {
 	// Every sample uses the exact isolated account; no group fallback is possible.
-	result := intelligence.RunDubias(ctx, claim.Config, func(sampleCtx context.Context, config intelligence.Config, _ *intelligence.Record) (string, error) {
+	return intelligence.RunDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
+		sample.AccountID = account.ID
 		path, body, err := intelligence.ProbeRequest(config)
 		if err != nil {
 			return "", err
@@ -75,11 +90,7 @@ func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, c
 			return "", errors.New("fixed account sample failed")
 		}
 		return intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
-	}, nil)
-	result.AccountID = claim.AccountID
-	// Recovery history retains status only, never public samples or billing metrics.
-	result.Answer, result.Error, result.Fingerprint = "", "", nil
-	return result
+	}, loader)
 }
 
 type intelligenceRecoveryWriter struct {

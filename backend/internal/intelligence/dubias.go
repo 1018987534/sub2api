@@ -41,6 +41,7 @@ func DubiasModels() []string {
 }
 
 type DubiasSample struct {
+	AccountID     int64  `json:"account_id,omitempty"`
 	Prompt        string `json:"prompt"`
 	Answer        string `json:"answer"`
 	ExpectedCount int    `json:"expected_count"`
@@ -175,7 +176,7 @@ func RunDubias(parent context.Context, c Config, call SampleCall, loader DubiasL
 		sampleConfig.Prompt = challenge.Prompt
 		sampleRecord := Record{}
 		answer, err := call(ctx, sampleConfig, &sampleRecord)
-		result.Samples = append(result.Samples, DubiasSample{Prompt: challenge.Prompt, Answer: answer, ExpectedCount: challenge.ExpectedCount, RequestID: sampleRecord.RequestID})
+		result.Samples = append(result.Samples, DubiasSample{Prompt: challenge.Prompt, Answer: answer, ExpectedCount: challenge.ExpectedCount, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID})
 		if err != nil {
 			return finish("sample_failed")
 		}

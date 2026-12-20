@@ -5,6 +5,7 @@
       <button type="button" class="btn-secondary inline-flex items-center gap-2" :disabled="loading" @click="load()"><Icon name="refresh" size="sm" />刷新</button>
     </header>
     <p v-if="error" role="alert" class="recovery-error">{{ error }}</p>
+    <p class="muted">每个备用账号独立锁定完成 3 次采样。指纹一致才恢复；新保护记录沿用转备用时的模型、档位和协议。首次等待至少 20 分钟，异常或无法判定继续退避复测。</p>
     <h3>当前调度 <span class="muted">{{ queue.length }}</span></h3>
     <div class="recovery-table-scroll">
       <table aria-label="恢复检测调度"><thead><tr><th>被测账号</th><th>状态</th><th>最近检测</th><th>下一次检测</th><th>重试间隔</th></tr></thead>
@@ -56,7 +57,7 @@ async function load(before = 0) {
   } finally { if (current === generation) loading.value = false }
 }
 function formatTime(value: string) { return new Date(value).toLocaleString() }
-function statusLabel(status: string) { return ({ running: '检测中', normal: '正常', degraded: '答案异常', error: '错误' } as Record<string, string>)[status] || status }
+function statusLabel(status: string) { return ({ running: '检测中', normal: '指纹一致', degraded: '指纹不一致', error: '无法判定 / 错误' } as Record<string, string>)[status] || status }
 function outcomeLabel(outcome: string) { return ({ running: '执行中', recovered: '已恢复调度', retry: '继续重试', superseded: '隔离状态已变更', interrupted: '检测中断', recovery_failed: '恢复操作失败' } as Record<string, string>)[outcome] || outcome }
 onMounted(() => {
   void load()

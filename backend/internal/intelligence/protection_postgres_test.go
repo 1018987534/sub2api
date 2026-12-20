@@ -35,6 +35,7 @@ func TestIntelligenceProtectionPostgres(t *testing.T) {
 		return true, nil
 	}}
 	c := DefaultConfig(7)
+	c.Detector = "" // legacy single HTTP request attribution; Dubias uses trusted fixed-account records
 	c.APIKeyID = 9
 	tests := []struct {
 		account int64

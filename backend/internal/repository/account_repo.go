@@ -2235,6 +2235,7 @@ func (r *accountRepository) clearIntelligenceProtectionOnGroupChange(ctx context
 		service.IntelligenceAllowedGroupsExtraKey:    nil,
 		service.IntelligenceRecoveryRequiredExtraKey: false,
 		service.IntelligenceProtectedGroupsExtraKey:  nil,
+		service.IntelligenceRecoveryConfigExtraKey:   nil,
 	})
 }
 

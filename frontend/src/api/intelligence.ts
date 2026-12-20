@@ -25,12 +25,13 @@ export interface DubiasResult {
  built_at: string
  expected_model: string
  reason: string
- samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string}>
+ samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string; account_id?: number}>
  analysis?: {probability: number | null; results: Array<{model: string; display_name: string; probability: number | null}>}
 }
 export interface IntelligenceRecord {
  fingerprint?: DubiasResult
  account_id?: number
+ paused?: boolean
  id: number
  group_id: number
  checked_at: string

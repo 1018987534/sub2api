@@ -1,0 +1,59 @@
+package service
+
+import (
+	"context"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/intelligence"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+)
+
+// RunIntelligenceCheck is an internal control-plane probe, not a public bypass.
+// The caller validates its configured administrator key and group. Selection
+// applies the usual model/group/health rules once, then retains that account's
+// concurrency slot for the complete three-sample fingerprint. A sample failure
+// ends this round; it can never be repaired with a different account's output.
+func (s *OpenAIGatewayService) RunIntelligenceCheck(parent context.Context, config intelligence.Config, group *Group) intelligence.Record {
+	return s.runIntelligenceCheck(parent, config, group, nil)
+}
+
+func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, config intelligence.Config, group *Group, loader intelligence.DubiasLoader) intelligence.Record {
+	start := time.Now()
+	failed := func(reason string) intelligence.Record {
+		return intelligence.Record{GroupID: config.GroupID, CheckedAt: start.UTC(), Status: "error", Error: reason, DurationMS: time.Since(start).Milliseconds()}
+	}
+	if s == nil || group == nil || group.ID != config.GroupID || !IntelligenceProtectionGroupEligible(group) || config.Validate() != nil {
+		return failed("fixed_account_configuration_unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.WithValue(parent, intelligenceRecoveryContextKey{}, true), time.Duration(config.TimeoutSeconds)*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, ctxkey.Group, group)
+	ctx = WithRequestedReasoningEffort(ctx, config.ReasoningEffort)
+	capability := OpenAIEndpointCapabilityResponses
+	if config.Protocol == "chat_completions" {
+		capability = OpenAIEndpointCapabilityChatCompletions
+	}
+	selection, _, err := s.SelectAccountWithSchedulerForCapability(ctx, &config.GroupID, "", "", config.Model, nil, OpenAIUpstreamTransportHTTPSSE, capability, false, false, true)
+	if err != nil || selection == nil || selection.Account == nil {
+		return failed("fixed_account_selection_unavailable")
+	}
+	if selection.ReleaseFunc != nil {
+		defer selection.ReleaseFunc()
+	}
+	if !selection.Acquired {
+		return failed("fixed_account_busy")
+	}
+	admission := ContextWithSelectionProfitGate(ctx, selection)
+	account, vetoed, _ := s.ProfitControlVetoLatest(admission, selection.Account)
+	if vetoed || account == nil {
+		return failed("fixed_account_admission_rejected")
+	}
+	if account.Platform != PlatformOpenAI {
+		return failed("fixed_account_platform_unsupported")
+	}
+	result := s.runIntelligenceFixedAccount(ctx, cancel, account, config, loader)
+	result.AccountID = account.ID
+	result.CheckedAt = start.UTC()
+	result.DurationMS = time.Since(start).Milliseconds()
+	return result
+}

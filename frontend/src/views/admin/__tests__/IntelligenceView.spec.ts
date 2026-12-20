@@ -38,6 +38,23 @@ beforeEach(() => {
   ], page: 1, has_more: false })
 })
 describe('intelligence admin', () => {
+  it('explains fixed-account standby and independent recovery, and shows sample ownership', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 321, group_id: 1, account_id: 77, paused: true, status: 'degraded', duration_ms: 3000,
+      checked_at: '2026-12-20T16:00:00Z', config, fingerprint: {
+        detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'fingerprint_mismatch',
+        samples: [1, 2, 3].map(i => ({ prompt: 'sample ' + i, answer: 'answer', expected_count: 300, account_id: 77 }))
+      }
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    expect(wrapper.text()).toContain('每轮只选一个账号并锁定完成 3 次采样')
+    expect(wrapper.text()).toContain('中途失败不切换其他账号拼样本')
+    expect(wrapper.text()).not.toContain('不会据此自动转备用')
+    await wrapper.get('.history-row').trigger('click')
+    expect(wrapper.text()).toContain('固定被测账号 #77 · 已转备用')
+    expect(wrapper.findAll('details summary').map(e => e.text()).filter(t => t.includes('账号 #77'))).toHaveLength(3)
+    wrapper.unmount()
+  })
   it('loads and saves the global pause threshold independently of group configuration', async () => {
     let threshold = 1
     const configs = await getIntelligenceConfigs()

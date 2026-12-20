@@ -273,11 +273,9 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 			return err
 		}
 	}
-	// Group sampling is not a single-account verdict.
-	if claim.Config.Detector == DetectorDubias {
-		eligible = false
-		r.AccountID = 0
-	}
+	// Dubias control-plane probes select once and hold that account through all
+	// samples. HTTP-only/old pooled rounds have no trusted AccountID and do not
+	// gain attribution from a header or from recent group traffic.
 	if eligible && r.AccountID > 0 {
 		// Lock before reading AND writing history. Results from different groups
 		// must observe each other's committed protection and recovery.

@@ -59,7 +59,7 @@ func TestIntelligenceGroupChangePostgres(t *testing.T) {
 	repo := newAccountRepositoryWithSQL(client, db, nil)
 	groupRepo := newGroupRepositoryWithSQL(client, db)
 	seed := func() {
-		_, err := db.ExecContext(ctx, `UPDATE accounts SET extra='{"intelligence_pause_until":"2030-01-01T00:00:00Z","intelligence_allowed_groups":[103],"intelligence_protected_groups":[5,79,111],"intelligence_recovery_required":true,"unrelated":"keep"}'`)
+		_, err := db.ExecContext(ctx, `UPDATE accounts SET extra='{"intelligence_pause_until":"2030-01-01T00:00:00Z","intelligence_allowed_groups":[103],"intelligence_protected_groups":[5,79,111],"intelligence_recovery_required":true,"intelligence_recovery_config":{"model":"snapshot-fixture"},"unrelated":"keep"}'`)
 		require.NoError(t, err)
 	}
 	check := func(name string, wantRecovery bool) {
@@ -74,6 +74,7 @@ func TestIntelligenceGroupChangePostgres(t *testing.T) {
 			require.Nil(t, extra["intelligence_pause_until"])
 			require.Nil(t, extra["intelligence_allowed_groups"])
 			require.Nil(t, extra["intelligence_protected_groups"])
+			require.Nil(t, extra["intelligence_recovery_config"])
 		}
 	}
 	seed()

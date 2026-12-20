@@ -19,6 +19,10 @@ type Prober interface {
 	Run(context.Context, Config) Record
 }
 
+type ProbeFunc func(context.Context, Config) Record
+
+func (f ProbeFunc) Run(ctx context.Context, c Config) Record { return f(ctx, c) }
+
 // Endpoints are supplied by the host bridge from deployment configuration or
 // administrator-owned routing origins, never from a probe's user input.
 // Redirects remain forbidden so credentials stay on the selected origin.

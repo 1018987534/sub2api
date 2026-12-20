@@ -14,7 +14,7 @@
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div class="min-w-0 flex-1 basis-72">
             <h2 id="pause-threshold-heading" class="text-sm font-semibold">账号自动保护</h2>
-            <p id="pause-threshold-hint" class="preview-note mt-1">历史保护设置保留；Dubias 分组轮次不触发单账号转备用。既有隔离账号仅在固定账号三样本指纹一致后恢复。</p>
+            <p id="pause-threshold-hint" class="preview-note mt-1">每轮只选一个账号并锁定完成 3 次采样。指纹不一致达到门槛后，该账号自动转备用；备用账号固定账号复测，指纹一致后恢复。</p>
           </div>
           <div class="flex flex-wrap items-end gap-2">
             <label class="field w-48">
@@ -59,7 +59,7 @@
                 <span v-if="adding" class="model-option model-option-active">新增模型</span>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
-                <span>每个模型独立检测，结果用于渠道状态展示，不对分组样本作单账号归因。</span>
+                <span>每个模型独立检测；每轮固定一个账号，结果用于账号保护和渠道状态展示。</span>
                 <button v-if="adding" type="button" class="btn-secondary" :disabled="busy" @click="cancelModel">取消添加</button>
                 <button v-else-if="draft.version" type="button" class="text-xs font-medium text-red-600 dark:text-red-400" :disabled="busy" @click="removeModel">{{ deleting ? '移除中…' : '移除模型' }}</button>
               </div>
@@ -94,14 +94,14 @@
                 <p v-if="keysLoading" class="text-xs text-gray-500">正在读取 Key…</p>
                 <p v-else-if="keysError" role="alert" class="text-xs text-red-600">{{ keysError }}，请刷新重试。</p>
                 <p v-else-if="!keyOptions.length" class="text-xs text-amber-600">未找到绑定本分组的 API Key；请先在「API 密钥」创建，再回来刷新。</p>
-                <p class="text-xs text-gray-500">仅列出当前登录管理员名下、绑定本分组的站内 API Key；停用、过期或额度耗尽的 Key 不可选。不显示或复制密钥明文，不是系统管理接口的 Admin API Key。</p>
+                <p class="text-xs text-gray-500">仅列出当前登录管理员名下、绑定本分组的站内 API Key，用于验证检测配置归属；内部检测锁定账号，不经过普通请求换号。停用、过期或额度耗尽的 Key 不可选。不显示或复制密钥明文，不是系统管理接口的 Admin API Key。</p>
               </div>
             </section>
             <section class="form-section" aria-labelledby="answer-heading">
               <h3 id="answer-heading" class="section-heading"><span>03</span>Dubias 模型指纹</h3>
-              <p class="text-sm">每轮自动生成 3 道随机多语言数字题，直接调用当前分组，在本站服务器本地对照固定参考库评分。不调用 AI 评审。</p>
+              <p class="text-sm">每轮按当前分组正常选出一个账号，锁定该账号连续完成 3 道随机多语言数字题，在本站服务器本地对照固定参考库评分。不调用 AI 评审。</p>
               <p class="mt-2 text-xs text-gray-500">完整三样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点，才显示指纹一致或不一致；其余显示无法判定。概率仅适用于参考库内候选，不是模型身份认证或智力结论。</p>
-              <p class="mt-2 text-xs text-amber-600">一次检测消耗 3 次模型请求。分组轮次可能经过不同账号，因此不会据此自动转备用或恢复单个账号；固定账号恢复单独采样。糖果、鹈鹕和关键词判定已移除。</p>
+              <p class="mt-2 text-xs text-amber-600">一次完整检测消耗 3 次模型请求，全程保持同一账号和并发名额。中途失败不切换其他账号拼样本，记为无法判定，不据此转备用或恢复。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
             </section>
             <p class="config-footnote">模型与 reasoning effort 沿用配置。参考库固定版本，未覆盖的型号无法判定；不会猜测型号映射。每次采样不自动重试。保存采用版本号 CAS。</p>
           </div>
@@ -126,10 +126,10 @@
     <BaseDialog :show="!!detail" title="检测详情" width="wide" @close="detail = null">
       <div v-if="detail" class="space-y-4 text-sm">
         <p>{{ statusLabel(detail.status) }} · {{ formatTime(detail.checked_at) }} · {{ detail.duration_ms }}ms · #{{ detail.id }}</p>
-        <p>{{ detail.account_id ? '被测账号 #' + detail.account_id : '未记录被测账号' }}</p>
+        <p>{{ detail.account_id ? '固定被测账号 #' + detail.account_id : '未记录被测账号' }}{{ detail.paused ? ' · 已转备用' : '' }}</p>
         <section v-if="detail.status === 'error'"><h3>检测错误</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ detail.error || '检测失败，未记录错误详情' }}</pre></section>
         <section v-if="detail.answer || detail.status !== 'error'"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
-        <section v-if="detail.fingerprint"><h3>指纹评分</h3><p>{{ detail.fingerprint.reason }} · 参考库 {{ detail.fingerprint.built_at }}</p><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><p>闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p><ul><li v-for="candidate in detail.fingerprint.analysis?.results.slice(0, 5)" :key="candidate.model">{{ candidate.display_name }} · {{ candidate.probability == null ? '未校准' : (candidate.probability * 100).toFixed(1) + '%' }}</li></ul><details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字）</summary><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
+        <section v-if="detail.fingerprint"><h3>指纹评分</h3><p>{{ detail.fingerprint.reason }} · 参考库 {{ detail.fingerprint.built_at }}</p><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><p>闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p><ul><li v-for="candidate in detail.fingerprint.analysis?.results.slice(0, 5)" :key="candidate.model">{{ candidate.display_name }} · {{ candidate.probability == null ? '未校准' : (candidate.probability * 100).toFixed(1) + '%' }}</li></ul><details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · {{ sample.account_id ? '账号 #' + sample.account_id : '历史未记录账号' }}</summary><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
 
 {{ sample.answer }}</pre></details></section>
         <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.detector === 'dubias-v1' ? 'Dubias' : '历史旧方案' }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>
