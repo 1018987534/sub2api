@@ -76,20 +76,49 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 		}
 		c.Request.Header.Set("Content-Type", "application/json")
 		SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+		var forwarded *OpenAIForwardResult
 		switch config.Protocol {
 		case "responses":
-			_, err = s.Forward(sampleCtx, c, account, body)
+			forwarded, err = s.Forward(sampleCtx, c, account, body)
 		case "chat_completions":
-			_, err = s.ForwardAsChatCompletions(sampleCtx, c, account, body, "", "")
+			forwarded, err = s.ForwardAsChatCompletions(sampleCtx, c, account, body, "", "")
 		case "messages":
-			_, err = s.ForwardAsAnthropic(sampleCtx, c, account, body, "", "")
+			forwarded, err = s.ForwardAsAnthropic(sampleCtx, c, account, body, "", "")
 		default:
 			return "", intelligence.ErrInvalid
 		}
-		if err != nil || writer.overflow || sampleCtx.Err() != nil || writer.status < 200 || writer.status >= 300 {
-			return "", errors.New("fixed account sample failed")
+		if forwarded != nil && len(forwarded.RequestID) <= 128 {
+			sample.RequestID = forwarded.RequestID
 		}
-		return intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
+		if writer.overflow {
+			return "", &intelligence.SampleError{Code: "response_too_large"}
+		}
+		if sampleCtx.Err() != nil {
+			return "", sampleCtx.Err()
+		}
+		var failure *UpstreamFailoverError
+		if errors.As(err, &failure) && failure != nil {
+			if id := strings.TrimSpace(failure.ResponseHeaders.Get("x-request-id")); len(id) > 0 && len(id) <= 128 {
+				sample.RequestID = id
+			}
+			if failure.transportOutcomeUnknown {
+				return "", &intelligence.SampleError{Code: "network_error"}
+			}
+			if failure.StatusCode >= 400 {
+				return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: failure.StatusCode}
+			}
+		}
+		if writer.status >= 400 {
+			return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: writer.status}
+		}
+		if err != nil || writer.status < 200 || writer.status >= 300 {
+			return "", &intelligence.SampleError{Code: "request_failed"}
+		}
+		answer, err := intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
+		if err != nil {
+			return "", &intelligence.SampleError{Code: "response_invalid"}
+		}
+		return answer, nil
 	}, loader)
 }
 

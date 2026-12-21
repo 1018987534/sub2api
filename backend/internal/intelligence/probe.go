@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -44,20 +43,20 @@ func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (stri
 		var err error
 		endpoint, err = p.ResolveEndpoint(ctx, c)
 		if err != nil || strings.TrimSpace(endpoint) == "" {
-			return "", errors.New("检测分流入口不可用，请检查公共 API 地址配置")
+			return "", &SampleError{Code: "endpoint_unavailable"}
 		}
 	}
 	key, err := p.Resolve(ctx, c)
 	if err != nil || strings.TrimSpace(key) == "" {
-		return "", errors.New("专用 API Key 不可用、已失效或分组/所有者不匹配")
+		return "", &SampleError{Code: "credential_unavailable"}
 	}
 	path, raw, err := ProbeRequest(c)
 	if err != nil {
-		return "", err
+		return "", &SampleError{Code: "request_invalid"}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+path, bytes.NewReader(raw))
 	if err != nil {
-		return "", errors.New("无法构造检测请求")
+		return "", &SampleError{Code: "request_invalid"}
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
@@ -77,20 +76,20 @@ func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (stri
 	res, err := safeClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", errors.New("检测超时或已取消")
+			return "", ctx.Err()
 		}
-		return "", errors.New("检测网络错误")
+		return "", &SampleError{Code: "network_error"}
 	}
 	defer res.Body.Close()
 	if id := strings.TrimSpace(res.Header.Get("X-Client-Request-ID")); len(id) > 0 && len(id) <= 128 {
 		record.RequestID = "client:" + id
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("检测 HTTP %d", res.StatusCode)
+		return "", &SampleError{Code: "http_error", HTTPStatus: res.StatusCode}
 	}
 	answer, err := ProbeAnswer(res.Body, res.Header.Get("Content-Type"), c.Protocol)
 	if err != nil {
-		return "", errors.New("检测响应不完整、为空或格式无效")
+		return "", &SampleError{Code: "response_invalid"}
 	}
 	return strings.ReplaceAll(answer, key, "[REDACTED]"), nil
 }

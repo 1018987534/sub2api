@@ -25,8 +25,15 @@ export interface DubiasResult {
  built_at: string
  expected_model: string
  reason: string
- samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string; account_id?: number}>
- analysis?: {probability: number | null; results: Array<{model: string; display_name: string; probability: number | null}>}
+ threshold?: number
+ minimum_margin?: number
+ samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string; account_id?: number; error_code?: string; http_status?: number}>
+ analysis?: {
+  probability: number | null
+  used_outputs?: number
+  diagnostics?: Array<{index: number; parsed_numbers: number; minimum_numbers: number; accepted: boolean}>
+  results: Array<{model: string; display_name: string; probability: number | null}>
+ }
 }
 export interface IntelligenceRecord {
  fingerprint?: DubiasResult

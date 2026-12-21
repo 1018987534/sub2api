@@ -43,7 +43,7 @@ func (u *fixedFingerprintUpstream) Do(req *http.Request, proxy string, id int64,
 	if u.failAt == len(u.ids) {
 		code = 500
 	}
-	u.responses = []*http.Response{{StatusCode: code, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"21\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"))}}
+	u.responses = []*http.Response{{StatusCode: code, Header: http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"fixture-sample-request"}}, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"21\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"))}}
 	return u.httpUpstreamRecorder.Do(req, proxy, id, concurrency)
 }
 func (u *fixedFingerprintUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
@@ -79,6 +79,12 @@ func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 				}
 				require.Equal(t, want, r.Status)
 				require.Len(t, upstream.ids, calls)
+				if status == "sample_failed" {
+					require.Equal(t, "sample_failed", r.Error)
+					require.Equal(t, "http_error", r.Fingerprint.Samples[1].ErrorCode)
+					require.Equal(t, 500, r.Fingerprint.Samples[1].HTTPStatus)
+					require.Equal(t, "fixture-sample-request", r.Fingerprint.Samples[1].RequestID)
+				}
 				require.Positive(t, r.AccountID)
 				require.Equal(t, []int64{r.AccountID}, acquired, "acquire once for the complete round")
 				require.Equal(t, []int64{r.AccountID}, released, "release once after all samples, also on error")

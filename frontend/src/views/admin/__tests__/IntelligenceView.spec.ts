@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import IntelligenceView from '../IntelligenceView.vue'
-import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, getIntelligenceRecoveryHistory, getIntelligenceKeyOptions, saveIntelligenceConfig, saveIntelligencePauseThreshold, runIntelligenceCheck, type IntelligenceConfig } from '@/api/intelligence'
+import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, getIntelligenceRecoveryHistory, getIntelligenceKeyOptions, saveIntelligenceConfig, saveIntelligencePauseThreshold, runIntelligenceCheck, type IntelligenceConfig, type IntelligenceRecord } from '@/api/intelligence'
 import { getAll } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 
@@ -38,6 +38,53 @@ beforeEach(() => {
   ], page: 1, has_more: false })
 })
 describe('intelligence admin', () => {
+  it.each([
+    ['low_confidence', '置信度不足：最高概率 83.2%（要求 ≥90.0%）', '领先第二名 68.0 个百分点'],
+    ['insufficient_evidence', '有效样本不足：仅 2/3 份通过解析', '无效：解析到 0 个有效数字，最低要求 176 个'],
+    ['sample_failed', '第 2 次采样失败：调用返回 HTTP 429', '调用返回 HTTP 429'],
+  ])('explains %s using stored evidence in history and detail', async (reason, summary, detailText) => {
+    const record: IntelligenceRecord = {
+      id: 321, group_id: 1, status: 'error', error: reason, duration_ms: 1000, checked_at: '2026-12-21T01:46:18Z',
+      answer: '{"detector":"dubias-v1","reason":"' + reason + '"}',
+      fingerprint: {
+        detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: 'gpt-6.3-astra', reason,
+        threshold: 0.9, minimum_margin: 0.2,
+        samples: [1, 2, 3].slice(0, reason === 'sample_failed' ? 2 : 3).map(index => ({
+          prompt: 'sample ' + index, answer: index === 2 ? '' : '1,2,3', expected_count: 319, account_id: 77,
+          ...(reason === 'sample_failed' && index === 2 ? { error_code: 'http_error', http_status: 429, request_id: 'fixture-request' } : {}),
+        })),
+        ...(reason !== 'sample_failed' ? { analysis: {
+          probability: reason === 'low_confidence' ? 0.831650421 : null, used_outputs: reason === 'low_confidence' ? 3 : 2,
+          results: [{ model: 'gpt-6.3-astra', display_name: 'gpt-6.3-astra', probability: 0.831650421 }, { model: 'gpt-6.2-astra', display_name: 'gpt-6.2-astra', probability: 0.151822255 }],
+          diagnostics: [{ index: 1, accepted: false, parsed_numbers: 0, minimum_numbers: 176 }],
+        } } : {}),
+      },
+    }
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [record], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('.history-row').text()).toContain(summary)
+      expect(wrapper.get('.history-row').text()).not.toContain(reason)
+      await wrapper.get('.history-row').trigger('click')
+      expect(wrapper.findAll('h3').map(heading => heading.text())).toContain('无法判定原因')
+      expect(wrapper.findAll('h3').map(heading => heading.text())).not.toContain('模型答案（原文）')
+      expect(wrapper.text()).toContain(detailText)
+      const raw = wrapper.findAll('details').find(element => element.get('summary').text() === '原始检测数据')!
+      expect(raw.attributes('open')).toBeUndefined()
+      expect(raw.get('pre').text()).toBe(record.answer)
+    } finally { wrapper.unmount() }
+  })
+  it('labels old failed samples without inventing a specific HTTP failure', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 321, group_id: 1, status: 'error', error: 'sample_failed', duration_ms: 1000, checked_at: '2026-12-21T01:46:18Z',
+      fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: 'gpt-6.3-astra', reason: 'sample_failed', samples: [{ prompt: 'fixture', answer: '', expected_count: 300 }] },
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('.history-row').text()).toContain('历史记录未保存具体调用错误')
+      expect(wrapper.get('.history-row').text()).not.toContain('HTTP')
+    } finally { wrapper.unmount() }
+  })
   it('explains fixed-account standby and independent recovery, and shows sample ownership', async () => {
     vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
       id: 321, group_id: 1, account_id: 77, paused: true, status: 'degraded', duration_ms: 3000,

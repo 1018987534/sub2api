@@ -237,6 +237,36 @@ func TestIntelligenceRecordDetailReturnsAnswerWithoutTimingOrPrivateFields(t *te
 	}
 }
 
+func TestIntelligenceRecordDetailHidesDubiasSampleDiagnostics(t *testing.T) {
+	cfg := intelligence.DefaultConfig(1)
+	cfg.Model = "gpt-6.1-sol"
+	store := &intelligenceHistoryStore{record: &intelligence.Record{
+		ID: 42, GroupID: 1, Status: "error", Config: &cfg,
+		Answer: "private-provider sk-secret", Error: "sample_failed",
+		Fingerprint: &intelligence.DubiasResult{Detector: intelligence.DetectorDubias,
+			Samples: []intelligence.DubiasSample{{AccountID: 99, Prompt: "private prompt", Answer: "private answer", RequestID: "private-request", ErrorCode: "http_error", HTTPStatus: 429}},
+		},
+	}}
+	repo := &intelligenceMonitorRepo{cfg: service.ChannelMonitorV2Config{Enabled: true, Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}}}}
+	h := &IntelligenceHandler{store: store, monitor: service.NewChannelMonitorV2Service(repo), access: &channelMonitorV2GroupAuthorizerStub{groups: []service.Group{{ID: 1, Platform: "openai"}}}}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/intelligence-checks/1/records/42", nil)
+	c.Params = gin.Params{{Key: "groupID", Value: "1"}, {Key: "recordID", Value: "42"}}
+	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 99})
+	h.RecordDetail(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	var body struct{ Data map[string]any }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": "error",
+		"model": cfg.Model, "reasoning_effort": cfg.ReasoningEffort,
+		"answer": "Dubias 本地指纹检测：无法判定。三次随机采样；结果只反映参考库内的行为相似度，不是模型身份认证或智力结论。",
+	}, body.Data)
+	for _, private := range []string{"private", "sk-secret", "http_error", "http_status", "account_id", "fingerprint"} {
+		require.NotContains(t, w.Body.String(), private)
+	}
+}
+
 func TestIntelligenceRecordDetailRejectsUnavailableRecordsAndGroups(t *testing.T) {
 	for _, tc := range []struct {
 		name, group, record                    string

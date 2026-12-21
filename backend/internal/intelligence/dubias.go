@@ -25,7 +25,24 @@ const dubiasDataURL = "https://raw.githubusercontent.com/Ikaleio/dubias/" + dubi
 //go:embed dubias_bank.json
 var dubiasBank []byte
 
-// A pinned reference bank is part of the binary. Never infer aliases from names.
+// These aliases describe reference classes, never outgoing request model names.
+// The pinned bank at dubiasRevision explicitly labels this class
+// "gpt-6-astra/6.1-sol"; do not infer additional aliases from display names.
+var dubiasReferenceAliases = []struct{ model, reference string }{
+	{"gpt-6.1-sol", "gpt-6-astra"},
+}
+
+func dubiasReferenceModel(model string) string {
+	model = strings.TrimSpace(model)
+	for _, alias := range dubiasReferenceAliases {
+		if model == alias.model {
+			return alias.reference
+		}
+	}
+	return model
+}
+
+// A pinned reference bank and its reviewed aliases are part of the binary.
 func DubiasModels() []string {
 	var b struct {
 		Models []struct {
@@ -36,6 +53,11 @@ func DubiasModels() []string {
 	ids := make([]string, 0, len(b.Models))
 	for _, m := range b.Models {
 		ids = append(ids, m.ID)
+		for _, alias := range dubiasReferenceAliases {
+			if alias.reference == m.ID {
+				ids = append(ids, alias.model)
+			}
+		}
 	}
 	return ids
 }
@@ -46,6 +68,8 @@ type DubiasSample struct {
 	Answer        string `json:"answer"`
 	ExpectedCount int    `json:"expected_count"`
 	RequestID     string `json:"request_id,omitempty"`
+	ErrorCode     string `json:"error_code,omitempty"`
+	HTTPStatus    int    `json:"http_status,omitempty"`
 }
 
 type DubiasResult struct {
@@ -176,7 +200,11 @@ func RunDubias(parent context.Context, c Config, call SampleCall, loader DubiasL
 		sampleConfig.Prompt = challenge.Prompt
 		sampleRecord := Record{}
 		answer, err := call(ctx, sampleConfig, &sampleRecord)
-		result.Samples = append(result.Samples, DubiasSample{Prompt: challenge.Prompt, Answer: answer, ExpectedCount: challenge.ExpectedCount, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID})
+		sample := DubiasSample{Prompt: challenge.Prompt, Answer: answer, ExpectedCount: challenge.ExpectedCount, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID}
+		if err != nil {
+			sample.ErrorCode, sample.HTTPStatus = sampleFailureDiagnostic(ctx, err)
+		}
+		result.Samples = append(result.Samples, sample)
 		if err != nil {
 			return finish("sample_failed")
 		}
@@ -198,9 +226,10 @@ func DubiasVerdict(expected string, a *lmfpd.Analysis) (string, string) {
 	if a == nil || a.Decision != "scored" || a.UsedOutputs != 3 {
 		return "error", "insufficient_evidence"
 	}
+	referenceModel := dubiasReferenceModel(expected)
 	covered := false
 	for _, candidate := range a.Results {
-		if candidate.Model == strings.TrimSpace(expected) {
+		if candidate.Model == referenceModel {
 			covered = true
 		}
 	}
@@ -213,7 +242,7 @@ func DubiasVerdict(expected string, a *lmfpd.Analysis) (string, string) {
 	if *a.Probability < .90 || *a.Probability-*a.Results[1].Probability < .20 {
 		return "error", "low_confidence"
 	}
-	if a.Prediction == strings.TrimSpace(expected) {
+	if a.Prediction == referenceModel {
 		return "normal", "fingerprint_match"
 	}
 	return "degraded", "fingerprint_mismatch"
