@@ -19,7 +19,7 @@ import (
 
 const (
 	boundRetryUpstream429 = `{"error":{"code":429,"message":"Resource exhausted. Please try again later.","status":"RESOURCE_EXHAUSTED"}}`
-	boundRetryUpstream502 = `{"error":{"code":502,"message":"Upstream service temporarily unavailable","status":"UNAVAILABLE"}}`
+	boundRetryUpstream502 = `{"error":{"code":502,"message":"The service could not complete this request. Please try again later.","status":"UNAVAILABLE"}}`
 )
 
 // boundRetryUpstream 前 failures 次请求返回 failStatus（默认 429），之后返回成功的生成响应。

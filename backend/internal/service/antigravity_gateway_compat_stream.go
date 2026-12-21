@@ -115,6 +115,8 @@ type antigravityCompatScanEvent struct {
 }
 
 type antigravityCompatStreamSession struct {
+	c                           *gin.Context
+	model                       string
 	processor                   *antigravity.StreamingProcessor
 	adapter                     antigravityCompatStreamAdapter
 	writer                      *antigravityClientWriter
@@ -140,6 +142,7 @@ func newAntigravityCompatStreamSession(
 	writer *antigravityClientWriter,
 ) *antigravityCompatStreamSession {
 	return &antigravityCompatStreamSession{
+		model:                       model,
 		processor:                   antigravity.NewStreamingProcessor(model),
 		adapter:                     adapter,
 		writer:                      writer,
@@ -176,6 +179,9 @@ func (s *antigravityCompatStreamSession) finish() (*antigravityStreamResult, err
 	finalEvents, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
+	if s.c != nil && s.usage != nil {
+		UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
+	}
 	if !s.hasMeaningfulData() && !s.writer.Disconnected() {
 		if s.preContentKeepaliveSent {
 			s.adapter.WriteError(s.writer, "empty_stream")
@@ -229,6 +235,11 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	}
 	if event.Message != nil {
 		mergeAnthropicUsage(s.usage, event.Message.Usage)
+	}
+	if s.c != nil && isClaudeModelName(s.model) {
+		if MarkClaudeRefusalPayload(s.c, PlatformAntigravity, []byte(payload), s.usage) {
+			UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
+		}
 	}
 	s.emitOrBuffer(event)
 }
@@ -356,6 +367,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 		c.Status(http.StatusOK)
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
+	session.c = c
 	session.preContentKeepaliveSent = IsResponseCommitted(c) && c.Writer.Written()
 	session.preContentKeepaliveInterval = interval
 	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(resp.Body)

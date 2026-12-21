@@ -66,8 +66,8 @@ func anthropicTooLargeError(c *gin.Context) {
 	c.JSON(http.StatusBadGateway, gin.H{
 		"type": "error",
 		"error": gin.H{
-			"type":    "upstream_error",
-			"message": "Upstream response too large",
+			"type":    "api_error",
+			"message": "Response exceeds the size limit",
 		},
 	})
 }
@@ -76,8 +76,8 @@ func anthropicTooLargeError(c *gin.Context) {
 func openAITooLargeError(c *gin.Context) {
 	c.JSON(http.StatusBadGateway, gin.H{
 		"error": gin.H{
-			"type":    "upstream_error",
-			"message": "Upstream response too large",
+			"type":    "api_error",
+			"message": "Response exceeds the size limit",
 		},
 	})
 }

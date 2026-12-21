@@ -125,7 +125,7 @@ func (h *OpenAIGatewayHandler) prepareResponsesVideoRead(
 	}
 	owner, ownerOK := videoCallerOwner(subject, apiKey)
 	store := h.gatewayService.VideoStore()
-	videoBytes, releaseFileLease, found := store.Acquire(owner, ownerOK, fileID)
+	videoBytes, videoFilename, releaseFileLease, found := store.AcquireWithFilename(owner, ownerOK, fileID)
 	if !found {
 		h.errorResponse(c, http.StatusNotFound, "invalid_request_error", "Video file not found")
 		return true, nil, true
@@ -142,7 +142,7 @@ func (h *OpenAIGatewayHandler) prepareResponsesVideoRead(
 			releaseFileLease()
 		}
 	})
-	ctx := openaivideo.WithFile(c.Request.Context(), fileID, videoBytes)
+	ctx := openaivideo.WithFileWithName(c.Request.Context(), fileID, videoFilename, videoBytes)
 	ctx = openaivideo.WithClientModel(ctx, clientRequestedModel(c, reqModel))
 	if h.securityAuditCoordinator != nil || h.contentModerationService != nil {
 		ctx = openaivideo.WithFrameModerator(ctx, h.buildVideoFrameModerator(c, reqLog, apiKey, subject, reqModel))

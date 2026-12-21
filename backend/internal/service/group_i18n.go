@@ -38,11 +38,12 @@ func normalizeGroupI18n(in GroupI18n) (GroupI18n, error) {
 		seen[locale] = struct{}{}
 		text := in[raw]
 		name := strings.TrimSpace(text.Name)
-		description := strings.TrimSpace(text.Description)
+		// Group descriptions are intentionally not stored in localized copies.
+		description := ""
 		if utf8.RuneCountInString(name) > groupI18nNameMaxRunes {
 			return nil, infraerrors.BadRequest("INVALID_GROUP_I18N", fmt.Sprintf("i18n name for locale %q must be at most %d characters", locale, groupI18nNameMaxRunes))
 		}
-		if name == "" && description == "" {
+		if name == "" {
 			continue
 		}
 		out[locale] = GroupLocaleText{Name: name, Description: description}
@@ -53,12 +54,5 @@ func normalizeGroupI18n(in GroupI18n) (GroupI18n, error) {
 // cloneGroupI18nForDuplicate 复制译文中的描述。名称译文不随复制带走：
 // 副本的 name 已改写，沿用源分组的名称译文会让两个分组在该语言下同名。
 func cloneGroupI18nForDuplicate(in GroupI18n) GroupI18n {
-	out := make(GroupI18n, len(in))
-	for locale, text := range in {
-		if text.Description == "" {
-			continue
-		}
-		out[locale] = GroupLocaleText{Description: text.Description}
-	}
-	return out
+	return make(GroupI18n)
 }

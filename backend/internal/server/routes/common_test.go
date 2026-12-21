@@ -7,6 +7,8 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -66,4 +68,31 @@ func TestGatewayCommonRoutesExcludeControlEndpoints(t *testing.T) {
 	require.False(t, registered[http.MethodGet+" /setup/status"])
 	require.False(t, registered[http.MethodPost+" /api/event_logging/batch"])
 	require.True(t, registered[http.MethodGet+" /health/ready"])
+}
+
+func TestHealthRouteSupportsGetAndHeadWithBootID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	RegisterCommonRoutes(r, nil, nil, nil)
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req := httptest.NewRequest(method, "/health", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, "method=%s", method)
+		require.Equal(t, sysutil.BootID(), rec.Header().Get(sysutil.BootIDHeader), "method=%s", method)
+	}
+
+	drain.Begin()
+	// Drain state cannot be reversed in production, so verify 503 only if drain was not already set;
+	// restore via Begin check. Note: routes package tests do not depend on drain.Draining() == false.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req := httptest.NewRequest(method, "/health", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "draining method=%s", method)
+		require.Equal(t, sysutil.BootID(), rec.Header().Get(sysutil.BootIDHeader), "draining method=%s", method)
+	}
 }

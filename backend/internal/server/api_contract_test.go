@@ -351,7 +351,7 @@ func TestAPIContracts(t *testing.T) {
 					{
 						"id": 10,
 						"name": "Group One",
-						"description": "desc",
+						"description": "",
 						"platform": "anthropic",
 						"rate_multiplier": 1.5,
 						"peak_rate_enabled": false,
@@ -368,6 +368,7 @@ func TestAPIContracts(t *testing.T) {
 						"image_price_1k": null,
 						"image_price_2k": null,
 						"image_price_4k": null,
+						"image_price_8k": null,
 						"video_price_480p": null,
 						"video_price_720p": null,
 						"video_price_1080p": null,

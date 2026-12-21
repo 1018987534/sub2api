@@ -138,13 +138,19 @@ func validateMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	return validateMigrationsForRelease(ctx, db, fsys, false)
 }
 
-// Only this reviewed data cleanup may be delayed until the old process drains.
-// No schema migration, unknown migration or checksum mismatch is skipped.
+// Only these individually reviewed migrations may be deferred until the old
+// process drains. Candidate promotion applies them through the normal runner.
+// No other missing migration or checksum mismatch is skipped.
+var deferredCandidateMigrations = map[string]struct{}{
+	"253_group_image_price_8k.sql":           {},
+	"266_stateless_live_model_following.sql": {},
+}
+
 func validateCandidateMigrations(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	return validateMigrationsForRelease(ctx, db, fsys, true)
 }
 
-func validateMigrationsForRelease(ctx context.Context, db *sql.DB, fsys fs.FS, deferDataCleanup bool) error {
+func validateMigrationsForRelease(ctx context.Context, db *sql.DB, fsys fs.FS, allowDeferredCandidateMigrations bool) error {
 	files, err := fs.Glob(fsys, "*.sql")
 	if err != nil {
 		return fmt.Errorf("list migrations: %w", err)
@@ -165,8 +171,10 @@ func validateMigrationsForRelease(ctx context.Context, db *sql.DB, fsys fs.FS, d
 		var existing string
 		if err := db.QueryRowContext(ctx, "SELECT checksum FROM schema_migrations WHERE filename = $1", name).Scan(&existing); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				if deferDataCleanup && name == "266_stateless_live_model_following.sql" {
-					continue
+				if allowDeferredCandidateMigrations {
+					if _, reviewed := deferredCandidateMigrations[name]; reviewed {
+						continue
+					}
 				}
 				return fmt.Errorf("database schema is behind: migration %s has not been applied by the control instance", name)
 			}

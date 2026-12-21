@@ -2,6 +2,15 @@ package service
 
 import "testing"
 
+func TestAPIKeyAuthSnapshotVersionForCandidate(t *testing.T) {
+	if got := apiKeyAuthSnapshotVersionForCandidate(true); got != apiKeyAuthSnapshotVersion-1 {
+		t.Fatalf("candidate snapshot version = %d, want %d", got, apiKeyAuthSnapshotVersion-1)
+	}
+	if got := apiKeyAuthSnapshotVersionForCandidate(false); got != apiKeyAuthSnapshotVersion {
+		t.Fatalf("promoted snapshot version = %d, want %d", got, apiKeyAuthSnapshotVersion)
+	}
+}
+
 func TestAPIKeyService_RejectsV10AuthSnapshotWithoutModelAllowlist(t *testing.T) {
 	groupID := int64(9)
 	svc := &APIKeyService{}

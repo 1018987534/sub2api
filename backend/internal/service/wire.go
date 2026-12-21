@@ -489,11 +489,17 @@ func ProvideDeferredService(accountRepo AccountRepository, timingWheel *TimingWh
 	return svc
 }
 
+// SkipStartupSlotCleanupEnv is set automatically by the graceful supervisor when
+// spawning a replacement worker while the retiring worker still serves live requests.
+const SkipStartupSlotCleanupEnv = "SUB2API_SKIP_STARTUP_SLOT_CLEANUP"
+
 // ProvideConcurrencyService creates ConcurrencyService and starts slot cleanup worker.
 func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountRepository, cfg *config.Config) *ConcurrencyService {
 	svc := NewConcurrencyService(cache)
 	// A new overlap process must never erase the old process's live leases.
-	if !releasecontrol.Overlap() {
+	skipCleanup := releasecontrol.Overlap() || (cfg != nil && cfg.Gateway.Scheduling.SkipStartupSlotCleanup) ||
+		os.Getenv(SkipStartupSlotCleanupEnv) == "1"
+	if !skipCleanup {
 		if err := svc.CleanupStaleProcessSlots(context.Background()); err != nil {
 			logger.LegacyPrintf("service.concurrency", "Warning: startup cleanup stale process slots failed: %v", err)
 		}
@@ -721,9 +727,12 @@ func ProvideScheduledTestRunnerService(
 	scheduledSvc *ScheduledTestService,
 	accountTestSvc *AccountTestService,
 	rateLimitSvc *RateLimitService,
+	lockCache LeaderLockCache,
+	db *sql.DB,
 	cfg *config.Config,
 ) *ScheduledTestRunnerService {
 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
+	svc.SetLeaderLock(lockCache, db)
 	if controlPlaneEnabled(cfg) {
 		releasecontrol.Start("ProvideScheduledTestRunnerService", svc.Start)
 	}
@@ -775,8 +784,13 @@ func ProvideImageStorageSettingService(
 // ProvideImageTaskService 构造一次性图片任务服务。任务元数据可短暂写入
 // Redis 供浏览器轮询，生成结果只保存在当前进程内，首次取回后短时允许重取，
 // 不写入 Redis 或对象存储。
-func ProvideImageTaskService(store ImageTaskStore, settings *ImageStorageSettingService) *ImageTaskService {
-	return NewImageTaskServiceBrowserMemory(store, defaultImageTaskTTL, defaultImageTaskExecutionTimeout)
+func ProvideImageTaskService(store ImageTaskStore, settings *ImageStorageSettingService, cfg *config.Config) *ImageTaskService {
+	svc := NewImageTaskServiceBrowserMemory(store, defaultImageTaskTTL, defaultImageTaskExecutionTimeout)
+	// The browser buffer retains results for at most one hour, including before the first poll.
+	if cfg != nil && cfg.ImageTaskResultTTLSeconds > 0 && cfg.ImageTaskResultTTLSeconds < int(defaultImageTaskTTL/time.Second) {
+		svc.resultTTL = time.Duration(cfg.ImageTaskResultTTLSeconds) * time.Second
+	}
+	return svc
 }
 
 // ProvideBackupService creates and starts BackupService
@@ -1131,8 +1145,10 @@ func ProvideChannelMonitorRunner(
 	settingService *SettingService,
 	quotaFetcher *ChannelMonitorQuotaFetcher,
 	cfg *config.Config,
+	lockCache LeaderLockCache,
 ) *ChannelMonitorRunner {
 	r := NewChannelMonitorRunner(svc, settingService)
+	r.SetLeaderLock(lockCache)
 	if svc != nil {
 		// Ensure runtime reader is set even if ProvideChannelMonitorService
 		// was constructed without settings (tests / alternate providers).

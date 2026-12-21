@@ -47,6 +47,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/videos/edits":             {"grok_media.go"},
 		"/videos/extensions":        {"grok_media.go"},
 		"/models/*modelAction":      {"gemini_v1beta_handler.go"},
+		"/interactions":             {"gemini_interactions_handler.go"},
 		"/cachedContents":           {"gemini_cached_contents_handler.go"},
 		"/tools/search":             {"deepseek_tools.go"},
 		"/tools/fetch":              {"deepseek_tools.go"},
