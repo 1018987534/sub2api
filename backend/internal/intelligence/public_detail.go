@@ -1,0 +1,185 @@
+package intelligence
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// PublicRecordDetail is an explicit customer DTO. Never embed Record, Config,
+// DubiasResult or an SDK analysis here: they contain private routing identities.
+type PublicRecordDetail struct {
+	ID              int64              `json:"id"`
+	GroupID         int64              `json:"group_id"`
+	Status          string             `json:"status"`
+	Answer          string             `json:"answer"` // Compatibility with already-open monitor pages.
+	Model           string             `json:"model"`
+	ReasoningEffort string             `json:"reasoning_effort"`
+	CheckedAt       time.Time          `json:"checked_at"`
+	DurationMS      int64              `json:"duration_ms"`
+	Protocol        string             `json:"protocol,omitempty"`
+	Fingerprint     *PublicFingerprint `json:"fingerprint,omitempty"`
+}
+
+type PublicFingerprint struct {
+	Message           string         `json:"message"`
+	ReferenceVersion  string         `json:"reference_version,omitempty"`
+	Probability       *float64       `json:"probability"`
+	SecondProbability *float64       `json:"second_probability"`
+	Threshold         *float64       `json:"threshold"`
+	MinimumMargin     *float64       `json:"minimum_margin"`
+	UsedOutputs       *int           `json:"used_outputs"`
+	Samples           []PublicSample `json:"samples"`
+}
+
+type PublicSample struct {
+	ExpectedCount  int    `json:"expected_count"`
+	ParsedNumbers  *int   `json:"parsed_numbers"`
+	MinimumNumbers *int   `json:"minimum_numbers"`
+	Accepted       *bool  `json:"accepted"`
+	Answer         string `json:"answer"`
+	AnswerState    string `json:"answer_state"` // numeric, empty, withheld
+	Message        string `json:"message,omitempty"`
+}
+
+func NewPublicRecordDetail(r Record) PublicRecordDetail {
+	detail := PublicRecordDetail{ID: r.ID, GroupID: r.GroupID, Status: r.Status,
+		Answer: PublicAnswer(r), CheckedAt: r.CheckedAt, DurationMS: r.DurationMS}
+	if r.Config == nil {
+		return detail
+	}
+	// These are the saved request model and effort already shown on the public
+	// timeline, never a predicted model or a reference class/display-name alias.
+	detail.Model, detail.ReasoningEffort = r.Config.Model, r.Config.ReasoningEffort
+	switch r.Config.Protocol {
+	case "responses", "chat_completions", "messages":
+		detail.Protocol = r.Config.Protocol
+	}
+	if r.Config.Detector != DetectorDubias {
+		return detail
+	}
+	result := r.Fingerprint
+	if result == nil {
+		result = DecodeDubias(r.Answer)
+	}
+	if result == nil || result.Detector != DetectorDubias {
+		return detail
+	}
+	f := &PublicFingerprint{Message: publicFingerprintMessage(result.Reason), Samples: []PublicSample{}}
+	if version, err := time.Parse(time.RFC3339Nano, result.BuiltAt); err == nil {
+		f.ReferenceVersion = version.UTC().Format(time.RFC3339Nano)
+	}
+	if result.Threshold > 0 {
+		f.Threshold = publicProbability(result.Threshold)
+	}
+	if result.Margin > 0 {
+		f.MinimumMargin = publicProbability(result.Margin)
+	}
+	a := result.Analysis
+	if a != nil {
+		if a.UsedOutputs >= 0 && a.UsedOutputs <= 3 {
+			used := a.UsedOutputs
+			f.UsedOutputs = &used
+		}
+		if a.Decision == "scored" && a.ProbabilityStatus == "reference_calibrated" && a.ProbabilityScope != nil && *a.ProbabilityScope == "reference-closed-set" {
+			if a.Probability != nil {
+				f.Probability = publicProbability(*a.Probability)
+			}
+			if len(a.Results) > 1 && a.Results[1].Probability != nil {
+				f.SecondProbability = publicProbability(*a.Results[1].Probability)
+			}
+		}
+	}
+	for index, sample := range result.Samples {
+		if index == 3 {
+			break
+		}
+		s := PublicSample{ExpectedCount: sample.ExpectedCount}
+		// The pinned challenge generator only requests 292..332 numbers. Do not
+		// turn unexpected stored fields into customer text or large allocations.
+		if s.ExpectedCount < 292 || s.ExpectedCount > 332 {
+			s.ExpectedCount = 0
+		}
+		s.Answer, s.AnswerState = publicNumericAnswer(sample.Answer)
+		if sample.ErrorCode != "" {
+			s.Message = "本次采样未完成，未取得可评分回答。"
+		}
+		if a != nil {
+			for _, d := range a.Diagnostics {
+				if d.Index == index {
+					if d.ParsedNumbers >= 0 && d.MinimumNumbers >= 0 {
+						parsed, minimum, accepted := d.ParsedNumbers, d.MinimumNumbers, d.Accepted
+						s.ParsedNumbers, s.MinimumNumbers, s.Accepted = &parsed, &minimum, &accepted
+					}
+					break
+				}
+			}
+		}
+		f.Samples = append(f.Samples, s)
+	}
+	detail.Fingerprint = f
+	return detail
+}
+
+func publicProbability(value float64) *float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1 {
+		return nil
+	}
+	return &value
+}
+
+// Only small integers and reviewed separators can cross this boundary. Do not
+// extract numbers out of arbitrary text: it can contain addresses or identities.
+// Normalizing separators also prevents markup, control sequences and hidden text.
+func publicNumericAnswer(answer string) (string, string) {
+	if strings.TrimSpace(answer) == "" {
+		return "", "empty"
+	}
+	if len(answer) > 16000 {
+		return "", "withheld"
+	}
+	for _, r := range answer {
+		if (r < '0' || r > '9') && !strings.ContainsRune(",;[] \t\n\r，、；", r) {
+			return "", "withheld"
+		}
+	}
+	tokens := strings.FieldsFunc(answer, func(r rune) bool { return r < '0' || r > '9' })
+	if len(tokens) == 0 || len(tokens) > 2000 {
+		return "", "withheld"
+	}
+	numbers := make([]string, len(tokens))
+	for i, token := range tokens {
+		v, err := strconv.Atoi(token)
+		if err != nil || len(token) > 3 || v < 1 || v > 355 {
+			return "", "withheld"
+		}
+		numbers[i] = strconv.Itoa(v)
+	}
+	return strings.Join(numbers, ", "), "numeric"
+}
+
+func publicFingerprintMessage(reason string) string {
+	switch reason {
+	case "fingerprint_match":
+		return "与配置型号的参考指纹类别一致。"
+	case "fingerprint_mismatch":
+		return "与配置型号的参考指纹类别不一致。"
+	case "insufficient_evidence":
+		return "样本未满足完整评分条件；需要三份有效且可评分的样本。"
+	case "low_confidence":
+		return "概率或领先幅度未达到判定门槛。"
+	case "model_not_in_reference":
+		return "检测型号未被当前参考库覆盖，无法判定。"
+	case "uncalibrated":
+		return "评分未完成概率校准，无法判定。"
+	case "sample_failed":
+		return "采样未完成，本轮无法判定。"
+	case "cancelled_or_timeout":
+		return "本轮检测已取消或超时。"
+	case "reference_unavailable", "challenge_failed", "analysis_failed":
+		return "本轮未能完成指纹评分。"
+	default:
+		return "本轮未取得可判定结果。"
+	}
+}

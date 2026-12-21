@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import IntelligenceRecordEvidence from '../IntelligenceRecordEvidence.vue'
+import type { IntelligenceRecordDetail, PublicFingerprintDetail } from '@/api/intelligence'
+
+const fingerprint: PublicFingerprintDetail = {
+  message: '与配置型号的参考指纹类别一致。',
+  reference_version: '2026-12-18T17:45:14.81Z',
+  probability: .999, second_probability: .0005, threshold: .9, minimum_margin: .2, used_outputs: 3,
+  samples: [
+    { expected_count: 315, parsed_numbers: 315, minimum_numbers: 174, accepted: true, answer: '355, 1, 23, 23', answer_state: 'numeric' },
+    { expected_count: 316, parsed_numbers: 316, minimum_numbers: 174, accepted: true, answer: '17, 44, 8', answer_state: 'numeric' },
+    { expected_count: 307, parsed_numbers: 307, minimum_numbers: 169, accepted: true, answer: '99, 2, 35', answer_state: 'numeric' },
+  ]
+}
+const detail: IntelligenceRecordDetail = {
+  id: 42, group_id: 103, status: 'normal', answer: 'summary', model: 'gpt-6.1-sol', reasoning_effort: 'low',
+  checked_at: '2026-12-21T09:16:43Z', duration_ms: 96987, protocol: 'responses', fingerprint
+}
+
+describe('public fingerprint evidence', () => {
+  it('shows score, thresholds, limitations and all three number samples immediately', () => {
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail } })
+    expect(wrapper.text()).toContain('指纹一致')
+    expect(wrapper.text()).toContain('gpt-6.1-sol · low')
+    expect(wrapper.text()).toContain('97.0 秒')
+    expect(wrapper.text()).toContain('99.9%')
+    expect(wrapper.text()).toContain('0.1%')
+    expect(wrapper.text()).toContain('99.9 个百分点')
+    expect(wrapper.text()).toContain('≥90.0%')
+    expect(wrapper.text()).toContain('≥20.0 个百分点')
+    expect(wrapper.text()).toContain('2026-12-18T17:45:14.81Z')
+    expect(wrapper.text()).toContain('不是模型身份认证或智力结论')
+    expect(wrapper.text()).toContain('无法区分其中的具体型号')
+    expect(wrapper.text()).toContain('中文说明')
+    expect(wrapper.findAll('details[open]')).toHaveLength(3)
+    expect(wrapper.findAll('pre').map(item => item.text())).toEqual(fingerprint.samples.map(item => item.answer))
+    expect(wrapper.text()).toContain('解析到 315 个有效数字，最低要求 174 个')
+  })
+
+  it('explains inconclusive samples without showing withheld text or inventing a score', () => {
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, status: 'error', fingerprint: {
+      ...fingerprint, message: '样本未满足完整评分条件。', probability: null, second_probability: null, used_outputs: 0,
+      samples: [
+        { expected_count: 315, parsed_numbers: 3, minimum_numbers: 174, accepted: false, answer: 'private text', answer_state: 'withheld' },
+        { expected_count: 316, parsed_numbers: null, minimum_numbers: null, accepted: null, answer: '', answer_state: 'empty', message: '本次采样未完成。' },
+      ]
+    } } } })
+    expect(wrapper.text()).toContain('无法判定 / 错误')
+    expect(wrapper.text()).toContain('0 / 3')
+    expect(wrapper.text()).toContain('已采样 2 / 3')
+    expect(wrapper.text()).toContain('未评分')
+    expect(wrapper.text()).toContain('无效：解析到 3')
+    expect(wrapper.text()).toContain('不符合展示格式')
+    expect(wrapper.text()).toContain('本次采样未返回数字回答')
+    expect(wrapper.text()).toContain('本次未保存解析详情')
+    expect(wrapper.text()).not.toContain('private')
+    expect(wrapper.findAll('pre')).toHaveLength(0)
+  })
+
+  it('supports empty, legacy and rolling upgrade responses as escaped text', () => {
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, fingerprint: { ...fingerprint, samples: [], used_outputs: null } } } })
+    expect(wrapper.text()).toContain('尚未取得采样数据')
+    const legacy = mount(IntelligenceRecordEvidence, { props: { detail: { id: 1, group_id: 1, status: 'error', answer: '<img src=x onerror=alert(1)>', model: 'saved-model', reasoning_effort: 'low' } } })
+    expect(legacy.text()).toContain('<img src=x onerror=alert(1)>')
+    expect(legacy.find('img').exists()).toBe(false)
+    expect(legacy.text()).not.toContain('Invalid Date')
+    expect(legacy.find('[aria-label="指纹评分"]').exists()).toBe(false)
+  })
+})

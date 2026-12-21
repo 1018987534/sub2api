@@ -203,8 +203,8 @@ func TestIntelligenceRejectsInvalidGroupAndCursor(t *testing.T) {
 	}
 }
 
-func TestIntelligenceRecordDetailReturnsAnswerWithoutTimingOrPrivateFields(t *testing.T) {
-	for _, status := range []string{"normal", "degraded"} {
+func TestIntelligenceRecordDetailReturnsSavedMetadataWithoutPrivateFields(t *testing.T) {
+	for _, status := range []string{"normal", "degraded", "error"} {
 		t.Run(status, func(t *testing.T) {
 			cfg := intelligence.DefaultConfig(1)
 			cfg.ProbeID = 17
@@ -226,25 +226,26 @@ func TestIntelligenceRecordDetailReturnsAnswerWithoutTimingOrPrivateFields(t *te
 			require.Equal(t, http.StatusOK, w.Code)
 			var body struct{ Data map[string]any }
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-			require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": status, "answer": "Dubias 指纹检测：无有效结果。", "model": "saved-model", "reasoning_effort": "high"}, body.Data)
+			require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": status, "answer": "Dubias 指纹检测：无有效结果。", "model": "saved-model", "reasoning_effort": "high",
+				"checked_at": store.record.CheckedAt.Format(time.RFC3339Nano), "duration_ms": float64(12345), "protocol": "responses"}, body.Data)
 			require.Equal(t, []int64{1}, store.requested)
 			require.Equal(t, int64(42), store.recordID)
 			require.WithinDuration(t, time.Now().Add(-7*24*time.Hour), store.since, 5*time.Second)
-			for _, private := range []string{"checked_at", "duration_ms", "private", "account_id", "paused", "api_key_id", "updated_by", "config"} {
+			for _, private := range []string{"private", "account_id", "paused", "api_key_id", "updated_by", "config"} {
 				require.NotContains(t, w.Body.String(), private)
 			}
 		})
 	}
 }
 
-func TestIntelligenceRecordDetailHidesDubiasSampleDiagnostics(t *testing.T) {
+func TestIntelligenceRecordDetailReturnsReviewedSampleEvidence(t *testing.T) {
 	cfg := intelligence.DefaultConfig(1)
 	cfg.Model = "gpt-6.1-sol"
 	store := &intelligenceHistoryStore{record: &intelligence.Record{
-		ID: 42, GroupID: 1, Status: "error", Config: &cfg,
+		ID: 42, GroupID: 1, Status: "error", Config: &cfg, CheckedAt: time.Now(), DurationMS: 12345,
 		Answer: "private-provider sk-secret", Error: "sample_failed",
 		Fingerprint: &intelligence.DubiasResult{Detector: intelligence.DetectorDubias,
-			Samples: []intelligence.DubiasSample{{AccountID: 99, Prompt: "private prompt", Answer: "private answer", RequestID: "private-request", ErrorCode: "http_error", HTTPStatus: 429}},
+			Reason: "sample_failed", Samples: []intelligence.DubiasSample{{AccountID: 99, Prompt: "private prompt", Answer: "private answer", ExpectedCount: 315, RequestID: "private-request", ErrorCode: "http_error", HTTPStatus: 429}},
 		},
 	}}
 	repo := &intelligenceMonitorRepo{cfg: service.ChannelMonitorV2Config{Enabled: true, Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}}}}
@@ -258,13 +259,31 @@ func TestIntelligenceRecordDetailHidesDubiasSampleDiagnostics(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	var body struct{ Data map[string]any }
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": "error",
-		"model": cfg.Model, "reasoning_effort": cfg.ReasoningEffort,
-		"answer": "Dubias 本地指纹检测：无法判定。三次随机采样；结果只反映参考库内的行为相似度，不是模型身份认证或智力结论。",
-	}, body.Data)
-	for _, private := range []string{"private", "sk-secret", "http_error", "http_status", "account_id", "fingerprint"} {
+	require.ElementsMatch(t, []string{"id", "group_id", "status", "model", "reasoning_effort", "answer", "checked_at", "duration_ms", "protocol", "fingerprint"}, mapKeys(body.Data))
+	require.Equal(t, "error", body.Data["status"])
+	require.Equal(t, cfg.Model, body.Data["model"])
+	fingerprint, ok := body.Data["fingerprint"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "采样未完成，本轮无法判定。", fingerprint["message"])
+	samples, ok := fingerprint["samples"].([]any)
+	require.True(t, ok)
+	require.Len(t, samples, 1)
+	sample, ok := samples[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "withheld", sample["answer_state"])
+	require.Equal(t, "本次采样未完成，未取得可评分回答。", sample["message"])
+	require.Equal(t, float64(315), sample["expected_count"])
+	for _, private := range []string{"private", "sk-secret", "http_error", "http_status", "account_id", "request_id", "prompt", "config", "sdk_revision", "data_sha256", "expected_model", "results"} {
 		require.NotContains(t, w.Body.String(), private)
 	}
+}
+
+func mapKeys(value map[string]any) []string {
+	keys := make([]string, 0, len(value))
+	for key := range value {
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 func TestIntelligenceRecordDetailRejectsUnavailableRecordsAndGroups(t *testing.T) {

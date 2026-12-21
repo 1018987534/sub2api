@@ -71,6 +71,29 @@ export interface IntelligenceRecordDetail {
  answer: string
  model: string
  reasoning_effort: string
+ checked_at?: string
+ duration_ms?: number
+ protocol?: IntelligenceConfig['protocol']
+ fingerprint?: PublicFingerprintDetail
+}
+// This customer DTO deliberately does not reuse the administrator DubiasResult.
+export interface PublicFingerprintDetail {
+ message: string
+ reference_version?: string
+ probability: number | null
+ second_probability: number | null
+ threshold: number | null
+ minimum_margin: number | null
+ used_outputs: number | null
+ samples: Array<{
+  expected_count: number
+  parsed_numbers: number | null
+  minimum_numbers: number | null
+  accepted: boolean | null
+  answer: string
+  answer_state: 'numeric' | 'empty' | 'withheld'
+  message?: string
+ }>
 }
 export async function getIntelligenceRecordDetail(groupId: number, recordId: number, signal?: AbortSignal) {
  return (await apiClient.get<IntelligenceRecordDetail>(

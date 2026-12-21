@@ -387,8 +387,8 @@ func (h *IntelligenceHandler) statusGroupScope(c *gin.Context, userID int64) (ma
 	return allowed, true
 }
 
-// RecordDetail returns only the requested answer and its saved display metadata.
-// Request timing, credentials, account identity and recovery details stay private.
+// RecordDetail returns reviewed evidence for one visible record. Private routing
+// identities, reference aliases and untrusted model text never enter this DTO.
 func (h *IntelligenceHandler) RecordDetail(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
@@ -421,14 +421,7 @@ func (h *IntelligenceHandler) RecordDetail(c *gin.Context) {
 		response.InternalError(c, "无法读取检测回答")
 		return
 	}
-	model, effort := "", ""
-	if record.Config != nil {
-		model, effort = record.Config.Model, record.Config.ReasoningEffort
-	}
-	response.Success(c, gin.H{
-		"id": record.ID, "group_id": record.GroupID, "status": record.Status,
-		"answer": intelligence.PublicAnswer(record), "model": model, "reasoning_effort": effort,
-	})
+	response.Success(c, intelligence.NewPublicRecordDetail(record))
 }
 
 type intelligenceDisplayMetadata struct {
