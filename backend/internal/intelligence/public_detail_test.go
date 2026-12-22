@@ -144,3 +144,57 @@ func TestPublicNumericAnswer(t *testing.T) {
 		require.Equal(t, tc.state, state)
 	}
 }
+
+func TestPublicCandidatesPreserveSavedRankingBelowVerdictThreshold(t *testing.T) {
+	r := publicDetailFixture()
+	r.Status, r.Fingerprint.Reason = "error", "low_confidence"
+	values := []float64{.8714, .1236, .0034, .001, .0004, .0002}
+	a := r.Fingerprint.Analysis
+	a.Probability, a.Results = &values[0], nil
+	for i, id := range []string{"gpt-6.2-astra", "gpt-6-astra", "gpt-6.3-astra", "gpt-5.5", "gpt-4o", "gpt-5.4"} {
+		a.Results = append(a.Results, lmfpd.AnalysisResult{
+			Model: id, DisplayName: "private-name", Family: "private-family", Probability: &values[i],
+		})
+	}
+	raw, err := json.Marshal(r.Fingerprint)
+	require.NoError(t, err)
+	r.Answer, r.Fingerprint = string(raw), nil
+	d := NewPublicRecordDetail(r)
+	require.Equal(t, "error", d.Status)
+	require.Equal(t, "gpt-6.1-sol", d.Model, "request model is independent of the prediction")
+	require.Len(t, d.Fingerprint.Candidates, 5)
+	for i, name := range []string{"gpt-6.2-astra", "gpt-6-astra/6.1-sol", "gpt-6.3-astra", "gpt-5.5", "gpt-4o"} {
+		candidate := d.Fingerprint.Candidates[i]
+		require.Equal(t, name, candidate.DisplayName)
+		require.Equal(t, values[i], *candidate.Probability)
+	}
+	data, err := json.Marshal(d)
+	require.NoError(t, err)
+	for _, private := range []string{"private", "gpt-5.4", "family", "prediction", "results", "account_id", "request_id"} {
+		require.NotContains(t, string(data), private)
+	}
+	var decoded struct {
+		Fingerprint struct{ Candidates []map[string]any }
+	}
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Len(t, decoded.Fingerprint.Candidates, 5)
+	require.Equal(t, map[string]any{"display_name": "gpt-6.2-astra", "probability": values[0]}, decoded.Fingerprint.Candidates[0])
+}
+
+func TestPublicCandidatesRejectUnknownLabelsAndInvalidScores(t *testing.T) {
+	r := publicDetailFixture()
+	a := r.Fingerprint.Analysis
+	a.Results[0].Model = "gpt-6.3-astra"
+	a.Results[1].Model = "private-model"
+	a.Results = append(a.Results, lmfpd.AnalysisResult{Model: "gpt-4o", Probability: a.Probability})
+	require.Len(t, NewPublicRecordDetail(r).Fingerprint.Candidates, 1, "do not re-rank after an unknown model")
+	a.Results[0].Probability = nil
+	require.Nil(t, NewPublicRecordDetail(r).Fingerprint.Candidates[0].Probability)
+	for _, invalid := range []float64{math.NaN(), math.Inf(1), -.01, 1.01} {
+		a.Results[0].Probability = &invalid
+		require.Nil(t, NewPublicRecordDetail(r).Fingerprint.Candidates[0].Probability)
+	}
+	a.Results[0].Probability = a.Probability
+	a.ProbabilityStatus = "unavailable"
+	require.Empty(t, NewPublicRecordDetail(r).Fingerprint.Candidates)
+}

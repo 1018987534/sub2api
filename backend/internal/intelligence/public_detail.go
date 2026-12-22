@@ -1,6 +1,7 @@
 package intelligence
 
 import (
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -22,15 +23,40 @@ type PublicRecordDetail struct {
 	Fingerprint     *PublicFingerprint `json:"fingerprint,omitempty"`
 }
 
+// Use only labels from the reviewed, embedded reference bank. A stored result
+// can contain arbitrary display names, family metadata or private model IDs.
+var publicCandidateNames = func() map[string]string {
+	var bank struct {
+		Models []struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(dubiasBank, &bank) != nil {
+		return nil
+	}
+	names := make(map[string]string, len(bank.Models))
+	for _, model := range bank.Models {
+		names[model.ID] = model.DisplayName
+	}
+	return names
+}()
+
+type PublicCandidate struct {
+	DisplayName string   `json:"display_name"`
+	Probability *float64 `json:"probability"`
+}
+
 type PublicFingerprint struct {
-	Message           string         `json:"message"`
-	ReferenceVersion  string         `json:"reference_version,omitempty"`
-	Probability       *float64       `json:"probability"`
-	SecondProbability *float64       `json:"second_probability"`
-	Threshold         *float64       `json:"threshold"`
-	MinimumMargin     *float64       `json:"minimum_margin"`
-	UsedOutputs       *int           `json:"used_outputs"`
-	Samples           []PublicSample `json:"samples"`
+	Candidates        []PublicCandidate `json:"candidates,omitempty"`
+	Message           string            `json:"message"`
+	ReferenceVersion  string            `json:"reference_version,omitempty"`
+	Probability       *float64          `json:"probability"`
+	SecondProbability *float64          `json:"second_probability"`
+	Threshold         *float64          `json:"threshold"`
+	MinimumMargin     *float64          `json:"minimum_margin"`
+	UsedOutputs       *int              `json:"used_outputs"`
+	Samples           []PublicSample    `json:"samples"`
 }
 
 type PublicSample struct {
@@ -89,6 +115,19 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 			}
 			if len(a.Results) > 1 && a.Results[1].Probability != nil {
 				f.SecondProbability = publicProbability(*a.Results[1].Probability)
+			}
+			// Match the admin top five in saved order, including low-confidence
+			// scores. Never promote a lower rank over an unknown reference.
+			for _, result := range a.Results[:min(5, len(a.Results))] {
+				name := publicCandidateNames[result.Model]
+				if name == "" {
+					break
+				}
+				candidate := PublicCandidate{DisplayName: name}
+				if result.Probability != nil {
+					candidate.Probability = publicProbability(*result.Probability)
+				}
+				f.Candidates = append(f.Candidates, candidate)
 			}
 		}
 	}

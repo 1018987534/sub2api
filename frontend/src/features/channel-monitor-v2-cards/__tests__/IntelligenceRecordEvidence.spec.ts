@@ -19,11 +19,44 @@ const detail: IntelligenceRecordDetail = {
 }
 
 describe('public fingerprint evidence', () => {
+  it('pairs the first five saved candidates with their percentages even for an inconclusive verdict', () => {
+    const candidates = [
+      { display_name: 'gpt-6.2-astra', probability: .8714 },
+      { display_name: 'gpt-6-astra/6.1-sol', probability: .1236 },
+      { display_name: 'gpt-6.3-astra', probability: .0034 },
+      { display_name: 'gpt-5.5', probability: .001 },
+      { display_name: 'gpt-4o', probability: .0004 },
+      { display_name: 'gpt-5.4', probability: .0002 },
+    ]
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: {
+      ...detail, status: 'error', model: 'gpt-6.3-astra', fingerprint: {
+        ...fingerprint, message: '概率或领先幅度未达到判定门槛。', candidates,
+        probability: .8714, second_probability: .1236,
+      },
+    } } })
+    const rows = wrapper.get('table[aria-label="模型预测概率"]').findAll('tbody tr')
+    expect(rows.map(row => [row.get('th').text(), row.get('td').text()])).toEqual([
+      ['gpt-6.2-astra', '87.1%'], ['gpt-6-astra/6.1-sol', '12.4%'], ['gpt-6.3-astra', '0.3%'],
+      ['gpt-5.5', '0.1%'], ['gpt-4o', '0.0%'],
+    ])
+    expect(wrapper.text()).toContain('无法判定 / 错误')
+    expect(wrapper.text()).toContain('74.8 个百分点')
+    expect(wrapper.text()).not.toContain('第二名概率')
+  })
+
+  it('distinguishes a missing probability from a measured zero', () => {
+    const candidates = [{ display_name: 'gpt-4o', probability: 0 }, { display_name: 'gpt-5.5', probability: null }]
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, fingerprint: { ...fingerprint, candidates } } } })
+    expect(wrapper.findAll('tbody td').map(cell => cell.text())).toEqual(['0.0%', '未校准'])
+  })
+
   it('shows score, thresholds, limitations and all three number samples immediately', () => {
     const wrapper = mount(IntelligenceRecordEvidence, { props: { detail } })
     expect(wrapper.text()).toContain('指纹一致')
     expect(wrapper.text()).toContain('gpt-6.1-sol · low')
     expect(wrapper.text()).toContain('97.0 秒')
+    expect(wrapper.find('table').exists()).toBe(false)
+    expect(wrapper.text()).toContain('第二名概率')
     expect(wrapper.text()).toContain('99.9%')
     expect(wrapper.text()).toContain('0.1%')
     expect(wrapper.text()).toContain('99.9 个百分点')

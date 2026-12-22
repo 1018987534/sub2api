@@ -69,6 +69,12 @@ describe('intelligence admin', () => {
       expect(wrapper.findAll('h3').map(heading => heading.text())).toContain('无法判定原因')
       expect(wrapper.findAll('h3').map(heading => heading.text())).not.toContain('模型答案（原文）')
       expect(wrapper.text()).toContain(detailText)
+      if (reason === 'low_confidence') {
+        const rows = wrapper.get('table[aria-label="模型预测概率"]').findAll('tbody tr')
+        expect(rows.map(row => [row.get('th').text(), row.get('td').text()])).toEqual([
+          ['gpt-6.3-astra', '83.2%'], ['gpt-6.2-astra', '15.2%'],
+        ])
+      }
       if (reason === 'sample_failed') {
         expect(wrapper.text()).toContain('已在同一账号重试 1 次')
         expect(wrapper.text()).toContain('第 1 次请求返回 HTTP 503，等待 2.2 秒后重试')

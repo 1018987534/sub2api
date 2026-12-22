@@ -388,7 +388,7 @@ func (h *IntelligenceHandler) statusGroupScope(c *gin.Context, userID int64) (ma
 }
 
 // RecordDetail returns reviewed evidence for one visible record. Private routing
-// identities, reference aliases and untrusted model text never enter this DTO.
+// identities, raw SDK results and untrusted model text never enter this DTO.
 func (h *IntelligenceHandler) RecordDetail(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {

@@ -129,7 +129,13 @@
         <p>{{ detail.account_id ? '固定被测账号 #' + detail.account_id : '未记录被测账号' }}{{ detail.paused ? ' · 已转备用' : '' }}</p>
         <section v-if="detail.status === 'error'"><h3>{{ detail.fingerprint ? '无法判定原因' : '检测错误' }}</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ intelligenceReason(detail) }}</pre></section>
         <section v-if="!detail.fingerprint && (detail.answer || detail.status !== 'error')"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
-        <section v-if="detail.fingerprint"><h3>指纹评分</h3><p>{{ intelligenceReason(detail) }} · 参考库 {{ detail.fingerprint.built_at }}</p><p>闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p><p class="mt-2 text-xs text-gray-500">合并指纹类别只能判定类别一致，不能区分其中的具体型号。</p><ul><li v-for="candidate in detail.fingerprint.analysis?.results.slice(0, 5)" :key="candidate.model">{{ candidate.display_name }} · {{ candidate.probability == null ? '未校准' : (candidate.probability * 100).toFixed(1) + '%' }}</li></ul><details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · {{ sample.account_id ? '账号 #' + sample.account_id : '历史未记录账号' }}</summary><p class="sample-diagnostic mt-2">{{ sampleDiagnostic(detail.fingerprint, index) }}</p>
+        <section v-if="detail.fingerprint">
+          <h3>指纹评分</h3>
+          <p>{{ intelligenceReason(detail) }} · 参考库 {{ detail.fingerprint.built_at }}</p>
+          <p>闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p>
+          <p class="mt-2 text-xs text-gray-500">合并指纹类别只能判定类别一致，不能区分其中的具体型号。</p>
+          <DubiasPredictions class="my-3" :candidates="detail.fingerprint.analysis?.results" />
+          <details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · {{ sample.account_id ? '账号 #' + sample.account_id : '历史未记录账号' }}</summary><p class="sample-diagnostic mt-2">{{ sampleDiagnostic(detail.fingerprint, index) }}</p>
           <ol v-if="sample.retries?.length" class="mt-2 text-xs text-gray-500">
             <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求返回 HTTP {{ retry.http_status }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · 请求号 {{ retry.request_id }}</span></li>
           </ol>
@@ -148,6 +154,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import IntelligenceRecoveryPanel from './IntelligenceRecoveryPanel.vue'
+import DubiasPredictions from '@/features/channel-monitor-v2-cards/DubiasPredictions.vue'
 import { intelligenceReason, sampleDiagnostic } from './intelligenceDiagnostics'
 import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, runIntelligenceCheck, saveIntelligenceConfig, saveIntelligencePauseThreshold, type IntelligenceConfig, type IntelligenceRecord, getIntelligenceKeyOptions, type IntelligenceKeyOption } from '@/api/intelligence'
 import { getAll } from '@/api/admin/groups'

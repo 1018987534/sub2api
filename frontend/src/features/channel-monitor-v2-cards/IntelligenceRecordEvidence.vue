@@ -13,9 +13,12 @@
         <h4 class="font-semibold text-gray-900 dark:text-gray-100">指纹评分</h4>
         <p>{{ fingerprint.message }}</p>
         <p class="break-words text-xs text-gray-500 dark:text-gray-400">参考库版本：{{ fingerprint.reference_version || '未保存' }}</p>
+        <DubiasPredictions :candidates="fingerprint.candidates" />
         <dl class="grid grid-cols-2 gap-4 rounded-xl border border-gray-200 p-4 dark:border-dark-700">
-          <div><dt>最高闭集概率</dt><dd>{{ percent(fingerprint.probability) }}</dd></div>
-          <div><dt>第二名概率</dt><dd>{{ percent(fingerprint.second_probability) }}</dd></div>
+          <template v-if="!fingerprint.candidates?.length">
+            <div><dt>最高闭集概率</dt><dd>{{ percent(fingerprint.probability) }}</dd></div>
+            <div><dt>第二名概率</dt><dd>{{ percent(fingerprint.second_probability) }}</dd></div>
+          </template>
           <div><dt>领先第二名</dt><dd>{{ marginLabel }}</dd></div>
           <div><dt>有效样本</dt><dd>{{ fingerprint.used_outputs == null ? '未评分' : fingerprint.used_outputs + ' / 3' }}</dd></div>
         </dl>
@@ -60,6 +63,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { IntelligenceRecordDetail } from '@/api/intelligence'
+import DubiasPredictions from './DubiasPredictions.vue'
 import { statusLabels } from './presentation'
 
 const props = defineProps<{ detail: IntelligenceRecordDetail }>()

@@ -18,6 +18,10 @@ export interface IntelligenceConfig {
  expected: string[]
  updated_by: number
 }
+export interface DubiasCandidate {
+ display_name: string
+ probability: number | null
+}
 export interface DubiasResult {
  detector: 'dubias-v1'
  sdk_revision: string
@@ -32,7 +36,7 @@ export interface DubiasResult {
   probability: number | null
   used_outputs?: number
   diagnostics?: Array<{index: number; parsed_numbers: number; minimum_numbers: number; accepted: boolean}>
-  results: Array<{model: string; display_name: string; probability: number | null}>
+  results: Array<DubiasCandidate & { model: string }>
  }
 }
 export interface IntelligenceRecord {
@@ -78,6 +82,7 @@ export interface IntelligenceRecordDetail {
 }
 // This customer DTO deliberately does not reuse the administrator DubiasResult.
 export interface PublicFingerprintDetail {
+ candidates?: DubiasCandidate[]
  message: string
  reference_version?: string
  probability: number | null
