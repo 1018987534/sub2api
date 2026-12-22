@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -63,76 +64,70 @@ func pickerModelIDs(t *testing.T, rec *httptest.ResponseRecorder) []string {
 	return ids
 }
 
+type pickerSyncRepo struct {
+	service.AccountRepository
+	account service.Account
+}
+
+func (r *pickerSyncRepo) GetByID(context.Context, int64) (*service.Account, error) {
+	return &r.account, nil
+}
+func (r *pickerSyncRepo) ListDueModelSyncAccounts(context.Context, time.Time, int) ([]int64, error) {
+	return nil, nil
+}
+func (r *pickerSyncRepo) ApplyModelSync(_ context.Context, _ *service.Account, _ map[string]string, s *service.UpstreamModelSyncSnapshot) (bool, error) {
+	r.account.Extra[service.UpstreamModelSyncSnapshotKey] = *s
+	return true, nil
+}
+
 func TestAccountHandlerGetAvailableModels_FollowUpstream(t *testing.T) {
 	for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic, service.PlatformGemini,
 		service.PlatformGrok, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax} {
 		t.Run(platform, func(t *testing.T) {
+			repo := &pickerSyncRepo{account: livePickerAccount(platform)}
+			repo.account.Credentials["model_mapping"] = map[string]any{"alias": "grok-4.7", "stale": "gone", "old": "old"}
 			calls := 0
 			upstream := &pickerModelsUpstream{respond: func(req *http.Request) (*http.Response, error) {
 				calls++
 				require.Equal(t, http.MethodGet, req.Method)
 				require.Equal(t, "models.example", req.URL.Host)
-				deadline, ok := req.Context().Deadline()
-				require.True(t, ok)
-				require.LessOrEqual(t, time.Until(deadline), 5*time.Second)
-				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
-					Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]}`))}, nil
-			}}
-			router := pickerModelsRouter(livePickerAccount(platform), upstream)
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/44/models", nil))
-			require.Equal(t, http.StatusOK, rec.Code)
-			ids := pickerModelIDs(t, rec)
-			t.Logf("platform=%s upstream_calls=%d model_count=%d first_models=%v", platform, calls, len(ids), ids[:min(3, len(ids))])
-			require.Equal(t, []string{"deepseek-chat", "deepseek-reasoner"}, ids)
-			require.Equal(t, 1, calls)
-		})
-	}
-}
-
-func TestAccountHandlerGetAvailableModels_FollowUpstreamRefreshesAndPreservesAliases(t *testing.T) {
-	account := livePickerAccount(service.PlatformDeepseek)
-	account.Credentials["model_mapping"] = map[string]any{"my-deepseek": "deepseek-chat", "old-model": "old-model"}
-	before, err := json.Marshal(account)
-	require.NoError(t, err)
-	calls := 0
-	upstream := &pickerModelsUpstream{respond: func(_ *http.Request) (*http.Response, error) {
-		calls++
-		body := `{"data":[{"id":"deepseek-chat"}]}`
-		if calls == 2 {
-			body = `{"data":[{"id":"deepseek-reasoner"}]}`
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
-	}}
-	router := pickerModelsRouter(account, upstream)
-	for _, expected := range [][]string{{"deepseek-chat", "my-deepseek"}, {"deepseek-reasoner", "my-deepseek"}} {
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/44/models", nil))
-		require.Equal(t, http.StatusOK, rec.Code)
-		require.Equal(t, expected, pickerModelIDs(t, rec))
-	}
-	require.Equal(t, 2, calls)
-	after, err := json.Marshal(account)
-	require.NoError(t, err)
-	require.Equal(t, string(before), string(after), "listing must not change stored credentials or model state")
-}
-
-func TestAccountHandlerGetAvailableModels_FollowUpstreamFailureDoesNotReturnDefaults(t *testing.T) {
-	for _, body := range []string{`{"data":[]}`, `not-json`, `private-upstream-error-body`} {
-		t.Run(body, func(t *testing.T) {
-			upstream := &pickerModelsUpstream{respond: func(_ *http.Request) (*http.Response, error) {
-				status := http.StatusOK
-				if body == "private-upstream-error-body" {
-					status = http.StatusUnauthorized
+				data := "{\"data\":[{\"id\":\"grok-4.7\"}]}"
+				if calls == 2 {
+					data = "private-error"
 				}
-				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+				if calls == 3 {
+					data = "{\"data\":[{\"id\":\"grok-4.6\"}]}"
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
 			}}
-			router := pickerModelsRouter(livePickerAccount(service.PlatformDeepseek), upstream)
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/44/models", nil))
-			require.Equal(t, http.StatusBadGateway, rec.Code)
-			require.NotContains(t, rec.Body.String(), "private-upstream-error-body")
-			require.NotContains(t, rec.Body.String(), "claude")
+			test := service.NewAccountTestService(nil, nil, nil, nil, nil, upstream, &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}}, nil)
+			syncer := service.NewAccountModelSyncService(repo, test)
+			defer syncer.Stop()
+			check := func(want []string) {
+				before, err := json.Marshal(repo.account)
+				require.NoError(t, err)
+				count := calls
+				router := pickerModelsRouter(repo.account, upstream)
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/44/models", nil))
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.NotContains(t, rec.Body.String(), "private-error")
+				require.Equal(t, want, pickerModelIDs(t, rec))
+				require.Equal(t, count, calls)
+				after, err := json.Marshal(repo.account)
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+			}
+			check([]string{})
+			_, err := syncer.Sync(context.Background(), 44, true)
+			require.NoError(t, err)
+			check([]string{"alias", "grok-4.7"})
+			_, err = syncer.Sync(context.Background(), 44, false)
+			require.Error(t, err)
+			check([]string{"alias", "grok-4.7"})
+			_, err = syncer.Sync(context.Background(), 44, false)
+			require.NoError(t, err)
+			check([]string{"grok-4.6"})
 		})
 	}
 }

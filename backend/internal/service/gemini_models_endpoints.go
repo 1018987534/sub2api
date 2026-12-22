@@ -96,7 +96,6 @@ func (s *GeminiMessagesCompatService) DeclaredModelIDs(ctx context.Context, grou
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
 	}
-	accounts, _ = s.accountModelSync.refreshForListing(ctx, accounts)
 	seen := make(map[string]struct{})
 	hasDeclared := false
 	for i := range accounts {
@@ -123,7 +122,7 @@ func (s *GeminiMessagesCompatService) DeclaredModelIDs(ctx context.Context, grou
 	return models, nil
 }
 
-// Live discovery must read committed credentials, not an older scheduler snapshot.
+// Prefer committed account directories over an older scheduler projection.
 func (s *GeminiMessagesCompatService) listDeclaredModelAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
 	if s.accountModelSync == nil {
 		return s.listSchedulableAccountsOnce(ctx, groupID, PlatformGemini, true)

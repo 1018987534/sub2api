@@ -82,7 +82,7 @@ func automaticModelAliases(a *Account) map[string]string {
 }
 
 // NormalizeAutomaticModelState removes old generated mappings while preserving
-// the managed GPT directory. Other automatic platforms remain stateless.
+// a managed directory only while it belongs to the current route.
 // It runs at explicit account writes, never while listing models.
 func NormalizeAutomaticModelState(a *Account) {
 	if !AutomaticModelSyncEnabled(a) {
@@ -95,7 +95,7 @@ func NormalizeAutomaticModelState(a *Account) {
 		a.Credentials["model_mapping"] = aliases
 	}
 	a.Extra = maps.Clone(a.Extra)
-	if !ScheduledOpenAIModelSyncEnabled(a) {
+	if len(a.scheduledModelIDs()) == 0 {
 		delete(a.Extra, UpstreamModelSyncSnapshotKey)
 	}
 	delete(a.Extra, "allowed_models")
@@ -183,14 +183,12 @@ func NewAccountModelSyncService(accounts AccountRepository, test *AccountTestSer
 	return s
 }
 
-func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, cfg *config.Config, gateway *GatewayService, openAI *OpenAIGatewayService, gemini *GeminiMessagesCompatService, batchImages *BatchImagePublicService) *AccountModelSyncService {
+func ProvideAccountModelSyncService(accounts AccountRepository, test *AccountTestService, cfg *config.Config, gateway *GatewayService, gemini *GeminiMessagesCompatService) *AccountModelSyncService {
 	s := NewAccountModelSyncService(accounts, test)
-	// The active control plane owns periodic GPT discovery. Candidates defer
+	// The active control plane owns periodic account discovery. Candidates defer
 	// the poller until promotion, preserving smooth-release ownership.
 	gateway.SetAccountModelSyncService(s)
-	openAI.SetAccountModelSyncService(s)
 	gemini.SetAccountModelSyncService(s)
-	batchImages.SetAccountModelSyncService(s)
 	s.invalidateCatalogs = func() { gateway.InvalidateAvailableModelsCache(nil, "") }
 	if controlPlaneEnabled(cfg) {
 		releasecontrol.Start("AccountModelSync", s.Start)
@@ -272,27 +270,9 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		return nil, infraerrors.ServiceUnavailable("UPSTREAM_MODEL_SYNC_UNAVAILABLE", "模型同步服务不可用")
 	}
 	if automatic {
-		account, err := s.accounts.GetByID(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if !AutomaticModelSyncEnabled(account) {
-			return nil, ErrModelSyncChanged
-		}
-		if ScheduledOpenAIModelSyncEnabled(account) {
-			return s.syncScheduledOpenAI(ctx, id)
-		}
-		requestCtx, cancel := context.WithTimeout(ctx, liveModelListingTimeout)
-		defer cancel()
-		models, err := s.discoverForListing(requestCtx, account)
-		if err != nil {
-			return nil, infraerrors.New(502, "UPSTREAM_MODEL_SYNC_FAILED", "获取上游模型失败")
-		}
-		now := time.Now().UTC()
-		return &UpstreamModelSyncSnapshot{Status: "ok", LastAttemptAt: now, LastSuccessAt: &now, ModelCount: len(models)}, nil
+		return s.syncScheduledModels(ctx, id)
 	}
-	mode := strconv.FormatBool(automatic)
-	value, err, _ := s.flights.Do(strconv.FormatInt(id, 10)+":"+mode, func() (any, error) {
+	value, err, _ := s.flights.Do("manual-models:"+strconv.FormatInt(id, 10), func() (any, error) {
 		account, err := s.accounts.GetByID(ctx, id)
 		if err != nil {
 			return nil, err
@@ -300,22 +280,11 @@ func (s *AccountModelSyncService) Sync(ctx context.Context, id int64, automatic 
 		if !SupportsAutomaticModelSync(account) {
 			return nil, infraerrors.BadRequest("UPSTREAM_MODEL_SYNC_UNSUPPORTED", "此账号不支持自动同步上游模型")
 		}
-		if ScheduledOpenAIModelSyncEnabled(account) {
-			return s.syncScheduledOpenAI(ctx, id)
-		}
 		if AutomaticModelSyncEnabled(account) {
-			return nil, infraerrors.BadRequest("UPSTREAM_MODEL_SYNC_LIVE", "请先关闭自动跟随，再保存本地模型白名单")
+			return s.syncScheduledModels(ctx, id)
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if automatic && s.fetchSlots != nil {
-			select {
-			case s.fetchSlots <- struct{}{}:
-				defer func() { <-s.fetchSlots }()
-			case <-requestCtx.Done():
-				return nil, requestCtx.Err()
-			}
-		}
 		models, catalog, fetchErr := s.fetch(requestCtx, account)
 		validModels := make([]string, 0, len(models))
 		for _, model := range models {

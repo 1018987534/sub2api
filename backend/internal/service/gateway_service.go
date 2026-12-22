@@ -1684,10 +1684,7 @@ func (s *GatewayService) GetAvailableModelsWithLiveStatus(ctx context.Context, g
 				eligible = append(eligible, account)
 			}
 		}
-		accounts, live = s.accountModelSync.refreshForListing(ctx, eligible)
-		if live {
-			s.InvalidateAvailableModelsCache(nil, "")
-		}
+		accounts, live = eligible, hasScheduledModelAccount(eligible)
 	}
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if !live && s.modelsListCache != nil {
@@ -1731,7 +1728,7 @@ func (s *GatewayService) GetAvailableModelsWithLiveStatus(ctx context.Context, g
 		// Treat it like an unmapped account: skip its mapping here and let
 		// supplementUnmappedOpenAIModels contribute the default set. Mappings on
 		// the ordinary accounts in the same group still count.
-		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() && !(live && AutomaticModelSyncEnabled(&acc)) {
+		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() && !AutomaticModelSyncEnabled(&acc) {
 			continue
 		}
 

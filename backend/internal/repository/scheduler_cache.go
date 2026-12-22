@@ -1587,7 +1587,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
 	metadata.SetSchedulerInferenceCatalog(&account, time.Now())
-	if service.ScheduledOpenAIModelSyncEnabled(&account) {
+	if service.AutomaticModelSyncEnabled(&account) {
 		if snapshot, ok := account.Extra[service.UpstreamModelSyncSnapshotKey]; ok {
 			if metadata.Extra == nil {
 				metadata.Extra = make(map[string]any)
@@ -1694,7 +1694,7 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 		// 官方地址、Vertex 认证方式与上游网关的显式缓存声明。缺这几个键时只能按类型粗筛，
 		// 不支持的账号要逐个选中后才被剔除。
 		"base_url", "auth_mode", service.GeminiExplicitCacheUpstreamCredentialKey, service.GeminiExplicitCacheUpstreamMaxTTLCredentialKey,
-		// Scheduled GPT discovery is bound to the same tenant/auth headers used
+		// Scheduled model discovery is bound to the same tenant/auth headers used
 		// by Forward; metadata must validate that same directory identity.
 		"header_override_enabled", "header_overrides",
 		// Ollama Cloud 调度阈值过滤（GetOllamaCloudAccountMode）与 generic 跨平台池候选资格
@@ -1773,7 +1773,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		// 透传账号显式开启按模型筛选后，候选过滤同样依赖本投影里的开关判定白名单。
 		"openai_passthrough_model_filter",
 		service.UpstreamModelSyncEnabledKey,
-		"manual_supplier_id",
+		"manual_supplier_id", "anthropic_apikey_auth_scheme",
 		// OpenAI video_read 账号级桥接开关必须进投影：候选过滤按
 		// CodexVideoReadBridgeOverride 判断 OAuth 与 API Key 账号是否显式启用/禁用 video_read。
 		service.CodexVideoReadBridgeExtraKey,

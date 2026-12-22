@@ -381,7 +381,8 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 			return false
 		}
 	}
-	if claimModel != requestedModel && supportsOpenAIRequestModelForCapability(account, claimModel, requireCompact, openAIModelSupportCapability(ctx)) {
+	// An ownership claim cannot authorize a different outbound route.
+	if !AutomaticModelSyncEnabled(account) && claimModel != requestedModel && supportsOpenAIRequestModelForCapability(account, claimModel, requireCompact, openAIModelSupportCapability(ctx)) {
 		return true
 	}
 	return supportsOpenAIRequestModelForCapability(account, requestedModel, requireCompact, openAIModelSupportCapability(ctx))

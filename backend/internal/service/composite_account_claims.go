@@ -59,16 +59,18 @@ func CompositeAccountClaimStrength(account *Account, model string) CompositeClai
 		return CompositeClaimNone
 	}
 
-	mapping := account.GetModelMapping()
 	if AutomaticModelSyncEnabled(account) {
-		if strength := compositeMappingClaimStrength(account, mapping, model); strength != CompositeClaimNone {
+		if !account.IsModelSupported(model) {
+			return CompositeClaimNone
+		}
+		// An explicit wildcard remains a weak claim. A supported normalized
+		// native ID (e.g. a context suffix) is backed by exact directory evidence.
+		if strength := compositeMappingClaimStrength(account, account.GetModelMapping(), model); strength != CompositeClaimNone {
 			return strength
 		}
-		if platform, ok := DetectModelPlatform(model); ok && platform == account.Platform {
-			return CompositeClaimExplicit
-		}
-		return CompositeClaimWildcard
+		return CompositeClaimExplicit
 	}
+	mapping := account.GetModelMapping()
 	if account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled() {
 		// 未开启按模型筛选的 OpenAI 透传账号忽略残留旧 model_mapping（#4936）：
 		// 按空 mapping 进入下方受控 native 规则——对 OpenAI 原生模型（IsModelSupported 通过）

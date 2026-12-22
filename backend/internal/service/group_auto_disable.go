@@ -84,14 +84,13 @@ func (p *groupAutoDisableAccountProber) ProbeGroupAccount(ctx context.Context, g
 		candidates = append(candidates, g.ModelAllowlist.Models...)
 	}
 	var mapped []string
-	for model := range a.GetModelMapping() {
+	for model := range modelListingMapping(a) {
 		mapped = append(mapped, model)
 	}
 	sort.Strings(mapped)
 	candidates = append(candidates, mapped...)
-	// Follow-enabled accounts intentionally have no saved catalog. Discover
-	// request-local names, otherwise these healthy accounts would never probe.
-	if a.Type == AccountTypeAPIKey && (AutomaticModelSyncEnabled(a) || (len(candidates) == 0 && a.RoutesProtocolByInbound())) {
+	// Only unmanaged, unmapped adaptive accounts need request-local discovery.
+	if a.Type == AccountTypeAPIKey && !AutomaticModelSyncEnabled(a) && len(candidates) == 0 && a.RoutesProtocolByInbound() {
 		if p.tests.accountRepo != nil {
 			full, err := p.tests.accountRepo.GetByID(ctx, a.ID)
 			if err == nil && full != nil {
@@ -132,7 +131,7 @@ func (p *groupAutoDisableAccountProber) ProbeGroupAccount(ctx context.Context, g
 			continue
 		}
 		seen[model] = true
-		if model != "" && !a.IsModelSupported(model) {
+		if model != "" && (!a.IsModelSupported(model) || (a.Platform == PlatformDeepseek && DeepSeekToolModel(strings.TrimPrefix(model, "deepseek-")) == model)) {
 			continue
 		}
 		if strings.Contains(lower, "image") || strings.Contains(lower, "video") || strings.Contains(lower, "audio") || strings.Contains(lower, "embedding") || strings.Contains(lower, "realtime") || strings.Contains(lower, "tts") || strings.Contains(lower, "stt") {

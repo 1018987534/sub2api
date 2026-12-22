@@ -21,12 +21,13 @@ func TestLiveUpstreamModelsBatchImageCatalog(t *testing.T) {
 		return []string{"gemini-2.5-flash-image"}, nil, nil
 	})
 	defer syncer.Stop()
-	bindLiveModels(public, syncer)
+	_, err := syncer.Sync(context.Background(), 1, true)
+	require.NoError(t, err)
 	models, err := public.ListModels(context.Background(), BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID})
 	require.NoError(t, err)
-	require.Len(t, models.Data, 4)
+	require.Len(t, models.Data, 2)
 	for _, model := range models.Data {
-		require.Contains(t, []string{"alias", "gemini-2.5-flash-image"}, model.ID)
+		require.Equal(t, "gemini-2.5-flash-image", model.ID)
 	}
 	require.Equal(t, 1, calls, "shared account is queried once across image providers")
 }

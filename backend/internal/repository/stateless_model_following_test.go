@@ -18,7 +18,7 @@ func TestStatelessSchedulerMetadataKeepsFollowingChoice(t *testing.T) {
 	for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic, service.PlatformGemini, service.PlatformGrok, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax} {
 		a := service.Account{ID: 1, Platform: platform, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"old": "old", "alias": "target"}}, Extra: map[string]any{service.UpstreamModelSyncEnabledKey: true}}
 		meta := buildSchedulerMetadataAccount(a)
-		require.Equal(t, platform != service.PlatformOpenAI, meta.IsModelSupported("unlisted-new-model"), platform)
+		require.False(t, meta.IsModelSupported("unlisted-new-model"), platform)
 		require.Equal(t, "target", meta.GetMappedModel("alias"))
 		a.Extra[service.UpstreamModelSyncEnabledKey] = false
 		meta = buildSchedulerMetadataAccount(a)
@@ -68,7 +68,7 @@ func TestStatelessModelFollowingPostgres(t *testing.T) {
 		got, err := repo.GetByID(ctx, a.ID)
 		require.NoError(t, err)
 		assertClean(got)
-		require.True(t, got.IsModelSupported("not-in-directory"))
+		require.False(t, got.IsModelSupported("not-in-directory"))
 		require.NoError(t, repo.SetAutomaticModelSyncEnabled(ctx, a.ID, false))
 		got, err = repo.GetByID(ctx, a.ID)
 		require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestStatelessModelFollowingPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, got.Credentials, "model_mapping")
 		require.NotContains(t, got.Extra, service.UpstreamModelSyncSnapshotKey)
-		require.True(t, got.IsModelSupported("not-in-directory"))
+		require.False(t, got.IsModelSupported("not-in-directory"))
 	})
 	t.Run("forward migration cleans live accounts and preserves manual opt outs", func(t *testing.T) {
 		live, manual := create(true), create(false)

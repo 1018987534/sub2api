@@ -8,15 +8,15 @@
         <span :class="['h-1.5 w-1.5 rounded-full', enabled ? 'bg-emerald-500' : 'bg-gray-400']" />
         {{ syncLabel }} · {{ t(enabled ? 'upstreamSuppliers.enabled' : 'upstreamSuppliers.disabled') }}
       </button>
-      <button v-if="!enabled || scheduled" type="button" :disabled="busy" class="rounded-md border border-gray-200 px-2 py-1 text-xs text-primary-600 hover:bg-gray-50 disabled:opacity-50 dark:border-dark-600 dark:text-primary-400 dark:hover:bg-dark-700" @click="sync">
+      <button type="button" :disabled="busy" class="rounded-md border border-gray-200 px-2 py-1 text-xs text-primary-600 hover:bg-gray-50 disabled:opacity-50 dark:border-dark-600 dark:text-primary-400 dark:hover:bg-dark-700" @click="sync">
         {{ t(busy ? 'upstreamSuppliers.syncingModels' : 'upstreamSuppliers.syncModelsNow') }}
       </button>
-      <span v-if="!enabled || scheduled" class="text-xs text-gray-400">{{ t('upstreamSuppliers.modelCount', { count: scheduled ? snapshot?.model_count ?? 0 : Object.keys(current.credentials?.model_mapping ?? {}).length }) }}</span>
+      <span class="text-xs text-gray-400">{{ t('upstreamSuppliers.modelCount', { count: enabled ? snapshot?.model_count ?? 0 : Object.keys(current.credentials?.model_mapping ?? {}).length }) }}</span>
     </div>
-    <p v-if="!compact" class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ t(current.platform === 'openai' ? 'upstreamSuppliers.scheduledModelsHint' : 'upstreamSuppliers.autoModelsHint') }}</p>
-    <p v-if="(!enabled || scheduled) && snapshot?.status === 'failed'" role="status" class="text-xs text-amber-600 dark:text-amber-400" :title="snapshot.error">{{ t('upstreamSuppliers.modelSyncFailed') }}</p>
-    <p v-else-if="(!enabled || scheduled) && snapshot?.last_success_at" class="text-xs text-gray-400">{{ t('upstreamSuppliers.modelsSyncedAt', { time: formatTime(snapshot.last_success_at) }) }}</p>
-    <p v-else-if="scheduled" class="text-xs text-gray-400">{{ t('upstreamSuppliers.modelsAwaitingSync') }}</p>
+    <p v-if="!compact" class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ t('upstreamSuppliers.scheduledModelsHint') }}</p>
+    <p v-if="snapshot?.status === 'failed'" role="status" class="text-xs text-amber-600 dark:text-amber-400" :title="snapshot.error">{{ t('upstreamSuppliers.modelSyncFailed') }}</p>
+    <p v-else-if="snapshot?.last_success_at" class="text-xs text-gray-400">{{ t('upstreamSuppliers.modelsSyncedAt', { time: formatTime(snapshot.last_success_at) }) }}</p>
+    <p v-else-if="enabled" class="text-xs text-gray-400">{{ t('upstreamSuppliers.modelsAwaitingSync') }}</p>
   </div>
 </template>
 
@@ -37,8 +37,7 @@ const busy = ref(false)
 let version = 0
 watch(() => props.account, account => { current.value = account; version++; busy.value = false })
 const enabled = computed(() => automaticModelSyncEnabled(current.value))
-const scheduled = computed(() => current.value.platform === 'openai' && enabled.value)
-const syncLabel = computed(() => t(current.value.platform === 'openai' ? 'upstreamSuppliers.scheduledModels' : 'upstreamSuppliers.autoModels'))
+const syncLabel = computed(() => t('upstreamSuppliers.scheduledModels'))
 const snapshot = computed(() => current.value.extra?.upstream_model_sync as { status?: string; error?: string; last_success_at?: string; model_count?: number } | undefined)
 const formatTime = (time: string) => new Date(time).toLocaleString()
 

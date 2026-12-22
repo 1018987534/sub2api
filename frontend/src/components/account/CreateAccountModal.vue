@@ -84,9 +84,9 @@
       <div v-if="supportsCreateModelFollowing" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
         <label class="flex items-center gap-2 text-sm font-medium">
           <input v-model="createModelFollowingEnabled" type="checkbox" data-testid="create-upstream-model-following" />
-          {{ t(form.platform === 'openai' ? 'upstreamSuppliers.scheduledModels' : 'upstreamSuppliers.autoModels') }}
+          {{ t('upstreamSuppliers.scheduledModels') }}
         </label>
-        <p class="input-hint">{{ t(form.platform === 'openai' ? 'upstreamSuppliers.scheduledModelsHint' : 'upstreamSuppliers.autoModelsHint') }}</p>
+        <p class="input-hint">{{ t('upstreamSuppliers.scheduledModelsHint') }}</p>
       </div>
 
       <!-- Platform Selection - Segmented Control Style -->
