@@ -5,13 +5,15 @@ const percent = (value: number) => (value * 100).toFixed(1) + '%'
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
 function sampleFailure(sample: Sample): string {
-  if (sample.error_code === 'http_error' && sample.http_status) return '调用返回 HTTP ' + sample.http_status
-  return ({
+  const retrySuffix = sample.retries?.length ? '，已在同一账号重试 ' + sample.retries.length + ' 次' : ''
+  if (sample.error_code === 'http_error' && sample.http_status) return '调用返回 HTTP ' + sample.http_status + retrySuffix
+  const description = ({
     network_error: '网络连接失败', response_invalid: '响应不完整、为空或格式无效',
     response_too_large: '响应超过大小限制', timeout: '请求超时', cancelled: '请求已取消',
     credential_unavailable: '检测凭证不可用或归属不匹配', endpoint_unavailable: '检测入口不可用',
     request_invalid: '检测请求配置无效', request_failed: '调用失败，未能取得有效回答',
   } as Record<string, string>)[sample.error_code || ''] || '历史记录未保存具体调用错误'
+  return description + retrySuffix
 }
 
 export function intelligenceReason(record: IntelligenceRecord): string {
@@ -54,6 +56,6 @@ export function sampleDiagnostic(fingerprint: DubiasResult, index: number): stri
   const sample = fingerprint.samples[index]
   if (sample?.error_code) return sampleFailure(sample)
   const diagnostic = fingerprint.analysis?.diagnostics?.find(item => item.index === index)
-  if (!diagnostic) return '历史记录未保存该次解析详情'
+  if (!diagnostic) return fingerprint.reason === 'sample_failed' ? '本轮采样中断，未进行评分' : '历史记录未保存该次解析详情'
   return (diagnostic.accepted ? '有效' : '无效') + '：解析到 ' + diagnostic.parsed_numbers + ' 个有效数字，最低要求 ' + diagnostic.minimum_numbers + ' 个'
 }

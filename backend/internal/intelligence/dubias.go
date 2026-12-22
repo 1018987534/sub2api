@@ -62,14 +62,23 @@ func DubiasModels() []string {
 	return ids
 }
 
+// DubiasRetry describes a failed HTTP attempt that led to another request for
+// the same challenge. Only the final attempt contributes an answer or verdict.
+type DubiasRetry struct {
+	HTTPStatus int    `json:"http_status"`
+	RequestID  string `json:"request_id,omitempty"`
+	DelayMS    int64  `json:"delay_ms"`
+}
+
 type DubiasSample struct {
-	AccountID     int64  `json:"account_id,omitempty"`
-	Prompt        string `json:"prompt"`
-	Answer        string `json:"answer"`
-	ExpectedCount int    `json:"expected_count"`
-	RequestID     string `json:"request_id,omitempty"`
-	ErrorCode     string `json:"error_code,omitempty"`
-	HTTPStatus    int    `json:"http_status,omitempty"`
+	AccountID     int64         `json:"account_id,omitempty"`
+	Prompt        string        `json:"prompt"`
+	Answer        string        `json:"answer"`
+	ExpectedCount int           `json:"expected_count"`
+	RequestID     string        `json:"request_id,omitempty"`
+	ErrorCode     string        `json:"error_code,omitempty"`
+	HTTPStatus    int           `json:"http_status,omitempty"`
+	Retries       []DubiasRetry `json:"retries,omitempty"`
 }
 
 type DubiasResult struct {
@@ -157,7 +166,7 @@ func LoadDubias(ctx context.Context) (DubiasScorer, error) {
 }
 
 // SampleCall must preserve the selected group (or fixed recovery account).
-// Each challenge is independent; no failed call is replayed.
+// Each challenge contributes one sample. Only the fixed-account adapter can retry a request.
 type SampleCall func(context.Context, Config, *Record) (string, error)
 
 func RunDubias(parent context.Context, c Config, call SampleCall, loader DubiasLoader) Record {
@@ -200,7 +209,10 @@ func RunDubias(parent context.Context, c Config, call SampleCall, loader DubiasL
 		sampleConfig.Prompt = challenge.Prompt
 		sampleRecord := Record{}
 		answer, err := call(ctx, sampleConfig, &sampleRecord)
-		sample := DubiasSample{Prompt: challenge.Prompt, Answer: answer, ExpectedCount: challenge.ExpectedCount, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID}
+		sample := DubiasSample{
+			Prompt: challenge.Prompt, Answer: answer, ExpectedCount: challenge.ExpectedCount,
+			RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
+		}
 		if err != nil {
 			sample.ErrorCode, sample.HTTPStatus = sampleFailureDiagnostic(ctx, err)
 		}
@@ -275,5 +287,5 @@ func PublicAnswer(r Record) string {
 	if r.Status == "degraded" {
 		label = "指纹不一致"
 	}
-	return "Dubias 本地指纹检测：" + label + "。三次随机采样；结果只反映参考库内的行为相似度，不是模型身份认证或智力结论。"
+	return "Dubias 本地指纹检测：" + label + "。判定需要三份可评分的回答。结果只反映参考库内的行为相似度，不是模型身份认证或智力结论。"
 }

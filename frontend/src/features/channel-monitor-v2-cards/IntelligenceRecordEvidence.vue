@@ -31,20 +31,20 @@
       <section aria-label="采样详情" class="space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h4 class="font-semibold text-gray-900 dark:text-gray-100">采样详情</h4>
-          <span class="text-xs text-gray-500">已采样 {{ fingerprint.samples.length }} / 3</span>
+          <span class="text-xs text-gray-500">已尝试 {{ fingerprint.samples.length }} / 3 题 · 收到 {{ answerCount }} 份回答</span>
         </div>
         <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">题目为多语言整数选择任务，以下提供中文说明。数字回答统一分隔符，保留数字顺序及重复值。</p>
         <details v-for="(sample, index) in fingerprint.samples" :key="index" open class="rounded-xl border border-gray-200 p-3 dark:border-dark-700">
-          <summary class="cursor-pointer font-medium">采样 {{ index + 1 }}<span v-if="sample.expected_count"> · 要求 {{ sample.expected_count }} 个数字</span></summary>
+          <summary class="cursor-pointer font-medium">采样 {{ index + 1 }}<span v-if="sample.expected_count"> · 要求 {{ sample.expected_count }} 个数字</span><span v-if="sample.retry_count"> · 已重试 {{ sample.retry_count }} 次</span></summary>
           <div class="mt-3 space-y-3">
             <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">逐项凭第一反应选择<span v-if="sample.expected_count"> {{ sample.expected_count }} 个</span> 1 到 355 的整数，允许重复。不使用工具，不排序，不采用规律序列。</p>
             <p v-if="sample.message" class="text-amber-700 dark:text-amber-300">{{ sample.message }}</p>
             <p v-if="sample.parsed_numbers != null && sample.minimum_numbers != null" class="text-xs">
               {{ sample.accepted == null ? '解析记录' : sample.accepted ? '有效' : '无效' }}：解析到 {{ sample.parsed_numbers }} 个有效数字，最低要求 {{ sample.minimum_numbers }} 个。
             </p>
-            <p v-else class="text-xs text-gray-500">本次未保存解析详情。</p>
+            <p v-else-if="!sample.message" class="text-xs text-gray-500">{{ fingerprint.samples.length < 3 && fingerprint.used_outputs == null && sample.answer_state !== 'empty' ? '本轮采样中断，未进行评分。' : '本次未保存解析详情。' }}</p>
             <pre v-if="sample.answer_state === 'numeric' && sample.answer" class="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 font-mono text-xs leading-relaxed text-gray-800 dark:bg-dark-900 dark:text-gray-200">{{ sample.answer }}</pre>
-            <p v-else class="rounded-lg bg-gray-50 p-3 text-xs text-gray-500 dark:bg-dark-900">{{ sample.answer_state === 'withheld' ? '回答包含非数字内容或不符合展示格式，本页不展示原文。' : '本次采样未返回数字回答。' }}</p>
+            <p v-else-if="sample.answer_state === 'withheld' || !sample.message" class="rounded-lg bg-gray-50 p-3 text-xs text-gray-500 dark:bg-dark-900">{{ sample.answer_state === 'withheld' ? '回答包含非数字内容或不符合展示格式，本页不展示原文。' : '本次采样未返回数字回答。' }}</p>
           </div>
         </details>
         <p v-if="!fingerprint.samples.length" class="text-gray-500">本轮尚未取得采样数据。</p>
@@ -64,6 +64,7 @@ import { statusLabels } from './presentation'
 
 const props = defineProps<{ detail: IntelligenceRecordDetail }>()
 const fingerprint = computed(() => props.detail.fingerprint)
+const answerCount = computed(() => fingerprint.value?.samples.filter(sample => sample.answer_state === 'numeric' || sample.answer_state === 'withheld').length ?? 0)
 const percent = (value: number | null) => value == null ? '未评分' : (value * 100).toFixed(1) + '%'
 const timeLabel = (value: string) => new Date(value).toLocaleString()
 const protocolLabel = computed(() => ({ responses: 'OpenAI Responses', chat_completions: 'Chat Completions', messages: 'Messages' })[props.detail.protocol!])

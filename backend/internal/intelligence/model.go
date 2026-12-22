@@ -55,18 +55,19 @@ type ProbeKey struct{ GroupID, ProbeID int64 }
 func (c Config) Key() ProbeKey { return ProbeKey{c.GroupID, c.ProbeID} }
 
 type Record struct {
-	Fingerprint *DubiasResult `json:"fingerprint,omitempty"`
-	AccountID   int64         `json:"account_id,omitempty"`
-	RequestID   string        `json:"-"`
-	Paused      bool          `json:"paused,omitempty"`
-	ID          int64         `json:"id"`
-	GroupID     int64         `json:"group_id"`
-	CheckedAt   time.Time     `json:"checked_at"`
-	DurationMS  int64         `json:"duration_ms"`
-	Status      string        `json:"status"`
-	Answer      string        `json:"answer,omitempty"`
-	Error       string        `json:"error,omitempty"`
-	Config      *Config       `json:"config,omitempty"`
+	SampleRetries []DubiasRetry `json:"-"` // Transient, copied into the current sample only.
+	Fingerprint   *DubiasResult `json:"fingerprint,omitempty"`
+	AccountID     int64         `json:"account_id,omitempty"`
+	RequestID     string        `json:"-"`
+	Paused        bool          `json:"paused,omitempty"`
+	ID            int64         `json:"id"`
+	GroupID       int64         `json:"group_id"`
+	CheckedAt     time.Time     `json:"checked_at"`
+	DurationMS    int64         `json:"duration_ms"`
+	Status        string        `json:"status"`
+	Answer        string        `json:"answer,omitempty"`
+	Error         string        `json:"error,omitempty"`
+	Config        *Config       `json:"config,omitempty"`
 }
 
 // TimelineRecord contains only the fields that the public chart needs.

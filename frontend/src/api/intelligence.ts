@@ -27,7 +27,7 @@ export interface DubiasResult {
  reason: string
  threshold?: number
  minimum_margin?: number
- samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string; account_id?: number; error_code?: string; http_status?: number}>
+ samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string; account_id?: number; error_code?: string; http_status?: number; retries?: Array<{ http_status: number; request_id?: string; delay_ms: number }>}>
  analysis?: {
   probability: number | null
   used_outputs?: number
@@ -87,6 +87,7 @@ export interface PublicFingerprintDetail {
  used_outputs: number | null
  samples: Array<{
   expected_count: number
+  retry_count?: number
   parsed_numbers: number | null
   minimum_numbers: number | null
   accepted: boolean | null

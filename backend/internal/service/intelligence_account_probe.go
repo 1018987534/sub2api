@@ -11,8 +11,8 @@ import (
 // RunIntelligenceCheck is an internal control-plane probe, not a public bypass.
 // The caller validates its configured administrator key and group. Selection
 // applies the usual model/group/health rules once, then retains that account's
-// concurrency slot for the complete three-sample fingerprint. A sample failure
-// ends this round; it can never be repaired with a different account's output.
+// concurrency slot for the complete three-sample fingerprint. Transient request
+// retries stay within the same slot and cannot mix different accounts' output.
 func (s *OpenAIGatewayService) RunIntelligenceCheck(parent context.Context, config intelligence.Config, group *Group) intelligence.Record {
 	return s.runIntelligenceCheck(parent, config, group, nil)
 }

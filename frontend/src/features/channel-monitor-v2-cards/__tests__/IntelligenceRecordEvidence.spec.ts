@@ -48,14 +48,41 @@ describe('public fingerprint evidence', () => {
     } } } })
     expect(wrapper.text()).toContain('无法判定 / 错误')
     expect(wrapper.text()).toContain('0 / 3')
-    expect(wrapper.text()).toContain('已采样 2 / 3')
+    expect(wrapper.text()).toContain('已尝试 2 / 3 题 · 收到 1 份回答')
     expect(wrapper.text()).toContain('未评分')
     expect(wrapper.text()).toContain('无效：解析到 3')
     expect(wrapper.text()).toContain('不符合展示格式')
-    expect(wrapper.text()).toContain('本次采样未返回数字回答')
-    expect(wrapper.text()).toContain('本次未保存解析详情')
+    expect(wrapper.text()).not.toContain('本次采样未返回数字回答')
+    expect(wrapper.text()).toContain('本次采样未完成。')
     expect(wrapper.text()).not.toContain('private')
     expect(wrapper.findAll('pre')).toHaveLength(0)
+  })
+
+  it('counts completed answers independently of questions and HTTP retries', () => {
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, status: 'error', fingerprint: {
+      ...fingerprint, message: '采样未完成，本轮无法判定。', probability: null, second_probability: null, used_outputs: null,
+      samples: [
+        { expected_count: 293, parsed_numbers: null, minimum_numbers: null, accepted: null, answer: '247, 83, 319', answer_state: 'numeric' },
+        { expected_count: 319, parsed_numbers: null, minimum_numbers: null, accepted: null, answer: '', answer_state: 'empty', message: '本题请求受到限流，未取得回答。', retry_count: 2 },
+      ]
+    } } } })
+    expect(wrapper.text()).toContain('已尝试 2 / 3 题 · 收到 1 份回答')
+    expect(wrapper.text()).toContain('本轮采样中断，未进行评分')
+    expect(wrapper.text()).toContain('本题请求受到限流')
+    expect(wrapper.text()).toContain('已重试 2 次')
+    expect(wrapper.text()).not.toContain('本次采样未返回数字回答')
+    expect(wrapper.text()).not.toContain('本次未保存解析详情')
+    expect(wrapper.findAll('pre')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('429')
+  })
+
+  it('counts a successful retry only once', () => {
+    const samples = fingerprint.samples.map((sample, i) => ({ ...sample, retry_count: i === 1 ? 1 : 0 }))
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, fingerprint: { ...fingerprint, samples } } } })
+    expect(wrapper.text()).toContain('已尝试 3 / 3 题 · 收到 3 份回答')
+    expect(wrapper.text()).toContain('已重试 1 次')
+    expect(wrapper.text()).not.toContain('已重试 0 次')
+    expect(wrapper.findAll('pre')).toHaveLength(3)
   })
 
   it('supports empty, legacy and rolling upgrade responses as escaped text', () => {

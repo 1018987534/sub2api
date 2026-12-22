@@ -245,7 +245,7 @@ func TestIntelligenceRecordDetailReturnsReviewedSampleEvidence(t *testing.T) {
 		ID: 42, GroupID: 1, Status: "error", Config: &cfg, CheckedAt: time.Now(), DurationMS: 12345,
 		Answer: "private-provider sk-secret", Error: "sample_failed",
 		Fingerprint: &intelligence.DubiasResult{Detector: intelligence.DetectorDubias,
-			Reason: "sample_failed", Samples: []intelligence.DubiasSample{{AccountID: 99, Prompt: "private prompt", Answer: "private answer", ExpectedCount: 315, RequestID: "private-request", ErrorCode: "http_error", HTTPStatus: 429}},
+			Reason: "sample_failed", Samples: []intelligence.DubiasSample{{AccountID: 99, Prompt: "private prompt", Answer: "private answer", ExpectedCount: 315, RequestID: "private-request", ErrorCode: "http_error", HTTPStatus: 429, Retries: []intelligence.DubiasRetry{{HTTPStatus: 503, RequestID: "private-retry", DelayMS: 1234}}}},
 		},
 	}}
 	repo := &intelligenceMonitorRepo{cfg: service.ChannelMonitorV2Config{Enabled: true, Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}}}}
@@ -271,7 +271,10 @@ func TestIntelligenceRecordDetailReturnsReviewedSampleEvidence(t *testing.T) {
 	sample, ok := samples[0].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "withheld", sample["answer_state"])
-	require.Equal(t, "本次采样未完成，未取得可评分回答。", sample["message"])
+	require.Equal(t, "本题请求受到限流，未取得回答。", sample["message"])
+	require.Equal(t, float64(1), sample["retry_count"])
+	require.NotContains(t, w.Body.String(), "retries")
+	require.NotContains(t, w.Body.String(), "delay_ms")
 	require.Equal(t, float64(315), sample["expected_count"])
 	for _, private := range []string{"private", "sk-secret", "http_error", "http_status", "account_id", "request_id", "prompt", "config", "sdk_revision", "data_sha256", "expected_model", "results"} {
 		require.NotContains(t, w.Body.String(), private)

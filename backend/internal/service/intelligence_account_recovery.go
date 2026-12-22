@@ -59,66 +59,81 @@ func (s *OpenAIGatewayService) runIntelligenceRecovery(parent context.Context, c
 }
 
 // The trusted internal marker is a context key, never a client-supplied header.
-// No scheduler or failover loop exists inside the three-sample callback.
+// Normal checks and recovery both keep the original deadline and account slot.
 func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, cancel context.CancelFunc, account *Account, config intelligence.Config, loader intelligence.DubiasLoader) intelligence.Record {
 	// Every sample uses the exact isolated account; no group fallback is possible.
+	roundRetriesUsed := 0
 	return intelligence.RunDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
 		sample.AccountID = account.ID
 		path, body, err := intelligence.ProbeRequest(config)
 		if err != nil {
 			return "", err
 		}
-		writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
-		c, _ := gin.CreateTestContext(writer)
-		c.Request, err = http.NewRequestWithContext(sampleCtx, http.MethodPost, path, bytes.NewReader(body))
-		if err != nil {
-			return "", err
-		}
-		c.Request.Header.Set("Content-Type", "application/json")
-		SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
-		var forwarded *OpenAIForwardResult
-		switch config.Protocol {
-		case "responses":
-			forwarded, err = s.Forward(sampleCtx, c, account, body)
-		case "chat_completions":
-			forwarded, err = s.ForwardAsChatCompletions(sampleCtx, c, account, body, "", "")
-		case "messages":
-			forwarded, err = s.ForwardAsAnthropic(sampleCtx, c, account, body, "", "")
-		default:
-			return "", intelligence.ErrInvalid
-		}
-		if forwarded != nil && len(forwarded.RequestID) <= 128 {
-			sample.RequestID = forwarded.RequestID
-		}
-		if writer.overflow {
-			return "", &intelligence.SampleError{Code: "response_too_large"}
-		}
-		if sampleCtx.Err() != nil {
-			return "", sampleCtx.Err()
-		}
-		var failure *UpstreamFailoverError
-		if errors.As(err, &failure) && failure != nil {
-			if id := strings.TrimSpace(failure.ResponseHeaders.Get("x-request-id")); len(id) > 0 && len(id) <= 128 {
-				sample.RequestID = id
+		for {
+			// Never carry response bytes, headers or a request ID across attempts.
+			sample.RequestID = ""
+			writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
+			c, _ := gin.CreateTestContext(writer)
+			c.Request, err = http.NewRequestWithContext(sampleCtx, http.MethodPost, path, bytes.NewReader(body))
+			if err != nil {
+				return "", err
 			}
-			if failure.transportOutcomeUnknown {
-				return "", &intelligence.SampleError{Code: "network_error"}
+			c.Request.Header.Set("Content-Type", "application/json")
+			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+			var forwarded *OpenAIForwardResult
+			switch config.Protocol {
+			case "responses":
+				forwarded, err = s.Forward(sampleCtx, c, account, body)
+			case "chat_completions":
+				forwarded, err = s.ForwardAsChatCompletions(sampleCtx, c, account, body, "", "")
+			case "messages":
+				forwarded, err = s.ForwardAsAnthropic(sampleCtx, c, account, body, "", "")
+			default:
+				return "", intelligence.ErrInvalid
 			}
-			if failure.StatusCode >= 400 {
-				return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: failure.StatusCode}
+			if forwarded != nil && len(forwarded.RequestID) <= 128 {
+				sample.RequestID = forwarded.RequestID
 			}
+			if writer.overflow {
+				return "", &intelligence.SampleError{Code: "response_too_large"}
+			}
+			if sampleCtx.Err() != nil {
+				return "", sampleCtx.Err()
+			}
+			var failure *UpstreamFailoverError
+			if errors.As(err, &failure) && failure != nil {
+				if id := strings.TrimSpace(failure.ResponseHeaders.Get("x-request-id")); len(id) > 0 && len(id) <= 128 {
+					sample.RequestID = id
+				}
+				if failure.transportOutcomeUnknown {
+					return "", &intelligence.SampleError{Code: "network_error"}
+				}
+				if failure.StatusCode >= 400 {
+					// Only an explicit HTTP rejection before any output is safe to repeat.
+					// Local 502s, partially written streams and unknown outcomes are terminal.
+					if roundRetriesUsed < intelligenceRoundRetries && writer.status == 0 && writer.body.Len() == 0 {
+						delay := intelligenceRetryDelay(failure, len(sample.SampleRetries))
+						if delay > 0 && s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, failure.SameAccountRetryDeadline) {
+							roundRetriesUsed++
+							sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{HTTPStatus: failure.StatusCode, RequestID: sample.RequestID, DelayMS: delay.Milliseconds()})
+							continue
+						}
+					}
+					return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: failure.StatusCode}
+				}
+			}
+			if writer.status >= 400 {
+				return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: writer.status}
+			}
+			if err != nil || writer.status < 200 || writer.status >= 300 {
+				return "", &intelligence.SampleError{Code: "request_failed"}
+			}
+			answer, err := intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
+			if err != nil {
+				return "", &intelligence.SampleError{Code: "response_invalid"}
+			}
+			return answer, nil
 		}
-		if writer.status >= 400 {
-			return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: writer.status}
-		}
-		if err != nil || writer.status < 200 || writer.status >= 300 {
-			return "", &intelligence.SampleError{Code: "request_failed"}
-		}
-		answer, err := intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
-		if err != nil {
-			return "", &intelligence.SampleError{Code: "response_invalid"}
-		}
-		return answer, nil
 	}, loader)
 }
 

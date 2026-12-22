@@ -51,7 +51,7 @@ describe('intelligence admin', () => {
         threshold: 0.9, minimum_margin: 0.2,
         samples: [1, 2, 3].slice(0, reason === 'sample_failed' ? 2 : 3).map(index => ({
           prompt: 'sample ' + index, answer: index === 2 ? '' : '1,2,3', expected_count: 319, account_id: 77,
-          ...(reason === 'sample_failed' && index === 2 ? { error_code: 'http_error', http_status: 429, request_id: 'fixture-request' } : {}),
+          ...(reason === 'sample_failed' && index === 2 ? { error_code: 'http_error', http_status: 429, request_id: 'fixture-request', retries: [{ http_status: 503, delay_ms: 2200, request_id: 'fixture-attempt' }] } : {}),
         })),
         ...(reason !== 'sample_failed' ? { analysis: {
           probability: reason === 'low_confidence' ? 0.831650421 : null, used_outputs: reason === 'low_confidence' ? 3 : 2,
@@ -69,6 +69,12 @@ describe('intelligence admin', () => {
       expect(wrapper.findAll('h3').map(heading => heading.text())).toContain('无法判定原因')
       expect(wrapper.findAll('h3').map(heading => heading.text())).not.toContain('模型答案（原文）')
       expect(wrapper.text()).toContain(detailText)
+      if (reason === 'sample_failed') {
+        expect(wrapper.text()).toContain('已在同一账号重试 1 次')
+        expect(wrapper.text()).toContain('第 1 次请求返回 HTTP 503，等待 2.2 秒后重试')
+        expect(wrapper.text()).toContain('请求号 fixture-attempt')
+        expect(wrapper.text()).toContain('末次请求号 fixture-request')
+      }
       const raw = wrapper.findAll('details').find(element => element.get('summary').text() === '原始检测数据')!
       expect(raw.attributes('open')).toBeUndefined()
       expect(raw.get('pre').text()).toBe(record.answer)
@@ -96,6 +102,8 @@ describe('intelligence admin', () => {
     const wrapper = mountView(); await flushPromises()
     expect(wrapper.text()).toContain('每轮只选一个账号并锁定完成 3 次采样')
     expect(wrapper.text()).toContain('中途失败不切换其他账号拼样本')
+      expect(wrapper.text()).toContain('每题最多重试 2 次，每轮合计最多重试 3 次')
+    expect(wrapper.text()).not.toContain('每次采样不自动重试')
     expect(wrapper.text()).not.toContain('不会据此自动转备用')
     await wrapper.get('.history-row').trigger('click')
     expect(wrapper.text()).toContain('固定被测账号 #77 · 已转备用')

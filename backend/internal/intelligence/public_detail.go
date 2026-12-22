@@ -34,6 +34,7 @@ type PublicFingerprint struct {
 }
 
 type PublicSample struct {
+	RetryCount     int    `json:"retry_count,omitempty"`
 	ExpectedCount  int    `json:"expected_count"`
 	ParsedNumbers  *int   `json:"parsed_numbers"`
 	MinimumNumbers *int   `json:"minimum_numbers"`
@@ -102,9 +103,8 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 			s.ExpectedCount = 0
 		}
 		s.Answer, s.AnswerState = publicNumericAnswer(sample.Answer)
-		if sample.ErrorCode != "" {
-			s.Message = "本次采样未完成，未取得可评分回答。"
-		}
+		s.RetryCount = len(sample.Retries)
+		s.Message = publicSampleMessage(sample)
 		if a != nil {
 			for _, d := range a.Diagnostics {
 				if d.Index == index {
@@ -120,6 +120,32 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 	}
 	detail.Fingerprint = f
 	return detail
+}
+
+// Describe the failure without forwarding HTTP details, messages or request IDs.
+func publicSampleMessage(sample DubiasSample) string {
+	switch sample.ErrorCode {
+	case "":
+		return ""
+	case "http_error":
+		if sample.HTTPStatus == 429 {
+			return "本题请求受到限流，未取得回答。"
+		}
+		if sample.HTTPStatus >= 500 && sample.HTTPStatus < 600 {
+			return "本题请求遇到服务异常，未取得可评分回答。"
+		}
+		return "本题请求失败，未取得可评分回答。"
+	case "timeout":
+		return "本题请求超时，未取得完整回答。"
+	case "network_error":
+		return "本题遇到网络异常，未取得完整回答。"
+	case "response_invalid":
+		return "本题响应为空、不完整或格式无效，无法评分。"
+	case "cancelled":
+		return "本题请求已取消。"
+	default:
+		return "本次采样未完成，未取得可评分回答。"
+	}
 }
 
 func publicProbability(value float64) *float64 {
