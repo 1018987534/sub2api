@@ -297,6 +297,13 @@ def catalogue_html(catalogue):
     if catalogue.get('autofill'):
         filled = catalogue['autofill']
         body += '<p><strong>本次自动新增或补齐' + str(filled['applied_count']) + '个展示项，广场由' + str(filled['before_count']) + '个增至' + str(filled['after_count']) + '个型号。</strong>只补展示，实际计费配置保持不变。</p>'
+        if filled.get('display_outcomes'):
+            labels = [('added_models', '本次新增展示'), ('extended_models', '本次补齐展示'),
+                ('preserved_hidden_models', '保留用户隐藏'), ('unknown_price_models', '无明确展示价（显示—）'),
+                ('remaining_models', '仍待展示'), ('review_models', '补录失败或待核')]
+            body += table(['展示结果', '型号数量', '具体型号'],
+                [[label, len(filled['display_outcomes'].get(key, [])), '、'.join(filled['display_outcomes'].get(key, [])) or '—']
+                 for key, label in labels])
         if filled.get('issues'):
             body += '<p>另有' + str(len(filled['issues'])) + '项补录需要核实，未当作已补齐。</p>'
     body += '<p>固定窗口成功请求中，<strong>' + str(c['missing_models']) + '个型号未在适用广场价表展示，涉及' + str(c['missing_successful_requests']) + '次成功调用</strong>。</p>'

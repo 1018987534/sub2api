@@ -127,4 +127,17 @@ class PricingBriefTests(unittest.TestCase):
         self.assertIn('没有剩余漏项',text);self.assertEqual(text.count('<h2>'),4)
 
 
+
+    def test_autofill_report_names_preserved_hidden_and_unknown_models(self):
+        current,bills,proof=fixture()
+        watch={'plaza':{'status':'collected','observed_at':'2026-12-22T12:32:12Z','models':[]},
+            'plaza_autofill':{'applied_count':1,'before_count':1,'after_count':2,'issues':[],
+                'display_outcomes':{'preserved_hidden_models':['deepseek-v4-flash'],
+                    'unknown_price_models':['new-unknown']}}}
+        text=brief.render(brief.build(current,bills,proof,{}, {}, {},watch))
+        self.assertIn('保留用户隐藏',text);self.assertIn('deepseek-v4-flash',text)
+        self.assertIn('无明确展示价（显示—）',text);self.assertIn('new-unknown',text)
+        self.assertEqual(text.count('<h2>'),4)
+
+
 if __name__=='__main__':unittest.main()

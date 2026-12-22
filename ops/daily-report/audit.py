@@ -787,6 +787,26 @@ def billing_cache_has_gaps(bills, cache_key, start, end):
                 and any(p.get("status") != "collected" for p in bills.get("providers", [])))
 
 
+def plaza_display_outcomes(synced):
+    """Report display decisions separately from successful-request coverage."""
+    def has_price(value):
+        if isinstance(value, dict):
+            fields = ('input', 'output', 'cache_read', 'cache_write', 'cache_write_1h', 'cache_write_12h', 'unit_price')
+            return any(value.get(k) is not None for k in fields) or any(has_price(v) for v in value.values())
+        return isinstance(value, list) and any(has_price(v) for v in value)
+    applied = synced.get('applied', [])
+    hidden = {r['id'] for r in synced.get('plan', []) if r.get('status') == 'preserved_hidden'}
+    changed = {r['id'] for r in applied}
+    return {
+        'added_models': sorted({r['id'] for r in applied if r.get('method') == 'POST'}),
+        'extended_models': sorted({r['id'] for r in applied if r.get('method') == 'PUT'}),
+        'preserved_hidden_models': sorted(hidden),
+        'unknown_price_models': sorted({r['id'] for r in synced.get('public_after', []) if r['id'] in changed and not has_price(r)}),
+        'remaining_models': sorted(set(synced.get('missing_after', [])) - hidden),
+        'review_models': sorted({r['id'] for r in synced.get('issues', []) if r.get('id')}),
+    }
+
+
 def autofill_plaza(current, watch, output, skills, *, enabled=False, offline=False):
     """Display-only live action; never trust a checkpoint from an earlier run."""
     if offline or not enabled:
@@ -809,6 +829,7 @@ def autofill_plaza(current, watch, output, skills, *, enabled=False, offline=Fal
             watch['plaza_autofill'] = {'applied_count': len(synced['applied']),
                 'before_count': synced['public_before_count'], 'after_count': synced['public_after_count'],
                 'missing_models': synced['missing_after'], 'issues': synced['issues'],
+                'display_outcomes': plaza_display_outcomes(synced),
                 'billing_unchanged': synced['billing_unchanged'], 'finished_at': synced['finished_at']}
         if stage.returncode:
             reason = 'PLAZA_AUTOFILL_EXIT_' + str(stage.returncode)

@@ -43,3 +43,17 @@ class PlazaAutofillTests(unittest.TestCase):
     def test_malformed_checkpoint_is_not_normal(self):
         w=self.run_fake(lambda out,req:(out/'plaza-autofill.json').write_text('{bad'))
         self.assertEqual(w['gaps'][0]['reason'],'PLAZA_AUTOFILL_INVALID_RESULT')
+
+
+class DisplayOutcomeTests(unittest.TestCase):
+    def test_hidden_unknown_zero_native_price_and_review_are_distinct(self):
+        outcomes=audit.plaza_display_outcomes({
+            'plan':[{'id':'hidden-model','status':'preserved_hidden'}],
+            'applied':[{'id':'unknown-model','method':'POST'},{'id':'image-model','method':'PUT'}],
+            'public_after':[{'id':'unknown-model','tiers':[{'input':None,'output':None}]},
+                {'id':'image-model','group_offers':[{'unit':'images','unit_price':0}]}],
+            'missing_after':['hidden-model','pending-model','pending-model'],
+            'issues':[{'id':'unsafe-model','reason':'SOURCE_IDENTITY_DISCLOSURE'}]})
+        self.assertEqual(outcomes,{'added_models':['unknown-model'],'extended_models':['image-model'],
+            'preserved_hidden_models':['hidden-model'],'unknown_price_models':['unknown-model'],
+            'remaining_models':['pending-model'],'review_models':['unsafe-model']})
