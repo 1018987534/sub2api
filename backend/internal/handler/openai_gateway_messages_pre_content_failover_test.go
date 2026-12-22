@@ -80,10 +80,19 @@ type unexpectedEOFReader struct{}
 func (unexpectedEOFReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 type preContentFailoverScenario struct {
-	accounts    []service.Account
-	respond     func(call int) (*http.Response, error)
-	passthrough *service.ErrorPassthroughService
-	requestBody string
+	accounts       []service.Account
+	respond        func(call int) (*http.Response, error)
+	passthrough    *service.ErrorPassthroughService
+	requestBody    string
+	targetPlatform string
+}
+
+type preContentFailoverAccountRepo struct {
+	*grokCredentialHandlerRepo
+}
+
+func (r *preContentFailoverAccountRepo) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]service.Account, error) {
+	return r.accounts, nil
 }
 
 func preContentAccounts(count int) []service.Account {
@@ -115,7 +124,7 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	groupID := int64(9101)
-	repo := &grokCredentialHandlerRepo{accounts: sc.accounts, missingOnGet: map[int64]bool{}}
+	repo := &preContentFailoverAccountRepo{&grokCredentialHandlerRepo{accounts: sc.accounts, missingOnGet: map[int64]bool{}}}
 	upstream := &preContentFailoverUpstream{respond: sc.respond}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Gateway.MaxAccountSwitches = 3
@@ -144,11 +153,20 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 		User:  &service.User{ID: 9103, Status: service.StatusActive},
 		Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI, Status: service.StatusActive, AllowMessagesDispatch: true},
 	}
+	if sc.targetPlatform != "" {
+		apiKey.Group.Platform = service.PlatformComposite
+	}
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
 		service.BindErrorPassthroughService(c, sc.passthrough)
+		if sc.targetPlatform != "" {
+			ctx := service.WithCompositeRouteDecision(c.Request.Context(), service.CompositeRouteDecision{
+				Matched: true, TargetPlatform: sc.targetPlatform,
+			})
+			c.Request = c.Request.WithContext(ctx)
+		}
 		c.Next()
 	})
 	router.POST("/v1/messages", h.Messages)
@@ -162,6 +180,37 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
 	return rec, upstream
+}
+
+func TestCompositeMessagesNoAvailableAccountsUsesConfiguredResponse(t *testing.T) {
+	const sensitiveMessage = "No upstream account is currently available for this model. Please retry later."
+	const safeMessage = "This model is temporarily unavailable. Please try again later."
+	for _, tt := range []struct {
+		name, routeTarget, ruleMessage, message string
+		status                                  int
+	}{
+		{name: "matched target with safe custom message", routeTarget: service.PlatformZhipu, ruleMessage: safeMessage, message: safeMessage, status: http.StatusTooManyRequests},
+		{name: "matched target redacts source details", routeTarget: service.PlatformZhipu, ruleMessage: sensitiveMessage, message: "The service could not complete this request. Please try again later.", status: http.StatusTooManyRequests},
+		{name: "different target", routeTarget: service.PlatformDeepseek, ruleMessage: safeMessage, message: "Service temporarily unavailable", status: http.StatusServiceUnavailable},
+		{name: "ordinary group", ruleMessage: safeMessage, message: "Service temporarily unavailable", status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ruleStatus := http.StatusTooManyRequests
+			rules := []*model.ErrorPassthroughRule{{
+				Enabled: true, Keywords: []string{"composite_no_available_accounts"},
+				Platforms: []string{service.PlatformZhipu}, MatchMode: model.MatchModeAll,
+				ResponseCode: &ruleStatus, CustomMessage: &tt.ruleMessage,
+			}}
+			responses := service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: rules}, nil)
+			rec, upstream := serveMessagesScenario(t, preContentFailoverScenario{
+				targetPlatform: tt.routeTarget, passthrough: responses,
+				requestBody: "{\"model\":\"glm-5.3\",\"max_tokens\":32,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}",
+			})
+			require.Zero(t, upstream.calls())
+			require.Equal(t, tt.status, rec.Code, rec.Body.String())
+			require.Equal(t, tt.message, gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+		})
+	}
 }
 
 // requireEndsWithSSEError checks that a response already committed as SSE ends
