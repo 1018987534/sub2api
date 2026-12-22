@@ -11,10 +11,24 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 29 // v29: per-user blocked_account_ids must survive authentication caching.
+const apiKeyAuthSnapshotVersion = 30 // v30: keep per-user blocked accounts and add group image_price_8k.
+
+func apiKeyAuthSnapshotVersionForCandidate(candidate bool) int {
+	if candidate {
+		// The candidate temporarily reads only v29-compatible group fields until
+		// its promotion hook has applied the deferred group image-price column.
+		return apiKeyAuthSnapshotVersion - 1
+	}
+	return apiKeyAuthSnapshotVersion
+}
+
+func currentAPIKeyAuthSnapshotVersion() int {
+	return apiKeyAuthSnapshotVersionForCandidate(releasecontrol.Candidate())
+}
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -325,7 +339,7 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 	if entry.Snapshot == nil {
 		return nil, false, nil
 	}
-	if entry.Snapshot.Version != apiKeyAuthSnapshotVersion {
+	if entry.Snapshot.Version != currentAPIKeyAuthSnapshotVersion() {
 		return nil, false, nil
 	}
 	return s.snapshotToAPIKey(key, entry.Snapshot), true, nil
@@ -336,7 +350,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		return nil
 	}
 	snapshot := &APIKeyAuthSnapshot{
-		Version:     apiKeyAuthSnapshotVersion,
+		Version:     currentAPIKeyAuthSnapshotVersion(),
 		APIKeyID:    apiKey.ID,
 		UserID:      apiKey.UserID,
 		GroupID:     apiKey.GroupID,
@@ -399,6 +413,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ImagePrice1K:                    apiKey.Group.ImagePrice1K,
 			ImagePrice2K:                    apiKey.Group.ImagePrice2K,
 			ImagePrice4K:                    apiKey.Group.ImagePrice4K,
+			ImagePrice8K:                    apiKey.Group.ImagePrice8K,
 			VideoRateIndependent:            apiKey.Group.VideoRateIndependent,
 			VideoRateMultiplier:             apiKey.Group.VideoRateMultiplier,
 			VideoPrice480P:                  apiKey.Group.VideoPrice480P,
@@ -506,6 +521,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ImagePrice1K:                    snapshot.Group.ImagePrice1K,
 			ImagePrice2K:                    snapshot.Group.ImagePrice2K,
 			ImagePrice4K:                    snapshot.Group.ImagePrice4K,
+			ImagePrice8K:                    snapshot.Group.ImagePrice8K,
 			VideoRateIndependent:            snapshot.Group.VideoRateIndependent,
 			VideoRateMultiplier:             snapshot.Group.VideoRateMultiplier,
 			VideoPrice480P:                  snapshot.Group.VideoPrice480P,

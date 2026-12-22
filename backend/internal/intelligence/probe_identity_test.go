@@ -22,7 +22,7 @@ func TestIntelligenceConcurrentChecksHaveIndependentSessions(t *testing.T) {
 		_, _ = fmt.Fprint(w, "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"21\"}]}]}")
 	}))
 	defer server.Close()
-	probe := &HTTPProbe{Endpoint: server.URL, Resolve: func(context.Context, Config) (string, error) { return "fixture-key", nil }}
+	probe := &HTTPProbe{LoadDubias: fixtureDubiasLoader, Endpoint: server.URL, Resolve: func(context.Context, Config) (string, error) { return "fixture-key", nil }}
 	const count = 16
 	records := make(chan Record, count)
 	var wg sync.WaitGroup
@@ -30,7 +30,9 @@ func TestIntelligenceConcurrentChecksHaveIndependentSessions(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			records <- probe.Run(context.Background(), DefaultConfig(123))
+			c := DefaultConfig(123)
+			c.Model = "real-model"
+			records <- probe.Run(context.Background(), c)
 		}()
 	}
 	wg.Wait()
@@ -38,7 +40,7 @@ func TestIntelligenceConcurrentChecksHaveIndependentSessions(t *testing.T) {
 	for record := range records {
 		require.Equal(t, "normal", record.Status)
 	}
-	require.Len(t, sessions, count)
+	require.Len(t, sessions, count*3)
 	seen := make(map[string]bool, count)
 	for _, session := range sessions {
 		_, err := uuid.Parse(session)

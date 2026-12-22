@@ -1041,7 +1041,7 @@ func (_q *GroupQuery) sqlCount(ctx context.Context) (int, error) {
 }
 
 func (_q *GroupQuery) querySpec() *sqlgraph.QuerySpec {
-	_spec := sqlgraph.NewQuerySpec(group.Table, group.Columns, sqlgraph.NewFieldSpec(group.FieldID, field.TypeInt64))
+	_spec := sqlgraph.NewQuerySpec(group.Table, group.QueryColumns(), sqlgraph.NewFieldSpec(group.FieldID, field.TypeInt64))
 	_spec.From = _q.sql
 	if unique := _q.ctx.Unique; unique != nil {
 		_spec.Unique = *unique
@@ -1085,7 +1085,7 @@ func (_q *GroupQuery) sqlQuery(ctx context.Context) *sql.Selector {
 	t1 := builder.Table(group.Table)
 	columns := _q.ctx.Fields
 	if len(columns) == 0 {
-		columns = group.Columns
+		columns = group.QueryColumns()
 	}
 	selector := builder.Select(t1.Columns(columns...)...).From(t1)
 	if _q.sql != nil {

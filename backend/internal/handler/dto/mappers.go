@@ -132,6 +132,9 @@ func GroupFromServiceShallow(g *service.Group) *Group {
 		return nil
 	}
 	out := groupFromServiceBase(g)
+	// This mapper feeds customer API responses, including groups nested under
+	// API keys, subscriptions, redeem codes and usage logs.
+	out.Description = ""
 	return &out
 }
 
@@ -214,6 +217,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		ImagePrice1K:                    g.ImagePrice1K,
 		ImagePrice2K:                    g.ImagePrice2K,
 		ImagePrice4K:                    g.ImagePrice4K,
+		ImagePrice8K:                    g.ImagePrice8K,
 		VideoPrice480P:                  g.VideoPrice480P,
 		VideoPrice720P:                  g.VideoPrice720P,
 		VideoPrice1080P:                 g.VideoPrice1080P,

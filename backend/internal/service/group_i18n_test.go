@@ -23,8 +23,7 @@ func TestNormalizeGroupI18n(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, GroupI18n{
-			"en":    {Name: "Standard", Description: "Pro + Max pool"},
-			"zh-TW": {Description: "僅描述"},
+			"en": {Name: "Standard"},
 		}, got)
 	})
 
@@ -77,7 +76,7 @@ func TestCloneGroupI18nForDuplicate(t *testing.T) {
 	got := cloneGroupI18nForDuplicate(source)
 
 	// 副本改了 name；名称译文若照搬，副本与源分组在该语言下会同名。
-	require.Equal(t, GroupI18n{"en": {Description: "Pro + Max pool"}}, got)
+	require.Empty(t, got)
 	require.Equal(t, "Standard", source["en"].Name, "source must not be mutated")
 	require.NotNil(t, cloneGroupI18nForDuplicate(nil))
 }

@@ -21,7 +21,7 @@ func TestAdminService_CreateGroup_NormalizesI18n(t *testing.T) {
 		Platform:       PlatformAnthropic,
 		RateMultiplier: 1.0,
 		I18n: GroupI18n{
-			"en": {Name: " Claude Code - Standard ", Description: "Pro + Max pool"},
+			"en": {Name: " Claude Code - Standard "},
 			"zh": {},
 		},
 	})
@@ -29,7 +29,7 @@ func TestAdminService_CreateGroup_NormalizesI18n(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, repo.created)
 	require.Equal(t, GroupI18n{
-		"en": {Name: "Claude Code - Standard", Description: "Pro + Max pool"},
+		"en": {Name: "Claude Code - Standard"},
 	}, repo.created.I18n)
 }
 
@@ -91,12 +91,12 @@ func TestAdminService_UpdateGroup_I18n(t *testing.T) {
 	t.Run("provided i18n replaces stored translations as a whole", func(t *testing.T) {
 		repo := &groupRepoStubForAdmin{getByID: newExisting()}
 		svc := &adminServiceImpl{groupRepo: repo}
-		next := GroupI18n{"zh": {Description: " 号池 "}}
+		next := GroupI18n{"zh": {Name: " 标准 "}}
 
 		_, err := svc.UpdateGroup(context.Background(), 1, &UpdateGroupInput{I18n: &next})
 
 		require.NoError(t, err)
-		require.Equal(t, GroupI18n{"zh": {Description: "号池"}}, repo.updated.I18n)
+		require.Equal(t, GroupI18n{"zh": {Name: "标准"}}, repo.updated.I18n)
 	})
 
 	t.Run("empty i18n clears stored translations", func(t *testing.T) {
@@ -146,5 +146,5 @@ func TestCloneGroupForDuplicate_DropsNameTranslations(t *testing.T) {
 
 	clone := cloneGroupForDuplicate(source, "op-1")
 
-	require.Equal(t, GroupI18n{"en": {Description: "Pro + Max pool"}}, clone.I18n)
+	require.Empty(t, clone.I18n)
 }

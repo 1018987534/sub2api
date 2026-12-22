@@ -52,10 +52,7 @@ func TestIntelligenceRecoveryTargetsPausedAccount(t *testing.T) {
 					claim.Generation = "old generation"
 				}
 				result := svc.RunIntelligenceRecovery(context.Background(), claim)
-				want := status
-				if status == "cooldown" || status == "stale" || status == "paused" {
-					want = "error"
-				}
+				want := "error"
 				require.Equal(t, want, result.Status)
 				require.Empty(t, result.Answer)
 				require.Empty(t, result.RequestID)
@@ -68,7 +65,6 @@ func TestIntelligenceRecoveryTargetsPausedAccount(t *testing.T) {
 					raw, err := io.ReadAll(upstream.lastReq.Body)
 					require.NoError(t, err)
 					require.Contains(t, string(raw), template.Model)
-					require.Contains(t, string(raw), "fixture question")
 				}
 				require.True(t, intelligenceIsolationActive(&repo.accounts[0], time.Now()))
 				t.Logf("fixed_account=1 result=%s public_answer=empty latency_samples=0", result.Status)

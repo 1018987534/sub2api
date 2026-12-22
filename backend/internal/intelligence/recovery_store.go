@@ -3,6 +3,7 @@ package intelligence
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -102,6 +103,27 @@ func (s *SQLRecoveryStore) ClaimRecovery(ctx context.Context, c Config) (*Recove
 	if err != nil {
 		return nil, err
 	}
+	// Preserve the original episode's model/effort/protocol, including after a
+	// restart or config edit. Old episodes without a snapshot keep the template.
+	var snapshot []byte
+	if err = tx.QueryRowContext(ctx, `SELECT extra->'intelligence_recovery_config' FROM accounts WHERE id=$1`, claim.AccountID).Scan(&snapshot); err != nil {
+		return nil, err
+	}
+	if len(snapshot) > 0 && string(snapshot) != "null" {
+		var saved Config
+		if err = json.Unmarshal(snapshot, &saved); err != nil {
+			return nil, err
+		}
+		saved = saved.ForExecution()
+		if err = saved.Validate(); err != nil {
+			return nil, err
+		}
+		claim.Config = saved
+		if _, err = tx.ExecContext(ctx, `UPDATE intelligence_recovery_queue SET lease_until=NOW()+($2::integer * INTERVAL '1 second') WHERE lease_token=$1`, claim.Token, saved.TimeoutSeconds+60); err != nil {
+			return nil, err
+		}
+	}
+	c = claim.Config
 	_, err = tx.ExecContext(ctx, `INSERT INTO intelligence_recovery_runs(lease_token,account_id,account_name,group_id,group_name,model,reasoning_effort,protocol,retry_step,started_at,lease_until)
  SELECT q.lease_token,q.account_id,a.name,$2,COALESCE((SELECT name FROM groups WHERE id=$2),''),$3,$4,$5,q.retry_step,$6,q.lease_until
  FROM intelligence_recovery_queue q JOIN accounts a ON a.id=q.account_id WHERE q.lease_token=$1`, claim.Token, c.GroupID, c.Model, c.ReasoningEffort, c.Protocol, claim.StartedAt)

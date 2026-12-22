@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,12 +20,13 @@ func TestGroupLocalized_ReplacesTextAndDropsTranslations(t *testing.T) {
 	g := localizableGroup().Localized("en")
 
 	require.Equal(t, "Standard", g.Name)
-	require.Equal(t, "Pro + Max pool", g.Description)
+	require.Empty(t, g.Description)
 
 	raw, err := json.Marshal(g)
 	require.NoError(t, err)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, "", decoded["description"])
 	require.NotContains(t, decoded, "i18n", "user-facing output must not carry the translation table")
 }
 
@@ -32,8 +34,25 @@ func TestGroupLocalized_KeepsOriginalWhenLanguageHasNoTranslation(t *testing.T) 
 	g := localizableGroup().Localized("zh")
 
 	require.Equal(t, "标准", g.Name)
-	require.Equal(t, "号池", g.Description)
+	require.Empty(t, g.Description)
 	require.Nil(t, g.I18n)
+}
+
+func TestCustomerGroupMappingsOmitDescription(t *testing.T) {
+	source := &service.Group{ID: 1, Name: "standard", Description: "private operator note"}
+	groups := map[string]*Group{
+		"direct":       GroupFromService(source),
+		"shallow":      GroupFromServiceShallow(source),
+		"api_key":      APIKeyFromService(&service.APIKey{Group: source}).Group,
+		"redeem_code":  RedeemCodeFromService(&service.RedeemCode{Group: source}).Group,
+		"usage_log":    UsageLogFromService(&service.UsageLog{Group: source}).Group,
+		"subscription": UserSubscriptionFromService(&service.UserSubscription{Group: source}).Group,
+	}
+	for name, group := range groups {
+		require.NotNil(t, group, name)
+		require.Empty(t, group.Description, name)
+	}
+	require.Equal(t, source.Description, GroupFromServiceAdmin(source).Description)
 }
 
 func TestLocalized_NilSafe(t *testing.T) {

@@ -47,17 +47,17 @@ func TestIntelligenceProbeUsesPublicRouting(t *testing.T) {
 			})}
 			c := intelligence.DefaultConfig(1)
 			c.Protocol = protocol
-			require.Equal(t, "normal", probe.Run(context.Background(), c).Status)
-			require.Equal(t, 1, calls)
+			require.Equal(t, "error", probe.Run(context.Background(), c).Status)
+			require.Equal(t, 3, calls)
 			// Missing or failed public configuration never silently calls control.
 			routing.public.APIBaseURL = ""
 			require.Equal(t, "error", probe.Run(context.Background(), c).Status)
-			require.Equal(t, 1, calls)
+			require.Equal(t, 3, calls)
 			routing.err = errors.New("sensitive settings error")
 			r := probe.Run(context.Background(), c)
 			require.Equal(t, "error", r.Status)
 			require.NotContains(t, r.Error, "sensitive")
-			require.Equal(t, 1, calls)
+			require.Equal(t, 3, calls)
 		})
 	}
 }

@@ -171,72 +171,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			})
 		}).
 		WithGroup(func(q *dbent.GroupQuery) {
-			q.Select(
-				group.FieldID,
-				group.FieldName,
-				group.FieldPlatform,
-				group.FieldIsExclusive,
-				group.FieldStatus,
-				group.FieldSubscriptionType,
-				group.FieldRateMultiplier,
-				group.FieldDailyLimitUsd,
-				group.FieldWeeklyLimitUsd,
-				group.FieldMonthlyLimitUsd,
-				group.FieldAllowImageGeneration,
-				group.FieldAllowBatchImageGeneration,
-				group.FieldImageCountBilling,
-				group.FieldImageRateIndependent,
-				group.FieldImageRateMultiplier,
-				group.FieldImagePrice1k,
-				group.FieldImagePrice2k,
-				group.FieldImagePrice4k,
-				group.FieldVideoRateIndependent,
-				group.FieldVideoRateMultiplier,
-				group.FieldVideoPrice480p,
-				group.FieldVideoPrice720p,
-				group.FieldVideoPrice1080p,
-				group.FieldVideoModelPrices,
-				group.FieldWebSearchPricePerCall,
-				group.FieldSearchPricePer1k,
-				group.FieldAudioRealtimePricePerMin,
-				group.FieldAudioTtsPricePerMillionChars,
-				group.FieldAudioSttPricePerHour,
-				group.FieldLongContextPricingEnabled,
-				group.FieldModelPricing,
-				group.FieldClaudeCodeOnly,
-				group.FieldFallbackGroupID,
-				group.FieldFallbackGroupIDOnInvalidRequest,
-				group.FieldModelRoutingEnabled,
-				group.FieldModelRouting,
-				group.FieldMcpXMLInject,
-				group.FieldSupportedModelScopes,
-				group.FieldAllowMessagesDispatch,
-				group.FieldAllowLive,
-				group.FieldForceOpenaiFast,
-				group.FieldForceOpenaiUltrafast,
-				group.FieldFreeOpenaiFast,
-				group.FieldDefaultMappedModel,
-				group.FieldMessagesDispatchModelConfig,
-				group.FieldModelAllowlist,
-				group.FieldCodexModelsManifestConfig,
-				group.FieldRpmLimit,
-				group.FieldMaxReasoningEffort,
-				group.FieldMaxReasoningEffortOverLimit,
-				group.FieldReasoningEffortMappings,
-				group.FieldPeakRateEnabled,
-				group.FieldPeakStart,
-				group.FieldPeakEnd,
-				group.FieldPeakRateMultiplier,
-				// 分组利润控制：认证快照是调度门 enable 判定的直接来源，
-				// 漏选会让门静默失效；新增快照分组字段时必须同步本投影，
-				// 集成测试对账兜底。
-				group.FieldProfitControlEnabled,
-				group.FieldProfitMinMargin,
-				group.FieldProfitSafetyBuffer,
-				group.FieldMinCacheRate,
-				// OpenAI 选号从 ctx 分组读取隐私门，漏选会放行未设置隐私的账号。
-				group.FieldRequirePrivacySet,
-			)
+			q.Select(apiKeyAuthGroupProjection(candidateGroupImagePrice8KAvailable())...)
 		}).
 		Only(ctx)
 	if err != nil {
@@ -246,6 +181,86 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		return nil, err
 	}
 	return apiKeyEntityToService(m), nil
+}
+
+func apiKeyAuthGroupProjection(includeImagePrice8K bool) []string {
+	fields := []string{
+		group.FieldID,
+		group.FieldName,
+		group.FieldPlatform,
+		group.FieldIsExclusive,
+		group.FieldStatus,
+		group.FieldSubscriptionType,
+		group.FieldRateMultiplier,
+		group.FieldDailyLimitUsd,
+		group.FieldWeeklyLimitUsd,
+		group.FieldMonthlyLimitUsd,
+		group.FieldAllowImageGeneration,
+		group.FieldAllowBatchImageGeneration,
+		group.FieldImageCountBilling,
+		group.FieldImageRateIndependent,
+		group.FieldImageRateMultiplier,
+		group.FieldImagePrice1k,
+		group.FieldImagePrice2k,
+		group.FieldImagePrice4k,
+		group.FieldVideoRateIndependent,
+		group.FieldVideoRateMultiplier,
+		group.FieldVideoPrice480p,
+		group.FieldVideoPrice720p,
+		group.FieldVideoPrice1080p,
+		group.FieldVideoModelPrices,
+		group.FieldWebSearchPricePerCall,
+		group.FieldSearchPricePer1k,
+		group.FieldAudioRealtimePricePerMin,
+		group.FieldAudioTtsPricePerMillionChars,
+		group.FieldAudioSttPricePerHour,
+		group.FieldLongContextPricingEnabled,
+		group.FieldModelPricing,
+		group.FieldClaudeCodeOnly,
+		group.FieldFallbackGroupID,
+		group.FieldFallbackGroupIDOnInvalidRequest,
+		group.FieldModelRoutingEnabled,
+		group.FieldModelRouting,
+		group.FieldMcpXMLInject,
+		group.FieldSupportedModelScopes,
+		group.FieldAllowMessagesDispatch,
+		group.FieldAllowLive,
+		group.FieldForceOpenaiFast,
+		group.FieldForceOpenaiUltrafast,
+		group.FieldFreeOpenaiFast,
+		group.FieldDefaultMappedModel,
+		group.FieldMessagesDispatchModelConfig,
+		group.FieldModelAllowlist,
+		group.FieldCodexModelsManifestConfig,
+		group.FieldRpmLimit,
+		group.FieldMaxReasoningEffort,
+		group.FieldMaxReasoningEffortOverLimit,
+		group.FieldReasoningEffortMappings,
+		group.FieldPeakRateEnabled,
+		group.FieldPeakStart,
+		group.FieldPeakEnd,
+		group.FieldPeakRateMultiplier,
+		// 分组利润控制：认证快照是调度门 enable 判定的直接来源，
+		// 漏选会让门静默失效；新增快照分组字段时必须同步本投影，
+		// 集成测试对账兜底。
+		group.FieldProfitControlEnabled,
+		group.FieldProfitMinMargin,
+		group.FieldProfitSafetyBuffer,
+		group.FieldMinCacheRate,
+		// OpenAI 选号从 ctx 分组读取隐私门，漏选会放行未设置隐私的账号。
+		group.FieldRequirePrivacySet,
+	}
+	if includeImagePrice8K {
+		for i, field := range fields {
+			if field == group.FieldImagePrice4k {
+				fields = append(fields, "")
+				copy(fields[i+2:], fields[i+1:])
+				fields[i+1] = group.FieldImagePrice8k
+				break
+			}
+		}
+	}
+	return fields
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {
@@ -1006,6 +1021,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		ImagePrice1K:                    g.ImagePrice1k,
 		ImagePrice2K:                    g.ImagePrice2k,
 		ImagePrice4K:                    g.ImagePrice4k,
+		ImagePrice8K:                    g.ImagePrice8k,
 		BatchImageDiscountMultiplier:    g.BatchImageDiscountMultiplier,
 		BatchImageHoldMultiplier:        g.BatchImageHoldMultiplier,
 		VideoRateIndependent:            g.VideoRateIndependent,

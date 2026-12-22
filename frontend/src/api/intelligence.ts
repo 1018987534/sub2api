@@ -2,6 +2,7 @@ import { apiClient } from './client'
 import { repeatedArrayParamsSerializer } from './channelMonitorV2'
 
 export interface IntelligenceConfig {
+ detector?: 'dubias-v1'
  group_id: number
  probe_id?: number
  version: number
@@ -17,8 +18,31 @@ export interface IntelligenceConfig {
  expected: string[]
  updated_by: number
 }
+export interface DubiasCandidate {
+ display_name: string
+ probability: number | null
+}
+export interface DubiasResult {
+ detector: 'dubias-v1'
+ sdk_revision: string
+ data_sha256: string
+ built_at: string
+ expected_model: string
+ reason: string
+ threshold?: number
+ minimum_margin?: number
+ samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string; account_id?: number; error_code?: string; http_status?: number; retries?: Array<{ http_status: number; request_id?: string; delay_ms: number }>}>
+ analysis?: {
+  probability: number | null
+  used_outputs?: number
+  diagnostics?: Array<{index: number; parsed_numbers: number; minimum_numbers: number; accepted: boolean}>
+  results: Array<DubiasCandidate & { model: string }>
+ }
+}
 export interface IntelligenceRecord {
+ fingerprint?: DubiasResult
  account_id?: number
+ paused?: boolean
  id: number
  group_id: number
  checked_at: string
@@ -51,6 +75,31 @@ export interface IntelligenceRecordDetail {
  answer: string
  model: string
  reasoning_effort: string
+ checked_at?: string
+ duration_ms?: number
+ protocol?: IntelligenceConfig['protocol']
+ fingerprint?: PublicFingerprintDetail
+}
+// This customer DTO deliberately does not reuse the administrator DubiasResult.
+export interface PublicFingerprintDetail {
+ candidates?: DubiasCandidate[]
+ message: string
+ reference_version?: string
+ probability: number | null
+ second_probability: number | null
+ threshold: number | null
+ minimum_margin: number | null
+ used_outputs: number | null
+ samples: Array<{
+  expected_count: number
+  retry_count?: number
+  parsed_numbers: number | null
+  minimum_numbers: number | null
+  accepted: boolean | null
+  answer: string
+  answer_state: 'numeric' | 'empty' | 'withheld'
+  message?: string
+ }>
 }
 export async function getIntelligenceRecordDetail(groupId: number, recordId: number, signal?: AbortSignal) {
  return (await apiClient.get<IntelligenceRecordDetail>(

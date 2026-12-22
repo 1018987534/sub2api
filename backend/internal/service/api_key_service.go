@@ -1076,8 +1076,8 @@ func (s *APIKeyService) GetBillingGroupInfo(ctx context.Context, groupID int64, 
 	if err != nil {
 		return nil, err
 	}
-	name, description := group.I18n.Localize(language, group.Name, group.Description)
-	return &BillingGroupInfo{Name: name, Description: description}, nil
+	name, _ := group.I18n.Localize(language, group.Name, "")
+	return &BillingGroupInfo{Name: name, Description: ""}, nil
 }
 
 // GetAvailableGroups 获取用户有权限绑定的分组列表

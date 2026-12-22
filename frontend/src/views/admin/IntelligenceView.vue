@@ -14,7 +14,7 @@
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div class="min-w-0 flex-1 basis-72">
             <h2 id="pause-threshold-heading" class="text-sm font-semibold">账号自动保护</h2>
-            <p id="pause-threshold-hint" class="preview-note mt-1">所有受保护分组共用此门槛，降智账号仅在正常账号不可用时使用。同一账号跨组、跨模型累计检测结果，正常结果或该账号的检测错误会中断连续计数。</p>
+            <p id="pause-threshold-hint" class="preview-note mt-1">每轮只选一个账号并锁定完成 3 次采样。指纹不一致达到门槛后，该账号自动转备用；备用账号固定账号复测，指纹一致后恢复。</p>
           </div>
           <div class="flex flex-wrap items-end gap-2">
             <label class="field w-48">
@@ -59,7 +59,7 @@
                 <span v-if="adding" class="model-option model-option-active">新增模型</span>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
-                <span>每个模型独立检测，结果用于渠道状态展示和账号自动保护。</span>
+                <span>每个模型独立检测；每轮固定一个账号，结果用于账号保护和渠道状态展示。</span>
                 <button v-if="adding" type="button" class="btn-secondary" :disabled="busy" @click="cancelModel">取消添加</button>
                 <button v-else-if="draft.version" type="button" class="text-xs font-medium text-red-600 dark:text-red-400" :disabled="busy" @click="removeModel">{{ deleting ? '移除中…' : '移除模型' }}</button>
               </div>
@@ -72,7 +72,7 @@
                 <label class="field"><span>单次超时（秒）</span><input v-model.number="draft.timeout_seconds" type="number" min="5" max="900"></label>
                 <label class="field"><span>模型</span><input v-model="draft.model" maxlength="128" :aria-invalid="!!modelError"><span v-if="modelError" role="alert" class="!text-red-600">{{ modelError }}</span></label>
                 <label class="field"><span>协议</span><select v-model="draft.protocol"><option value="responses">OpenAI Responses</option><option value="chat_completions">OpenAI Chat Completions</option><option value="messages">Anthropic Messages</option></select></label>
-                <label class="field"><span>reasoning effort <em>（Messages 协议忽略）</em></span><select v-model="draft.reasoning_effort" :disabled="draft.protocol === 'messages'"><option v-for="v in efforts" :key="v" :value="v">{{ v }}</option></select></label>
+                <label class="field"><span>reasoning effort</span><select v-model="draft.reasoning_effort"><option v-for="v in efforts" :key="v" :value="v">{{ v }}</option></select></label>
               </div>
             </section>
             <section class="form-section" aria-labelledby="key-heading">
@@ -94,20 +94,16 @@
                 <p v-if="keysLoading" class="text-xs text-gray-500">正在读取 Key…</p>
                 <p v-else-if="keysError" role="alert" class="text-xs text-red-600">{{ keysError }}，请刷新重试。</p>
                 <p v-else-if="!keyOptions.length" class="text-xs text-amber-600">未找到绑定本分组的 API Key；请先在「API 密钥」创建，再回来刷新。</p>
-                <p class="text-xs text-gray-500">仅列出当前登录管理员名下、绑定本分组的站内 API Key；停用、过期或额度耗尽的 Key 不可选。不显示或复制密钥明文，不是系统管理接口的 Admin API Key。</p>
+                <p class="text-xs text-gray-500">仅列出当前登录管理员名下、绑定本分组的站内 API Key，用于验证检测配置归属；内部检测锁定账号，不经过普通请求换号。停用、过期或额度耗尽的 Key 不可选。不显示或复制密钥明文，不是系统管理接口的 Admin API Key。</p>
               </div>
             </section>
             <section class="form-section" aria-labelledby="answer-heading">
-              <h3 id="answer-heading" class="section-heading"><span>03</span>提示词与答案</h3>
-              <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-                <label class="field prompt-field"><span>提示词（最多 32KB）</span><textarea v-model="draft.prompt" maxlength="32768" rows="9"></textarea></label>
-                <div class="space-y-4">
-                  <label class="field"><span>答案匹配</span><select v-model="draft.match_mode"><option value="contains_any">包含任一关键词（NFKC）</option><option value="exact">完全匹配（NFKC）</option></select></label>
-                  <label class="field"><span>期望答案（每行一个；默认：21）</span><textarea v-model="expectedText" rows="5"></textarea></label>
-                </div>
-              </div>
+              <h3 id="answer-heading" class="section-heading"><span>03</span>Dubias 模型指纹</h3>
+              <p class="text-sm">每轮按当前分组正常选出一个账号，锁定该账号连续完成 3 道随机多语言数字题，在本站服务器本地对照固定参考库评分。不调用 AI 评审。</p>
+              <p class="mt-2 text-xs text-gray-500">完整三样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点，才显示指纹一致或不一致；其余显示无法判定。概率仅适用于参考库内候选，不是模型身份认证或智力结论。</p>
+              <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。临时限流或服务异常会在同一账号上重试原题，仍保持同一账号和并发名额。中途失败不切换其他账号拼样本，记为无法判定，不据此转备用或恢复。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
             </section>
-            <p class="config-footnote">内置糖果题仅接受最终数字 21；旧版“手感、21”关键词配置也按此规则判断。自定义题目按所选匹配方式判断。检测会实际消耗所绑定 Key 的额度。系统不重试请求；失败只写入 error 状态。保存采用版本号 CAS，避免覆盖其他管理员的修改。</p>
+            <p class="config-footnote">模型与 reasoning effort 沿用配置。合并指纹类别按固定参考库对应关系比对，未覆盖的型号无法判定。遇到临时限流或服务异常时，在同一账号上重试原题。每题最多重试 2 次，每轮合计最多重试 3 次。已收到的回答不重抽。保存采用版本号 CAS。</p>
           </div>
           <div v-if="!adding && draft.version" class="panel history-panel">
             <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold text-gray-900 dark:text-white">最近 7 天记录</h2><p class="text-xs text-gray-500">{{ draft.model }} · 点击记录查看检测回答</p></div><div class="flex gap-2"><button class="btn-secondary" :disabled="busy || dirty || !draft.version || !draft.api_key_id || keySelectionBlocked" @click="run">{{ running ? '已排队…' : '立即检测' }}</button><button class="btn-secondary" :disabled="historyLoading" @click="loadHistory()">刷新</button></div></div>
@@ -115,8 +111,8 @@
             <div v-else class="space-y-2">
               <button v-for="record in history" :key="record.id" class="history-row" @click="detail = record">
                 <span class="min-w-0 flex-1">
-                  <span><b class="status-badge" :class="statusClass(record.status)">{{ statusLabel(record.status) }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 text-xs">{{ record.account_id ? '账号 #' + record.account_id : '未记录被测账号' }}</span></span>
-                  <span v-if="record.status === 'error'" class="mt-1 block break-words text-xs text-red-600 dark:text-red-400">{{ record.error || '检测失败，未记录错误详情' }}</span>
+                  <span><b class="status-badge" :class="statusClass(record.status)">{{ record.config?.detector === 'dubias-v1' ? statusLabel(record.status) : '历史旧方案' }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 text-xs">{{ record.account_id ? '账号 #' + record.account_id : '未记录被测账号' }}</span></span>
+                  <span v-if="record.status === 'error'" class="mt-1 block break-words text-xs text-red-600 dark:text-red-400">{{ intelligenceReason(record) }}</span>
                 </span>
                 <span class="text-xs text-gray-500">{{ (record.duration_ms / 1000).toFixed(1) }}s <span class="ml-2 text-gray-400">#{{ record.id }}</span></span>
               </button>
@@ -130,10 +126,23 @@
     <BaseDialog :show="!!detail" title="检测详情" width="wide" @close="detail = null">
       <div v-if="detail" class="space-y-4 text-sm">
         <p>{{ statusLabel(detail.status) }} · {{ formatTime(detail.checked_at) }} · {{ detail.duration_ms }}ms · #{{ detail.id }}</p>
-        <p>{{ detail.account_id ? '被测账号 #' + detail.account_id : '未记录被测账号' }}</p>
-        <section v-if="detail.status === 'error'"><h3>检测错误</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ detail.error || '检测失败，未记录错误详情' }}</pre></section>
-        <section v-if="detail.answer || detail.status !== 'error'"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
-        <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p><p>规则：{{ detail.config.match_mode }} / {{ detail.config.expected.join('、') }}</p><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.config.prompt }}</pre></section>
+        <p>{{ detail.account_id ? '固定被测账号 #' + detail.account_id : '未记录被测账号' }}{{ detail.paused ? ' · 已转备用' : '' }}</p>
+        <section v-if="detail.status === 'error'"><h3>{{ detail.fingerprint ? '无法判定原因' : '检测错误' }}</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ intelligenceReason(detail) }}</pre></section>
+        <section v-if="!detail.fingerprint && (detail.answer || detail.status !== 'error')"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
+        <section v-if="detail.fingerprint">
+          <h3>指纹评分</h3>
+          <p>{{ intelligenceReason(detail) }} · 参考库 {{ detail.fingerprint.built_at }}</p>
+          <p>闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p>
+          <p class="mt-2 text-xs text-gray-500">合并指纹类别只能判定类别一致，不能区分其中的具体型号。</p>
+          <DubiasPredictions class="my-3" :candidates="detail.fingerprint.analysis?.results" />
+          <details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · {{ sample.account_id ? '账号 #' + sample.account_id : '历史未记录账号' }}</summary><p class="sample-diagnostic mt-2">{{ sampleDiagnostic(detail.fingerprint, index) }}</p>
+          <ol v-if="sample.retries?.length" class="mt-2 text-xs text-gray-500">
+            <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求返回 HTTP {{ retry.http_status }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · 请求号 {{ retry.request_id }}</span></li>
+          </ol>
+          <p v-if="sample.request_id" class="break-all text-xs text-gray-500">{{ sample.retries?.length ? '末次请求号' : '请求号' }} {{ sample.request_id }}</p><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
+
+{{ sample.answer }}</pre></details><details class="mt-3"><summary>原始检测数据</summary><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><pre class="whitespace-pre-wrap break-words">{{ detail.answer || '未保存原始数据' }}</pre></details></section>
+        <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.detector === 'dubias-v1' ? 'Dubias' : '历史旧方案' }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>
       </div>
     </BaseDialog>
   </AppLayout>
@@ -145,6 +154,8 @@ import { onBeforeRouteLeave } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import IntelligenceRecoveryPanel from './IntelligenceRecoveryPanel.vue'
+import DubiasPredictions from '@/features/channel-monitor-v2-cards/DubiasPredictions.vue'
+import { intelligenceReason, sampleDiagnostic } from './intelligenceDiagnostics'
 import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, runIntelligenceCheck, saveIntelligenceConfig, saveIntelligencePauseThreshold, type IntelligenceConfig, type IntelligenceRecord, getIntelligenceKeyOptions, type IntelligenceKeyOption } from '@/api/intelligence'
 import { getAll } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
@@ -169,7 +180,6 @@ const validPauseThreshold = computed(() => {
   const count = pauseThresholdDraft.value
   return typeof count === 'number' && Number.isInteger(count) && count >= 1 && count <= maxPauseThreshold.value ? count : null
 })
-const expectedText = ref('')
 const publicModelLabel = computed(() => formatIntelligenceModelLabel(draft.value ?? undefined))
 const history = ref<IntelligenceRecord[]>([])
 const hasMore = ref(false)
@@ -203,7 +213,7 @@ let timer: ReturnType<typeof setInterval> | undefined
 const filteredGroups = computed(() => groups.value.filter(g => !search.value.trim() || g.name.toLowerCase().includes(search.value.trim().toLowerCase()) || String(g.id).includes(search.value.trim())))
 const groupConfigs = computed(() => configs.value.filter(c => c.group_id === selected.value?.id))
 const modelOptions = computed(() => groupConfigs.value)
-const input = computed(() => draft.value ? { ...draft.value, expected: expectedText.value.split(/\r?\n/).map(v => v.trim()).filter(Boolean) } : null)
+const input = computed(() => draft.value ? { ...draft.value, detector: 'dubias-v1' as const, prompt: '', match_mode: 'exact' as const, expected: [] } : null)
 const dirty = computed(() => {
   if (!input.value) return false
   if (adding.value) return true
@@ -299,7 +309,6 @@ function editModel(model: IntelligenceConfig, isNew = false) {
   if (!selected.value) return
   adding.value = isNew
   draft.value = clone(model, selected.value.id)
-  expectedText.value = model.expected.join('\n')
   historyGeneration++
   history.value = []
   hasMore.value = false
@@ -336,7 +345,6 @@ async function save() {
     const added = adding.value
     adding.value = false
     draft.value = clone(saved, saved.group_id)
-    expectedText.value = saved.expected.join('\n')
     notice.value = '配置已保存；实际运行间隔为 ' + saved.interval_minutes + ' 分钟。'
     if (added) void loadHistory()
   } catch (e) { if (!disposed) error.value = message(e) }
@@ -390,7 +398,7 @@ function loadMore() {
   const last = history.value.at(-1)
   if (last && !historyLoading.value) void loadHistory(last.id)
 }
-function statusLabel(s: IntelligenceRecord['status']) { return s === 'normal' ? '正常' : s === 'degraded' ? '答案异常' : '错误' }
+function statusLabel(s: IntelligenceRecord['status']) { return s === 'normal' ? '指纹一致' : s === 'degraded' ? '指纹不一致' : '无法判定 / 错误' }
 function statusClass(s: IntelligenceRecord['status']) { return s === 'normal' ? 'status-normal' : s === 'degraded' ? 'status-degraded' : 'status-error' }
 function formatTime(s: string) { return new Date(s).toLocaleString() }
 const hasUnsavedChanges = computed(() => dirty.value || saving.value || deleting.value || pauseThresholdDirty.value || savingPauseThreshold.value)

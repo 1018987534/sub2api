@@ -18,6 +18,10 @@ type intelligenceRecoveryContextKey struct{}
 // handlers, but reuses the exact account's authentication, proxy and protocol
 // forwarding. There is no fallback to another account and no latency recording.
 func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, claim *intelligence.RecoveryClaim) intelligence.Record {
+	return s.runIntelligenceRecovery(parent, claim, nil)
+}
+
+func (s *OpenAIGatewayService) runIntelligenceRecovery(parent context.Context, claim *intelligence.RecoveryClaim, loader intelligence.DubiasLoader) intelligence.Record {
 	start := time.Now()
 	r := intelligence.Record{AccountID: claim.AccountID, CheckedAt: start.UTC(), Status: "error"}
 	ctx, cancel := context.WithTimeout(context.WithValue(parent, intelligenceRecoveryContextKey{}, true), time.Duration(claim.Config.TimeoutSeconds)*time.Second)
@@ -47,43 +51,90 @@ func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, c
 	if slot.ReleaseFunc != nil {
 		defer slot.ReleaseFunc()
 	}
-	path, body, err := intelligence.ProbeRequest(claim.Config)
-	if err != nil {
-		return r
-	}
-	writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
-	c, _ := gin.CreateTestContext(writer)
-	c.Request, err = http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
-	if err != nil {
-		return r
-	}
-	c.Request.Header.Set("Content-Type", "application/json")
-	SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
-	switch claim.Config.Protocol {
-	case "responses":
-		_, err = s.Forward(ctx, c, account, body)
-	case "chat_completions":
-		_, err = s.ForwardAsChatCompletions(ctx, c, account, body, "", "")
-	case "messages":
-		_, err = s.ForwardAsAnthropic(ctx, c, account, body, "", "")
-	default:
-		return r
-	}
-	r.DurationMS = time.Since(start).Milliseconds()
-	if err != nil || writer.overflow || ctx.Err() != nil || writer.status < 200 || writer.status >= 300 {
-		return r
-	}
-	answer, err := intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), claim.Config.Protocol)
-	if err != nil {
-		return r
-	}
-	r.Status = "degraded"
-	if intelligence.Matches(answer, claim.Config) {
-		r.Status = "normal"
-	}
-	// Deliberately discard the answer and gateway metrics: internal recovery has
-	// no intelligence_check_runs, usage_logs or customer monitor representation.
-	return r
+	result := s.runIntelligenceFixedAccount(ctx, cancel, account, claim.Config, loader)
+	result.AccountID = claim.AccountID
+	// Recovery history retains status only, never public samples or billing metrics.
+	result.Answer, result.Error, result.Fingerprint = "", "", nil
+	return result
+}
+
+// The trusted internal marker is a context key, never a client-supplied header.
+// Normal checks and recovery both keep the original deadline and account slot.
+func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, cancel context.CancelFunc, account *Account, config intelligence.Config, loader intelligence.DubiasLoader) intelligence.Record {
+	// Every sample uses the exact isolated account; no group fallback is possible.
+	roundRetriesUsed := 0
+	return intelligence.RunDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
+		sample.AccountID = account.ID
+		path, body, err := intelligence.ProbeRequest(config)
+		if err != nil {
+			return "", err
+		}
+		for {
+			// Never carry response bytes, headers or a request ID across attempts.
+			sample.RequestID = ""
+			writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
+			c, _ := gin.CreateTestContext(writer)
+			c.Request, err = http.NewRequestWithContext(sampleCtx, http.MethodPost, path, bytes.NewReader(body))
+			if err != nil {
+				return "", err
+			}
+			c.Request.Header.Set("Content-Type", "application/json")
+			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+			var forwarded *OpenAIForwardResult
+			switch config.Protocol {
+			case "responses":
+				forwarded, err = s.Forward(sampleCtx, c, account, body)
+			case "chat_completions":
+				forwarded, err = s.ForwardAsChatCompletions(sampleCtx, c, account, body, "", "")
+			case "messages":
+				forwarded, err = s.ForwardAsAnthropic(sampleCtx, c, account, body, "", "")
+			default:
+				return "", intelligence.ErrInvalid
+			}
+			if forwarded != nil && len(forwarded.RequestID) <= 128 {
+				sample.RequestID = forwarded.RequestID
+			}
+			if writer.overflow {
+				return "", &intelligence.SampleError{Code: "response_too_large"}
+			}
+			if sampleCtx.Err() != nil {
+				return "", sampleCtx.Err()
+			}
+			var failure *UpstreamFailoverError
+			if errors.As(err, &failure) && failure != nil {
+				if id := strings.TrimSpace(failure.ResponseHeaders.Get("x-request-id")); len(id) > 0 && len(id) <= 128 {
+					sample.RequestID = id
+				}
+				if failure.transportOutcomeUnknown {
+					return "", &intelligence.SampleError{Code: "network_error"}
+				}
+				if failure.StatusCode >= 400 {
+					// Only an explicit HTTP rejection before any output is safe to repeat.
+					// Local 502s, partially written streams and unknown outcomes are terminal.
+					if roundRetriesUsed < intelligenceRoundRetries && writer.status == 0 && writer.body.Len() == 0 {
+						delay := intelligenceRetryDelay(failure, len(sample.SampleRetries))
+						if delay > 0 && s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, failure.SameAccountRetryDeadline) {
+							roundRetriesUsed++
+							sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{HTTPStatus: failure.StatusCode, RequestID: sample.RequestID, DelayMS: delay.Milliseconds()})
+							continue
+						}
+					}
+					return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: failure.StatusCode}
+				}
+			}
+			if writer.status >= 400 {
+				return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: writer.status}
+			}
+			if err != nil || writer.status < 200 || writer.status >= 300 {
+				return "", &intelligence.SampleError{Code: "request_failed"}
+			}
+			answer, err := intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
+			if err != nil {
+				return "", &intelligence.SampleError{Code: "response_invalid"}
+			}
+			return answer, nil
+		}
+	}, loader)
 }
 
 type intelligenceRecoveryWriter struct {

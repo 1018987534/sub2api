@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent"
+	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/releasecontrol"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -27,6 +29,35 @@ const (
 	databaseInitializationRetryBase  = time.Second
 	databaseInitializationRetryMax   = 30 * time.Second
 )
+
+var candidateGroupImagePrice8KReady atomic.Bool
+
+func candidateGroupImagePrice8KAvailable() bool {
+	return !releasecontrol.Candidate() || candidateGroupImagePrice8KReady.Load()
+}
+
+func candidateGroupQueryColumnsWithoutImagePrice8K() []string {
+	columns := make([]string, 0, len(dbgroup.Columns)-1)
+	for _, column := range dbgroup.Columns {
+		if column != dbgroup.FieldImagePrice8k {
+			columns = append(columns, column)
+		}
+	}
+	return columns
+}
+
+func configureCandidateGroupQueryColumns() {
+	if !releasecontrol.Candidate() {
+		return
+	}
+	deferredColumns := candidateGroupQueryColumnsWithoutImagePrice8K()
+	dbgroup.QueryColumnsProvider = func() []string {
+		if candidateGroupImagePrice8KReady.Load() {
+			return dbgroup.Columns
+		}
+		return deferredColumns
+	}
+}
 
 // initializeDatabaseWithRetry retries only errors that indicate PostgreSQL is
 // temporarily unavailable during startup. Permanent configuration, migration,
@@ -147,6 +178,7 @@ func InitEnt(cfg *config.Config) (*ent.Client, *sql.DB, error) {
 		_ = drv.Close() // 迁移失败时关闭驱动，避免资源泄露
 		return nil, nil, err
 	}
+	configureCandidateGroupQueryColumns()
 
 	// 创建 Ent 客户端，绑定到已配置的数据库驱动。
 	client := ent.NewClient(ent.Driver(drv))
@@ -177,7 +209,16 @@ func InitEnt(cfg *config.Config) (*ent.Client, *sql.DB, error) {
 	}
 
 	if releasecontrol.Candidate() {
-		releasecontrol.BeforePromote(func(ctx context.Context) error { return applyMigrationsFS(ctx, drv.DB(), migrations.FS) })
+		releasecontrol.BeforePromote(func(ctx context.Context) error {
+			if err := applyMigrationsFS(ctx, drv.DB(), migrations.FS); err != nil {
+				return err
+			}
+			if err := ValidateMigrations(ctx, drv.DB()); err != nil {
+				return err
+			}
+			candidateGroupImagePrice8KReady.Store(true)
+			return nil
+		})
 	}
 	return client, drv.DB(), nil
 }

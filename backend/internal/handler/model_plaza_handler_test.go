@@ -109,6 +109,8 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 
 	// 有专属倍率:user_rate_multiplier 序列化输出
 	dto := toModelPlazaGroupDTO(&g, map[int64]float64{2: 0.5})
+	require.Empty(t, dto.Description)
+	require.Equal(t, "d", g.Description)
 	raw, err := json.Marshal(dto)
 	require.NoError(t, err)
 	var decoded map[string]any

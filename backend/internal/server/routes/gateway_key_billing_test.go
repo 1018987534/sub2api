@@ -182,7 +182,7 @@ func TestGatewayRoutesKeyBillingInfoEndToEnd(t *testing.T) {
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 		require.Equal(t, "Standard", body["group_name"])
-		require.Equal(t, "共享账号", body["group_description"])
+		require.Equal(t, "", body["group_description"])
 		require.Equal(t, 0.75, body["group_rate_multiplier"])
 		require.NotContains(t, body, "group_id")
 		require.NotContains(t, w.Body.String(), key)

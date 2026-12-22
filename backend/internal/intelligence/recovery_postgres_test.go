@@ -3,6 +3,7 @@ package intelligence
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/url"
 	"os"
 	"strings"
@@ -197,4 +198,35 @@ func TestIntelligenceSingleDegradedAfterRecovery(t *testing.T) {
 	require.Zero(t, normal)
 	require.Equal(t, 3, total)
 	t.Log("internal normal is invisible; each new degraded result immediately pauses")
+}
+
+func TestIntelligenceRecoveryUsesProtectionSnapshotPostgres(t *testing.T) {
+	db := recoveryTestDB(t)
+	ctx := context.Background()
+	original := DefaultConfig(79)
+	original.Model = "gpt-6.3-astra"
+	original.ReasoningEffort = "low"
+	original.TimeoutSeconds = 111
+	raw, err := json.Marshal(original)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE accounts SET extra=jsonb_set(extra,'{intelligence_recovery_config}',$1::jsonb)", string(raw))
+	require.NoError(t, err)
+	store := &SQLRecoveryStore{DB: db}
+	require.NoError(t, store.Sync(ctx))
+	advanceRecoveryDue(t, db)
+	wrong := DefaultConfig(5)
+	wrong.Model = "other-group-model"
+	wrong.TimeoutSeconds = 10
+	claim, err := store.ClaimRecovery(ctx, wrong)
+	require.NoError(t, err)
+	require.Equal(t, original, claim.Config)
+	var seconds float64
+	require.NoError(t, db.QueryRow("SELECT EXTRACT(EPOCH FROM(lease_until-NOW())) FROM intelligence_recovery_queue").Scan(&seconds))
+	require.InDelta(t, 171, seconds, 1)
+	var group int64
+	var model, effort string
+	require.NoError(t, db.QueryRow("SELECT group_id,model,reasoning_effort FROM intelligence_recovery_runs").Scan(&group, &model, &effort))
+	require.Equal(t, int64(79), group)
+	require.Equal(t, original.Model, model)
+	require.Equal(t, "low", effort)
 }

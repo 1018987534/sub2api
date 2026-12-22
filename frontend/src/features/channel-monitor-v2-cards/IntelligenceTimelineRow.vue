@@ -39,7 +39,7 @@ const last = computed(() => recent.value.at(-1))
 const slots = computed(() => [...Array<undefined>(60 - recent.value.length).fill(undefined), ...recent.value])
 function recordTitle(record: IntelligenceRecord) {
  const model = props.metadata?.model
- return (model ? model + ' · ' : '') + new Date(record.checked_at).toLocaleString() + ' · ' + statusLabels[record.status] + ' · ' + (record.duration_ms / 1000).toFixed(1) + 's · 查看回答'
+ return (model ? model + ' · ' : '') + new Date(record.checked_at).toLocaleString() + ' · ' + statusLabels[record.status] + ' · ' + (record.duration_ms / 1000).toFixed(1) + 's · 查看检测详情'
 }
 </script>
 

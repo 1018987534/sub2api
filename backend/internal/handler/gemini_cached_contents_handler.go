@@ -854,6 +854,50 @@ func (h *GatewayHandler) handleGeminiCachedContentFailoverExhausted(c *gin.Conte
 		h.handleGeminiFailoverExhausted(c, failoverErr)
 		return
 	}
-	service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
-	c.Data(failoverErr.StatusCode, "application/json", failoverErr.ResponseBody)
+	var upstream struct {
+		Error struct {
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Status  string          `json:"status"`
+			Details json.RawMessage `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(failoverErr.ResponseBody, &upstream); err != nil || upstream.Error.Message == "" {
+		h.handleGeminiFailoverExhausted(c, failoverErr)
+		return
+	}
+	message := service.CustomerFacingErrorMessage(upstream.Error.Message)
+	// Provider quota detail can contain account and model identifiers. Keep the
+	// public status class and safe message while dropping those internal details.
+	if strings.TrimSpace(upstream.Error.Status) == "" {
+		upstream.Error.Status = "INTERNAL"
+	}
+	if len(upstream.Error.Details) > 0 || strings.TrimSpace(upstream.Error.Status) == "INTERNAL" {
+		message = "The service could not complete this request. Please try again later."
+	}
+	switch upstream.Error.Status {
+	case "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED", "UNAVAILABLE", "INTERNAL", "PERMISSION_DENIED", "NOT_FOUND", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNAUTHENTICATED", "CANCELLED", "UNKNOWN", "DEADLINE_EXCEEDED", "ALREADY_EXISTS", "DATA_LOSS":
+	default:
+		upstream.Error.Status = "INTERNAL"
+	}
+	service.SetOpsUpstreamError(c, failoverErr.StatusCode, upstream.Error.Message, "")
+	response := struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Status  string `json:"status"`
+		} `json:"error"`
+	}{}
+	response.Error.Code = upstream.Error.Code
+	if response.Error.Code < 400 || response.Error.Code > 599 {
+		response.Error.Code = failoverErr.StatusCode
+	}
+	response.Error.Message = message
+	response.Error.Status = upstream.Error.Status
+	body, err := json.Marshal(response)
+	if err != nil {
+		googleError(c, failoverErr.StatusCode, "The service could not complete this request. Please try again later.")
+		return
+	}
+	c.Data(failoverErr.StatusCode, "application/json", body)
 }

@@ -16,6 +16,7 @@ const intelligenceAllowedGroupsKey = "intelligence_allowed_groups"
 const intelligenceRecoveryRequiredKey = "intelligence_recovery_required"
 const intelligenceProtectedGroupsKey = "intelligence_protected_groups"
 const intelligenceRecoveredAtKey = "intelligence_recovered_at"
+const intelligenceRecoveryConfigKey = "intelligence_recovery_config"
 
 type intelligenceFallbackGroupKey struct{}
 
@@ -26,6 +27,7 @@ const (
 	IntelligenceAllowedGroupsExtraKey    = intelligenceAllowedGroupsKey
 	IntelligenceRecoveryRequiredExtraKey = intelligenceRecoveryRequiredKey
 	IntelligenceProtectedGroupsExtraKey  = intelligenceProtectedGroupsKey
+	IntelligenceRecoveryConfigExtraKey   = intelligenceRecoveryConfigKey
 )
 
 type IntelligencePoolResetter interface {
@@ -149,7 +151,7 @@ func intelligenceGroupIDList(value any) []int64 {
 
 // ProtectDegradedIntelligenceAccount runs under the global result lock. The
 // quality marker is shared; every protected group retains last-resort access.
-func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Context, group *Group, accountID int64, model string, userID int64) (bool, error) {
+func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Context, group *Group, accountID int64, model string, userID int64, configs ...intelligence.Config) (bool, error) {
 	if s == nil || !IntelligenceProtectionGroupEligible(group) || !s.isFirstTokenPriorityEnabled(ctx) {
 		return false, nil
 	}
@@ -215,12 +217,17 @@ func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Co
 	}
 	// The shared marker lowers priority in the first selection pass. The fallback
 	// pass still checks all request constraints without removing group membership.
-	err = s.accountRepo.UpdateExtra(ctx, accountID, map[string]any{
+	updates := map[string]any{
 		intelligencePauseUntilKey:       until.Format(time.RFC3339Nano),
 		intelligenceAllowedGroupsKey:    allowed,
 		intelligenceRecoveryRequiredKey: true,
 		intelligenceProtectedGroupsKey:  protected,
-	})
+	}
+	if len(configs) > 0 && (!active || target.Extra[intelligenceRecoveryConfigKey] == nil) {
+		// The snapshot contains configuration only, never key material or answers.
+		updates[intelligenceRecoveryConfigKey] = configs[0].ForExecution()
+	}
+	err = s.accountRepo.UpdateExtra(ctx, accountID, updates)
 	if err == nil && legacyPause {
 		err = s.clearLegacyIntelligencePause(ctx, accountID, legacyReason)
 	}
@@ -259,7 +266,7 @@ func (s *OpenAIGatewayService) RecoverIntelligenceAccount(ctx context.Context, a
 	if err := cache.ClearIntelligencePause(ctx, accountID); err != nil {
 		return err
 	}
-	if err := s.accountRepo.UpdateExtra(ctx, accountID, map[string]any{intelligencePauseUntilKey: nil, intelligenceAllowedGroupsKey: nil, intelligenceRecoveryRequiredKey: nil, intelligenceProtectedGroupsKey: nil, intelligenceRecoveredAtKey: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+	if err := s.accountRepo.UpdateExtra(ctx, accountID, map[string]any{intelligencePauseUntilKey: nil, intelligenceAllowedGroupsKey: nil, intelligenceRecoveryRequiredKey: nil, intelligenceProtectedGroupsKey: nil, intelligenceRecoveryConfigKey: nil, intelligenceRecoveredAtKey: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 		return err
 	}
 	if legacy {

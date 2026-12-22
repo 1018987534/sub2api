@@ -7,17 +7,76 @@ import (
 	"fmt"
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/group"
 )
 
-func TestReleaseCandidateOnlyDefersReviewedDataCleanup(t *testing.T) {
+type candidateGroupQueryMatcher func(expected, actual string) error
+
+func (m candidateGroupQueryMatcher) Match(expected, actual string) error {
+	return m(expected, actual)
+}
+
+func TestCandidateGroupDefaultQueryOmitsDeferred8KColumn(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(candidateGroupQueryMatcher(func(expected, actual string) error {
+		if !strings.Contains(actual, "\"groups\"") {
+			return fmt.Errorf("unexpected group query: %s", actual)
+		}
+		contains8K := strings.Contains(actual, group.FieldImagePrice8k)
+		if (expected == "candidate" && contains8K) || (expected == "promoted" && !contains8K) {
+			return fmt.Errorf("unexpected deferred 8K projection for %s: %s", expected, actual)
+		}
+		return nil
+	})))
+	require.NoError(t, err)
+	defer db.Close()
+
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	defer client.Close()
+	originalProvider := group.QueryColumnsProvider
+	defer func() { group.QueryColumnsProvider = originalProvider }()
+
+	for _, tc := range []struct {
+		name     string
+		provider func() []string
+	}{
+		{name: "candidate", provider: candidateGroupQueryColumnsWithoutImagePrice8K},
+		{name: "promoted", provider: func() []string { return group.Columns }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group.QueryColumnsProvider = tc.provider
+			mock.ExpectQuery(tc.name).WillReturnRows(sqlmock.NewRows(tc.provider()))
+			_, err := client.Group.Query().All(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestAPIKeyAuthGroupProjectionDefers8KUntilPromotion(t *testing.T) {
+	candidate := apiKeyAuthGroupProjection(false)
+	promoted := apiKeyAuthGroupProjection(true)
+	require.NotContains(t, candidate, group.FieldImagePrice8k)
+	require.Contains(t, promoted, group.FieldImagePrice8k)
+	require.Equal(t, len(candidate)+1, len(promoted))
+}
+
+func TestReleaseCandidateOnlyDefersReviewedMigrations(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		missing     bool
 		badChecksum bool
 		accepted    bool
 	}{
+		{"253_group_image_price_8k.sql", true, false, true},
+		{"253_group_image_price_8k.sql", false, true, false},
+		{"253_feedback_submissions.sql", true, false, false},
 		{"266_stateless_live_model_following.sql", true, false, true},
 		{"267_new_schema.sql", true, false, false},
 		{"265_group_auto_rate_notice.sql", true, false, false},
