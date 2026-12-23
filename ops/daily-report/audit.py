@@ -986,7 +986,8 @@ def execute(args):
                 quality=fullflow.collect_host(scoped,{'providers':[]},skills,args.ssh,quality_only=True)
             except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
                 quality={'window':quality_window,'status':'unavailable','reason':'bounded_telemetry_read_failed',
-                    'error_type':type(error).__name__}
+                    'error_type':type(error).__name__,
+                    'safe_error':str(error) if isinstance(error,RuntimeError) else None}
             atomic_json(quality_path,quality)
         proof['output_quality']=quality
         atomic_json(price_output/'followthrough-evidence.json',proof)

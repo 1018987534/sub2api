@@ -81,6 +81,8 @@ def collect_output_quality(sql, params, scope):
     result = {'version': 1, 'status': 'collected',
         'window': {key: params[key] for key in ('date', 'start', 'end')},
         'checked_at': datetime.now(ZoneInfo('UTC')).isoformat(), 'rows': [], 'errors': []}
+    began=time.monotonic()
+    print(json.dumps({'audit_trace_progress':'output_quality_start'}),file=sys.stderr,flush=True)
     result['account_states'] = [json.loads(x) for x in sql(
         "SELECT json_build_object('id',id,'status',status,'schedulable',schedulable) FROM accounts WHERE id IN (" + scope + ');').splitlines() if x.strip()]
     if sql("SELECT to_regclass('public.ops_system_logs') IS NOT NULL;").strip() != 't':
@@ -88,7 +90,13 @@ def collect_output_quality(sql, params, scope):
     cursor, stop = datetime.fromisoformat(params['start']), datetime.fromisoformat(params['end'])
     count = 0
     while cursor < stop:
+        if time.monotonic()-began>240:
+            result['status']='partial'
+            result['errors'].append({'reason':'OUTPUT_QUALITY_SCAN_TIME_LIMIT','seconds_limit':240})
+            break
         boundary = min(cursor + timedelta(minutes=30), stop)
+        print(json.dumps({'audit_trace_progress':'output_quality_chunk','name':cursor.isoformat(),
+            'events':len(result['rows']),'seconds':round(time.monotonic()-began,2)}),file=sys.stderr,flush=True)
         fields = ("'first_text_delta_bytes',extra->'first_text_delta_bytes',"
             "'first_semantic_event_type',extra->>'first_semantic_event_type',"
             "'preamble_pending_lines',extra->'preamble_pending_lines',"
@@ -119,6 +127,7 @@ def collect_output_quality(sql, params, scope):
                 'error_type': type(error).__name__})
             break
         cursor = boundary
+    result['covered_until']=cursor.isoformat()
     result['indexed_rows'] = len(result['rows'])
     if not result['rows'] and result['status'] == 'collected':
         result.update(status='unavailable', reason='no_matching_first_flush_telemetry')
