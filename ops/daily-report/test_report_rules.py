@@ -127,6 +127,7 @@ class OutputQualityTests(unittest.TestCase):
         telemetry=[q for q in queries if 'FROM ops_system_logs WHERE' in q]
         self.assertEqual(len(telemetry),1)
         self.assertIn("component='service.openai_gateway.latency_trace'",telemetry[0])
+        self.assertIn("extra->>'stage'='first_text_delta_flush'",telemetry[0])
         self.assertIn(c['start'],telemetry[0]);self.assertIn(c['end'],telemetry[0])
         self.assertTrue(all('response_body' not in q and 'extra::text' not in q for q in queries))
 

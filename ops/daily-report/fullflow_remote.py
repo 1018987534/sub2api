@@ -109,7 +109,7 @@ def collect_output_quality(sql, params, scope):
             "'account_id',coalesce(account_id,CASE WHEN extra->>'account_id_from_attempt' ~ '^[0-9]+$' "
             "THEN (extra->>'account_id_from_attempt')::bigint END),'at',created_at," + fields +
             ") FROM ops_system_logs WHERE component='service.openai_gateway.latency_trace' AND created_at>='" + cursor.isoformat() + "' AND created_at<'" +
-            boundary.isoformat() + "' AND extra ? 'first_text_delta_bytes' AND "
+            boundary.isoformat() + "' AND extra ? 'first_text_delta_bytes' AND extra->>'stage'='first_text_delta_flush' AND "
             "(account_id IN (" + scope + ") OR extra->>'account_id_from_attempt' IN (" +
             ','.join("'" + value + "'" for value in scope.split(',')) + ")) LIMIT " + str(250001-count) + ';')
         try:

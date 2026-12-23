@@ -430,7 +430,9 @@ def render(report):
             body += table(['账号', '精确型号 / 分组命中', '特征命中 / 遥测样本', '已确认空白', '判断'],
                 [[r.get('account') or r['account_id'], r['model'] + '\n' + '、'.join(g + ' ' + str(n) for g,n in r['groups'].items()),
                   str(r['candidate_requests']) + ' / ' + str(r['samples']), r['confirmed_whitespace_requests'],
-                  '内容证据不足时仅为候选，不等于实际拆组率；状态见读取时快照'] for r in quality['issues']])
+                  ('读取时已停用/不可调度，仅列窗口内历史命中；' if (r.get('state_at_read') or {}).get('schedulable') is False else
+                   '当前调度状态未核实；' if not r.get('state_at_read') else '读取时状态已留档；') +
+                  '内容证据不足时仅为候选，不等于实际拆组率'] for r in quality['issues']])
         else:
             body += '<p>已取得的遥测样本中，没有单账号/型号超过5条的空白前缀候选；不是全请求正常证明。</p>'
         if quality.get('status') == 'partial':
