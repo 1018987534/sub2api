@@ -179,7 +179,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			p.handleError(p.ctx, p.prefix, p.account, resp.StatusCode, resp.Header, respBody, p.requestedModel, p.groupID, p.sessionHash, p.isStickySession)
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d rate_limited account=%d (no model mapping)", p.prefix, resp.StatusCode, p.account.ID)
 		}
-		s.clearStickySession(p.ctx, p.groupID, p.sessionHash)
+		clearRateLimitedSticky(p.ctx, s.cache, p.groupID, p.sessionHash, p.account.ID)
 
 		// 返回账号切换信号，让上层切换账号重试
 		return &smartRetryResult{
@@ -350,7 +350,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 		s.setAntigravityModelRateLimits(p.ctx, p.accountRepo, p.account, modelName, p.prefix, resp.StatusCode, resetAt, true)
 
 		// 清除粘性会话绑定，避免下次请求仍命中限流账号
-		s.clearStickySession(p.ctx, p.groupID, p.sessionHash)
+		clearRateLimitedSticky(p.ctx, s.cache, p.groupID, p.sessionHash, p.account.ID)
 
 		// 返回账号切换信号，让上层切换账号重试
 		return &smartRetryResult{
@@ -402,7 +402,7 @@ func (s *AntigravityGatewayService) cooldownAndSwitchAntigravity429(
 		Detail:             s.getUpstreamErrorDetail(respBody),
 	})
 	s.applyAntigravity429Cooldown(p, resp, respBody)
-	s.clearStickySession(p.ctx, p.groupID, p.sessionHash)
+	clearRateLimitedSticky(p.ctx, s.cache, p.groupID, p.sessionHash, p.account.ID)
 	return &smartRetryResult{
 		action:      smartRetryActionBreakWithResp,
 		switchError: switchErr,
@@ -1001,11 +1001,24 @@ func (s *AntigravityGatewayService) applyAntigravity429Cooldown(p antigravityRet
 	p.handleError(p.ctx, p.prefix, p.account, resp.StatusCode, resp.Header, respBody, p.requestedModel, p.groupID, p.sessionHash, p.isStickySession)
 }
 
-func (s *AntigravityGatewayService) clearStickySession(ctx context.Context, groupID int64, sessionHash string) {
-	if s == nil || s.cache == nil || strings.TrimSpace(sessionHash) == "" {
+// Cooldown invalidates only the failing account, never a concurrent winner.
+func clearRateLimitedSticky(ctx context.Context, cache GatewayCache, groupID int64, sessionHash string, accountID int64) {
+	if cache == nil || strings.TrimSpace(sessionHash) == "" || accountID <= 0 {
 		return
 	}
-	if err := s.cache.DeleteSessionAccountID(ctx, groupID, sessionHash); err != nil {
+	markStickyReplaceable(ctx, &groupID, "gateway:"+sessionHash, accountID)
+	var err error
+	if cas, ok := cache.(GatewayStickySessionRollbackCache); ok {
+		_, err = cas.CompareAndRollbackSessionAccountID(ctx, groupID, sessionHash, accountID, 0, stickySessionTTL)
+	} else {
+		if stickyState(ctx) != nil {
+			if current, readErr := cache.GetSessionAccountID(ctx, groupID, sessionHash); readErr != nil || current != accountID {
+				return
+			}
+		}
+		err = cache.DeleteSessionAccountID(ctx, groupID, sessionHash)
+	}
+	if err != nil {
 		logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Forward] sticky_session_clear_failed group_id=%d session=%s err=%v", groupID, shortSessionHash(sessionHash), err)
 	}
 }
@@ -1269,9 +1282,7 @@ func (s *AntigravityGatewayService) setModelRateLimitAndClearSession(p *handleMo
 	s.setAntigravityModelRateLimits(p.ctx, s.accountRepo, p.account, info.ModelName, p.prefix, p.statusCode, resetAt, false)
 
 	// 清除粘性会话绑定
-	if p.cache != nil && p.sessionHash != "" {
-		_ = p.cache.DeleteSessionAccountID(p.ctx, p.groupID, p.sessionHash)
-	}
+	clearRateLimitedSticky(p.ctx, p.cache, p.groupID, p.sessionHash, p.account.ID)
 }
 
 // updateAccountModelRateLimitInCache 立即更新 Redis 中账号的模型限流状态

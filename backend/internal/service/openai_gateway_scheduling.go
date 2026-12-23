@@ -1101,6 +1101,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	// 检查账号是否需要清理粘性会话
 	// Check if sticky session should be cleared
 	if shouldClearStickySession(account, requestedModel) {
+		markStickyReplaceable(ctx, groupID, s.openAISessionCacheKey(sessionHash), accountID)
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
@@ -1277,12 +1278,6 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			stickyAccountID = accountID
 		}
 	}
-	if s.isFirstTokenPriorityEnabled(ctx) {
-		if stickyAccountID > 0 && sessionHash != "" && s.cache != nil {
-			_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
-		}
-		stickyAccountID = 0
-	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, stickyAccountID)
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {
 		account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
@@ -1351,6 +1346,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				// 不计 spillover，直接落 Layer 2。
 				clearSticky := shouldClearStickySession(account, requestedModel)
 				if clearSticky {
+					markStickyReplaceable(ctx, groupID, s.openAISessionCacheKey(sessionHash), accountID)
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 				}
 				if !clearSticky && isOpenAICompatibleAccountEligibleForRequest(ctx, account, platform, requestedModel, false, requiredCapability) {

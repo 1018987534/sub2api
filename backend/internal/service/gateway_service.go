@@ -1125,6 +1125,10 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
+	if stickyState(ctx) != nil {
+		_, _, err := commitServedSticky(ctx, s.cache, groupID, sessionHash, "gateway:"+sessionHash, accountID, replaceableAccountIDs, stickySessionTTL)
+		return err
+	}
 	if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
 		_, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, replaceableAccountIDs, stickySessionTTL)
 		return err
@@ -1171,6 +1175,9 @@ func markStickySelectionBound(ctx context.Context) {
 // only after the terminal post-slot check, otherwise a rejected candidate could
 // overwrite a healthy pre-existing sticky binding.
 func (s *GatewayService) bindGatewayStickySessionDuringSelection(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
+	if stickyState(ctx) != nil {
+		return nil
+	}
 	if gatewayProfitControlGateActive(ctx) {
 		return nil
 	}
@@ -1224,6 +1231,9 @@ func (s *GatewayService) RefreshStickySessionIfBound(ctx context.Context, groupI
 // binding currently exists (or already holds accountID) so a temporarily
 // ineligible sticky account remains bound.
 func (s *GatewayService) BindStickySessionAfterProfitAdmissionStatus(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (bound bool, bindErr error) {
+	if stickyState(ctx) != nil {
+		return false, nil
+	}
 	defer func() {
 		if bindErr == nil && sessionHash != "" && accountID > 0 && s.cache != nil {
 			recordSessionLastRoute(ctx, s.cache, groupID, "gateway:"+sessionHash, accountID)

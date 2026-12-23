@@ -785,6 +785,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	const maxVideoCompatSkips = 64
 	firstOutputTimeoutSwitchCount := 0
 	profitVetoCount := 0
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, reqModel, sessionHash, c.Request.URL.Path, sessionHashBody)
 	rotation, journalErr := h.gatewayService.NewOpenAIRequestRotation(c.Request.Context(), requestFailoverKey)
 	if journalErr != nil {
@@ -1324,6 +1325,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						}
 					}
 
+					h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, failoverErr)
 					rotation.RecordFailure(account.ID, failoverErr)
 					if lastFailoverErr == nil ||
 						lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
@@ -1395,6 +1397,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if err == nil && openAIForwardSucceededForScheduling(result) {
+			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
@@ -1729,6 +1732,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, reqModel, sessionHash, c.Request.URL.Path, body)
 	rotation, journalErr := h.gatewayService.NewOpenAIRequestRotation(c.Request.Context(), requestFailoverKey)
 	if journalErr != nil {
@@ -2043,6 +2047,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						}
 					}
 
+					h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, failoverErr)
 					rotation.RecordFailure(account.ID, failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
@@ -2087,6 +2092,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 		}
 		if err == nil && openAIForwardSucceededForScheduling(result) {
+			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
@@ -3531,6 +3537,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
+	ctx = service.WithWSStickySuccessOnly(ctx, c.Request.Context())
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
@@ -3581,6 +3588,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 
+		h.gatewayService.RecordStickyFailover(ctx, apiKey.GroupID, sessionHash, account.ID, failoverErr)
 		rotation.RecordFailure(account.ID, failoverErr)
 		lastFailoverErr = failoverErr
 		if switchCount >= maxAccountSwitches {
@@ -4083,6 +4091,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					scheduleModel = turnRequestedModel
 				}
 				if turnErr == nil && openAIForwardSucceededForScheduling(result) {
+					h.commitStickySuccess(ctx, apiKey.GroupID, sessionHash, account.ID, result, reqLog)
 					h.gatewayService.ClearOpenAIRequestFailures(ctx, requestFailoverKey)
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.FirstTokenMs)

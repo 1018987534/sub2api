@@ -767,13 +767,10 @@ func firstTokenPriorityStatsFast(stats FirstTokenLatencyStats, now time.Time) bo
 	return confirmed && firstTokenPriorityStatsReliable(stats) && age >= 0 && age <= firstTokenPriorityFreshFor
 }
 
-// Hard session affinity is allowed only inside the current fast pool. A slow or
-// stale sticky account must not jump ahead of a healthy fast-pool account.
-func firstTokenPriorityDefaultStickyEligible(stats FirstTokenLatencyStats, now time.Time) bool {
-	if stats.CircuitBroken {
-		return false
-	}
-	return firstTokenPriorityStatsFast(stats, now)
+// Only an explicit circuit break removes session priority. Duration, sample
+// freshness and cost rank new sessions, not an already successful route.
+func firstTokenPriorityDefaultStickyEligible(stats FirstTokenLatencyStats) bool {
+	return !stats.CircuitBroken
 }
 
 // Slow-pool ordering is strictly normal-total-duration first. Unknown accounts

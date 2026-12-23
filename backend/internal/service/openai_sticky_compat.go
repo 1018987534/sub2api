@@ -74,6 +74,12 @@ func attachOpenAILegacySessionHashToGin(c *gin.Context, legacyHash string) {
 	c.Request = c.Request.WithContext(withOpenAILegacySessionHash(c.Request.Context(), legacyHash))
 }
 
+// WS uses a detached connection context, while GenerateSessionHash attaches
+// the compatibility hash to the HTTP request. Carry only this scoped value.
+func WithWSStickySuccessOnly(ctx context.Context, requestCtx context.Context) context.Context {
+	return WithStickySuccessOnly(withOpenAILegacySessionHash(ctx, openAILegacySessionHashFromContext(requestCtx)))
+}
+
 func (s *OpenAIGatewayService) openAISessionHashReadOldFallbackEnabled() bool {
 	if s == nil || s.cfg == nil {
 		return true
@@ -120,6 +126,12 @@ func (s *OpenAIGatewayService) openAIStickyLegacyTTL(ttl time.Duration) time.Dur
 }
 
 func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) (int64, error) {
+	id, err := s.readStickySessionAccountID(ctx, groupID, sessionHash)
+	observeSticky(ctx, groupID, s.openAISessionCacheKey(sessionHash), id)
+	return id, err
+}
+
+func (s *OpenAIGatewayService) readStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) (int64, error) {
 	if s == nil || s.cache == nil {
 		return 0, nil
 	}
@@ -152,6 +164,9 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
+	if stickyState(ctx) != nil {
+		return nil
+	}
 	if s == nil || s.cache == nil || accountID <= 0 {
 		return nil
 	}
@@ -179,6 +194,9 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, ttl time.Duration) error {
+	if stickyState(ctx) != nil {
+		return nil
+	}
 	if s == nil || s.cache == nil {
 		return nil
 	}
@@ -200,6 +218,9 @@ func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, grou
 }
 
 func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) error {
+	if stickyState(ctx) != nil {
+		return nil
+	}
 	if s == nil || s.cache == nil {
 		return nil
 	}

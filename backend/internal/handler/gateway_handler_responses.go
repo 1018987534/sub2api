@@ -221,6 +221,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini && selectionSessionHash != "" {
 		selectionSessionHash = "gemini:" + selectionSessionHash
 	}
+	requestCtx = service.WithStickySuccessOnly(requestCtx)
 	stickyGuard := newStickySessionRollbackGuard(h.gatewayService, selectionSessionHash)
 	defer func() {
 		stickyGuard.RollbackIfUnserved(requestCtx, reqLog)
@@ -649,6 +650,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
 				case FailoverContinue:
+					h.gatewayService.RecordStickyFailover(requestCtx, schedAPIKey.GroupID, selectionSessionHash, account.ID, failoverErr)
 					if h.gatewayService.ShouldClearStickyAccount(account, schedReqModel) {
 						stickyGuard.MarkAccountCleared(schedAPIKey.GroupID, account.ID)
 					}
@@ -688,7 +690,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		stickyGuard.MarkServed()
-		if stickyGuard.ShouldRefreshOnSuccess(schedAPIKey.GroupID, account.ID) {
+		if selectionSessionHash != "" && result != nil && !result.ClientDisconnect && c.Writer.Status() < 400 {
 			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(requestCtx), 5*time.Second)
 			replaceable := stickyGuard.ReplaceableAccountIDs(schedAPIKey.GroupID, account.ID, nil)
 			if bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, schedAPIKey.GroupID, selectionSessionHash, account.ID, replaceable); bindErr != nil {

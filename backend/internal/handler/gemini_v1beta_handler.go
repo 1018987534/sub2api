@@ -550,7 +550,8 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					if sessionKey == "" {
 						sessionKey = service.GenerateGeminiDigestSessionKey(geminiPrefixHash, foundUUID)
 					}
-					_ = h.gatewayService.BindStickySession(c.Request.Context(), apiKey.GroupID, sessionKey, foundAccountID)
+					// A digest match is a scheduling hint, not a completed forward.
+					c.Request = c.Request.WithContext(service.WithPrefetchedStickySession(c.Request.Context(), foundAccountID, derefGroupID(apiKey.GroupID), h.metadataBridgeEnabled()))
 				} else {
 					// 生成新的会话 UUID
 					geminiSessionUUID = uuid.New().String()
@@ -581,6 +582,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 	}
 	fs := NewFailoverState(maxAccountSwitches)
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	stickyGuard := newStickySessionRollbackGuard(h.gatewayService, sessionKey)
 	defer func() {
 		stickyGuard.RollbackIfUnserved(c.Request.Context(), reqLog)
@@ -803,6 +805,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch failoverAction {
 				case FailoverContinue:
+					h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionKey, account.ID, failoverErr)
 					if h.gatewayService.ShouldClearStickyAccount(account, modelName) {
 						stickyGuard.MarkAccountCleared(apiKey.GroupID, account.ID)
 					}
@@ -830,7 +833,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		clientIP := ip.GetClientIP(c)
 
 		// 保存 Gemini 内容摘要会话（用于 Fallback 匹配）
-		if useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" {
+		if useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" && result != nil && !result.ClientDisconnect && c.Writer.Status() < 400 {
 			if err := h.gatewayService.SaveGeminiSession(
 				c.Request.Context(),
 				derefGroupID(apiKey.GroupID),
@@ -881,7 +884,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		})
 		stickyGuard.MarkServed()
-		if stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) {
+		if sessionKey != "" && result != nil && !result.ClientDisconnect && c.Writer.Status() < 400 {
 			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 			replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
 			if bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable); bindErr != nil {

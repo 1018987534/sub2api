@@ -150,8 +150,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			// failover makes account 9401 fail with a 500 and account 9499 serve,
 			// mirroring a request that switches accounts mid-flight.
 			failover bool
-			// profitGate installs the group profit gate, which makes the request
-			// write the admitted account eagerly and skip a different binding.
+			// Run the same success-only writeback with and without a profit gate.
 			profitGate bool
 			// readErr fails the binding lookup at request start.
 			readErr bool
@@ -190,9 +189,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				during: func(c *stickyWritebackCache) { c.accountID = 9499; c.accountID = 9401 },
 			},
 			{
-				// K1: the key starts missing, the request writes the admitted
-				// account A, A fails over to B. The key must end on B instead of
-				// keeping the account that just failed.
+				// A failed first attempt must never take ownership of an empty key.
 				name: "profit gate missing binding failover", failover: true, profitGate: true,
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
@@ -201,8 +198,11 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
 			{
+				name: "bound failover without profit gate", bound: 9401, failover: true,
+				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
+			}, {
 				name: "profit gate bound to the failed account", bound: 9401, failover: true, profitGate: true,
-				wantSeen: []int64{9401, 9499}, wantWrites: 0, checkFinal: true, wantFinal: 9401, wantSecondLookup: 9401,
+				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
 			{
 				// Another request rebinds to a third account while the failover
@@ -213,9 +213,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				during: func(c *stickyWritebackCache) { c.accountID = 9455 },
 			},
 			{
-				// Without a profit gate the scheduler binds before every forward,
-				// so a failed account found in the key was bound by another request
-				// and is kept.
+				// A was not bound initially; a concurrent writer now owns that key.
 				name: "rebound to the failed account during failover", failover: true, rebindOnServe: true,
 				wantSeen: []int64{9401, 9499}, checkFinal: true, wantFinal: 9401,
 				during: func(c *stickyWritebackCache) { c.accountID = 9401 },
@@ -366,6 +364,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				}
 				if tt.wantSecondLookup != 0 {
 					nextLookup := len(cache.lookups)
+					nextAttempt := len(upstream.seen)
 					rec2 := httptest.NewRecorder()
 					c2, _ := gin.CreateTestContext(rec2)
 					c2.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(requestBody)).WithContext(context.WithValue(context.Background(), stickyWritebackContextKey{}, "request-scoped value"))
@@ -376,6 +375,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 					h.Messages(c2)
 
 					require.Equal(t, status, rec2.Code)
+					if tt.failover && tt.wantSecondLookup == other.ID {
+						require.Equal(t, []int64{other.ID}, upstream.seen[nextAttempt:], "the next turn must start on the successful replacement")
+					}
 					require.Equal(t, tt.wantSecondLookup, cache.lookups[nextLookup], "a later request must observe the terminal binding")
 				}
 			})

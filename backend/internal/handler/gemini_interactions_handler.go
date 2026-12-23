@@ -163,6 +163,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 
 	maxAccountSwitches := h.maxAccountSwitchesGemini
 	fs := NewFailoverState(maxAccountSwitches)
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	stickyGuard := newStickySessionRollbackGuard(h.gatewayService, sessionKey)
 	defer func() {
 		stickyGuard.RollbackIfUnserved(c.Request.Context(), reqLog)
@@ -311,6 +312,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch failoverAction {
 				case FailoverContinue:
+					h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionKey, account.ID, failoverErr)
 					if h.gatewayService.ShouldClearStickyAccount(account, modelName) {
 						stickyGuard.MarkAccountCleared(apiKey.GroupID, account.ID)
 					}
@@ -365,7 +367,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 			}
 		})
 		stickyGuard.MarkServed()
-		if sessionKey != "" && (stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) || skippedIncompatible) {
+		if sessionKey != "" && result != nil && !result.ClientDisconnect && c.Writer.Status() < 400 {
 			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 			replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
 			if sessionBoundAccountID > 0 && skippedIncompatible && sessionBoundAccountID != account.ID {
@@ -374,10 +376,10 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 			_ = h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable)
 			cancelBind()
 		}
-		if interactionID != "" {
+		if interactionID != "" && result != nil && !result.ClientDisconnect && c.Writer.Status() < 400 {
 			nextKey := geminiInteractionStickyKey(apiKey.ID, interactionID)
 			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-			_ = h.gatewayService.BindStickySession(bindCtx, apiKey.GroupID, nextKey, account.ID)
+			_ = h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, nextKey, account.ID, nil)
 			cancelBind()
 		}
 		return

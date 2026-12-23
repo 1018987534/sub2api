@@ -162,6 +162,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	defer inflightDone()
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
 
 	maxAccountSwitches := h.maxAccountSwitches
@@ -362,6 +363,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
+					h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, failoverErr)
 					rotation.RecordFailure(account.ID, failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
@@ -401,6 +403,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				reqLog.Error("openai.images.forward_failed", fields...)
 				return
 			}
+		}
+		if err == nil && result != nil && result.ImageCount > 0 {
+			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
 		}
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。

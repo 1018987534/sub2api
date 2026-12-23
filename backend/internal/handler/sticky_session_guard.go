@@ -112,18 +112,16 @@ func (g *stickySessionRollbackGuard) MarkAccountCleared(groupID *int64, accountI
 	}
 }
 
-func (g *stickySessionRollbackGuard) ShouldRefreshOnSuccess(groupID *int64, accountID int64) bool {
-	if g == nil || g.sessionKey == "" || accountID <= 0 {
-		return false
+// Success is resolved against the original route by the service's CAS, not
+// by comparing the winner to the old binding before checking for failures.
+func (h *OpenAIGatewayHandler) commitStickySuccess(ctx context.Context, groupID *int64, hash string, id int64, result *service.OpenAIForwardResult, log *zap.Logger) {
+	if hash == "" || result == nil || result.ClientDisconnect || !result.SucceededForScheduling() ||
+		(result.OpenAIWSMode && result.UpstreamTerminalEvent == "") {
+		return
 	}
-	if g.byGroup == nil {
-		return true
+	if err := h.gatewayService.CommitOpenAISticky(ctx, groupID, hash, id); err != nil {
+		log.Warn("openai.bind_served_sticky_session_failed", zap.Int64("account_id", id), zap.Error(err))
 	}
-	st, ok := g.byGroup[stickyGroupKey(groupID)]
-	if !ok || !st.initialized || !st.initialKnown {
-		return true
-	}
-	return st.initialAccountID == 0 || st.initialAccountID == accountID
 }
 
 func (g *stickySessionRollbackGuard) ReplaceableAccountIDs(groupID *int64, servedAccountID int64, base []int64) []int64 {
