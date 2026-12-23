@@ -9,6 +9,8 @@ from decimal import Decimal, InvalidOperation
 from html import escape
 import json
 import model_watch
+import pricing_policy
+import output_quality
 from zoneinfo import ZoneInfo
 
 PARTS = (('输入', 'input_tokens', 'input_cost'), ('输出', 'output_tokens', 'output_cost'),
@@ -102,6 +104,7 @@ def reason(local, upstream):
 
 
 def build(current, bills, proof, components, errors, metering=(), watch=None):
+    policies = pricing_policy.load()
     groups = {g['id']: g.get('name', str(g['id'])) for g in current.get('groups', [])}
     usage = [{**row, **components.get(row['id'], {})} for row in current.get('usage', [])]
     by_account = defaultdict(list)
@@ -172,10 +175,11 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
             gap = token_base(row) - base
             if not mismatch and abs(gap) <= TOL:
                 continue
-            why = reason(row, other)
+            policy = pricing_policy.match(name, model, row, other, own, up, policies)
+            why = policy['explanation'] if policy else reason(row, other)
             key = (name, model, row.get('group_id'), why)
             item = findings.setdefault(key, {'supplier': name, 'model': model, 'group_id': row.get('group_id'),
-                'group': groups.get(row.get('group_id')), 'reason': why, 'unit_difference': False,
+                'group': groups.get(row.get('group_id')), 'reason': why, 'policy': policy, 'unit_difference': False,
                 'base_fee_difference': False, 'local_ids': set(), 'supplier_ids': set(), 'exact_local_ids': set(),
                 'local_units': [set() for _ in PARTS], 'supplier_units': [set() for _ in PARTS], 'examples': []})
             item['unit_difference'] |= mismatch
@@ -260,10 +264,14 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
     ranked = sorted(routing.values(), key=lambda r: (-r['final_failure'], -r['recovered'], r['supplier']))
     for row in ranked:
         row['causes'] = dict(row['causes'])
-    return {'version': 1, 'window': {k: current[k] for k in ('date', 'start', 'end')},
+    return {'version': 2, 'window': {k: current[k] for k in ('date', 'start', 'end')},
+        'expected_pricing_differences': [r for r in output if r.get('policy')],
+        'pricing_policy_authority': policies['authority'],
+        'output_quality': output_quality.build({**current, 'accounts': [a for a in current.get('accounts', [])
+            if a.get('base_origin') in supplier_for_origin]}, proof.get('output_quality')),
         'model_catalogue': model_watch.compare(current, watch, supplier_for_origin),
-        'price_differences': [r for r in output if r['unit_difference']],
-        'base_fee_differences': [r for r in output if r['base_fee_difference']], 'classification_risks': risk_rows,
+        'price_differences': [r for r in output if r['unit_difference'] and not r.get('policy')],
+        'base_fee_differences': [r for r in output if r['base_fee_difference'] and not r.get('policy')], 'classification_risks': risk_rows,
         'routing': ranked, 'routing_high': [r for r in ranked if r['final_failure'] >= 20 or r['recovered'] >= 20],
         'local_failures_not_attributed_to_supplier': dict(local_failure),
         'unverified': [{**{k: v for k, v in x.items() if k != 'local_ids'}, 'local_rows': len(x['local_ids'])} for x in missing.values()],
@@ -368,6 +376,13 @@ def render(report):
     gap_notice = '<p>价格核验未完成：' + str(incomplete) + '条本站记录缺已验证Key身份或可查账单范围；未知不当作正常。</p>' if incomplete else ''
     body += gap_notice
     body += table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], rows) if rows else '<p>尚无足够证据判断单价是否一致。</p>' if incomplete else '<p>可对照样本未发现单价差异。</p>'
+    expected = report.get('expected_pricing_differences', [])
+    if expected:
+        body += '<p>另有' + str(len(expected)) + '组已确认的定价政策或历史特例，保留数值但不列价费问题；不扩展为整家供应商或所有型号豁免。</p>'
+        body += table(['非问题的政策差', '模型 / 本站分组', '上游单价', '本站单价', '本站 / 上游条数', '确认口径'],
+            [[r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), price_text(r['supplier_units']),
+              price_text(r['local_units']), str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']), r['reason']]
+             for r in expected])
     for notice in report.get('notices', []):
         body += '<p>' + escape(notice) + '</p>'
     body += '</section><section id="fee"><h2>2. 哪些模型基础费用不同</h2>'
@@ -407,6 +422,22 @@ def render(report):
     body += '<p>按请求去重，失败与恢复分开；只列任一项达到20次的供应商/型号。生图包含在内，不重复相加。权限、余额不足与客户端取消不算供应商故障。</p>'
     if report['local_failures_not_attributed_to_supplier']:
         body += '<p>本站或归属未明的最终失败另计：' + escape('、'.join(k + str(v) + '次' for k, v in sorted(report['local_failures_not_attributed_to_supplier'].items(), key=lambda x: -x[1])[:3])) + '，不强行归给供应商。</p>'
+    quality = report.get('output_quality', {})
+    body += '<p><strong>空格/空白前缀专项：</strong>每账号/精确型号跨组合计≤5条仅观察，不列问题；超过5条才列待核特征。该门槛不影响实际终态失败、价格或费用检查。</p>'
+    if quality.get('status') in ('collected', 'partial'):
+        body += '<p>首刷遥测样本' + str(quality['sampled_requests']) + '个，单字节前缀候选' + str(quality['candidate_requests']) + '个，明确空白内容证据' + str(quality['confirmed_whitespace_requests']) + '个；后者为0不代表已证明没有空格。</p>'
+        if quality.get('issues'):
+            body += table(['账号', '精确型号 / 分组命中', '特征命中 / 遥测样本', '已确认空白', '判断'],
+                [[r.get('account') or r['account_id'], r['model'] + '\n' + '、'.join(g + ' ' + str(n) for g,n in r['groups'].items()),
+                  str(r['candidate_requests']) + ' / ' + str(r['samples']), r['confirmed_whitespace_requests'],
+                  '内容证据不足时仅为候选，不等于实际拆组率；状态见读取时快照'] for r in quality['issues']])
+        else:
+            body += '<p>已取得的遥测样本中，没有单账号/型号超过5条的空白前缀候选；不是全请求正常证明。</p>'
+        if quality.get('status') == 'partial':
+            body += '<p>首刷遥测有缺口或无法精确关联的行，不能称完整核查。</p>'
+    else:
+        body += '<p>该固定窗口的首刷遥测尚未取得或读取失败，不能称未发现空格问题。</p>'
+    body += '<p>首段1字节不自动等于空格；候选须同时命中首语义为输出项/内容部分且前置行数≥25。慢流日志分母不代表所有请求，不重复计入失败。<a href="output-quality.csv">含≤5观察的全量账号型号附件</a> · <a href="output-quality.json">原始脱敏遥测证据</a> · <a href="expected-pricing.csv">政策差的基础费及数量附件</a></p>'
     missing = defaultdict(int)
     for row in report['unverified']:
         missing[(row['supplier'], row['model'])] += row['local_rows']

@@ -99,7 +99,7 @@ def run_json(command, payload, timeout=900):
     return data
 
 
-def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=None, focus_only=False):
+def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=None, focus_only=False, quality_only=False):
     # Scope on the host by production accounts, not tens of thousands of UUIDs.
     # Code delivery must not depend on the credential helper's stdin handling.
     params = {'start': current['start'], 'end': current['end'],
@@ -135,6 +135,8 @@ def collect_host(current, bills, skills, ssh, *, focus_request_ids=(), metadata=
         return data
     # A slow/unavailable historical log source must not erase verified key ownership.
     metadata_params={k:v for k,v in params.items() if k not in ('request_filter','request_ids','focus_only')}
+    if quality_only:
+        return stage({**metadata_params, 'date': current['date'], 'output_quality_only': True}, 600)
     # This also transfers fixed-window causal evidence; slow transport must have
     # the same finite budget as the snapshot, not the historical trace budget.
     metadata=dict(metadata) if metadata is not None else stage({**metadata_params,'request_ids':[],'include_traces':False},1800)

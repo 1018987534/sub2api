@@ -58,6 +58,8 @@ def run(params):
     datetime.fromisoformat(start); datetime.fromisoformat(end)
     # Values are validated timestamps/integers, never a supplied SQL expression.
     scope = ','.join(str(int(x)) for x in params['account_ids']) or '0'
+    if params.get('output_quality_only'):
+        return collect_output_quality(sql, params, scope)
     q = "SELECT json_build_object('account_id',id,'origin',coalesce(credentials->>'base_url',credentials->>'api_base'),'deleted_at',deleted_at,'request_id_header',extra->>'upstream_request_id_header','key_sha256',CASE WHEN nullif(credentials->>'api_key','') IS NOT NULL THEN encode(sha256(convert_to(credentials->>'api_key','UTF8')),'hex') END) FROM accounts WHERE id IN (" + scope + ') ORDER BY id;'
     accounts = [] if params.get('log_only') else [json.loads(x) for x in sql(q).splitlines() if x.strip()]
     columns = [] if params.get('log_only') else [json.loads(x) for x in sql("SELECT json_build_object('table',table_name,'column',column_name) FROM information_schema.columns WHERE table_schema='public' AND table_name IN ('usage_logs','ops_error_logs') AND (column_name LIKE '%request%' OR column_name LIKE '%response%' OR column_name LIKE '%header%' OR column_name='instance_id');").splitlines()]
@@ -72,6 +74,55 @@ def run(params):
             metadata['causal_errors']=[];metadata['causal_error_status']='unavailable'
         return metadata
     return collect_traces(params, sql, command, accounts, columns, summary)
+
+
+def collect_output_quality(sql, params, scope):
+    """Read only bounded indexed scalar telemetry, never customer response text."""
+    result = {'version': 1, 'status': 'collected',
+        'window': {key: params[key] for key in ('date', 'start', 'end')},
+        'checked_at': datetime.now(ZoneInfo('UTC')).isoformat(), 'rows': [], 'errors': []}
+    result['account_states'] = [json.loads(x) for x in sql(
+        "SELECT json_build_object('id',id,'status',status,'schedulable',schedulable) FROM accounts WHERE id IN (" + scope + ');').splitlines() if x.strip()]
+    if sql("SELECT to_regclass('public.ops_system_logs') IS NOT NULL;").strip() != 't':
+        return {**result, 'status': 'unavailable', 'reason': 'indexed_telemetry_not_present'}
+    cursor, stop = datetime.fromisoformat(params['start']), datetime.fromisoformat(params['end'])
+    count = 0
+    while cursor < stop:
+        boundary = min(cursor + timedelta(minutes=30), stop)
+        fields = ("'first_text_delta_bytes',extra->'first_text_delta_bytes',"
+            "'first_semantic_event_type',extra->>'first_semantic_event_type',"
+            "'preamble_pending_lines',extra->'preamble_pending_lines',"
+            "'first_text_delta_is_whitespace',extra->'first_text_delta_is_whitespace',"
+            "'stage',extra->>'stage'")
+        query = ("SELECT json_build_object('request_id',request_id,'client_request_id',client_request_id,"
+            "'account_id',coalesce(account_id,CASE WHEN extra->>'account_id_from_attempt' ~ '^[0-9]+$' "
+            "THEN (extra->>'account_id_from_attempt')::bigint END),'at',created_at," + fields +
+            ") FROM ops_system_logs WHERE created_at>='" + cursor.isoformat() + "' AND created_at<'" +
+            boundary.isoformat() + "' AND extra ? 'first_text_delta_bytes' AND "
+            "(account_id IN (" + scope + ") OR extra->>'account_id_from_attempt' IN (" +
+            ','.join("'" + value + "'" for value in scope.split(',')) + ")) LIMIT " + str(250001-count) + ';')
+        try:
+            rows = [json.loads(x) for x in sql(query).splitlines() if x.strip()]
+            count += len(rows)
+            if count > 250000:
+                raise ValueError('OUTPUT_QUALITY_ROW_LIMIT')
+            for row in rows:
+                # The query emits only field names declared above; validate IDs
+                # before they leave the host, and never export extra wholesale.
+                for key in ('request_id', 'client_request_id'):
+                    if row.get(key) and not SAFE_ID.fullmatch(str(row[key])):
+                        row[key] = None
+                result['rows'].append(row)
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
+            result['status'] = 'partial'
+            result['errors'].append({'start': cursor.isoformat(), 'end': boundary.isoformat(),
+                'error_type': type(error).__name__})
+            break
+        cursor = boundary
+    result['indexed_rows'] = len(result['rows'])
+    if not result['rows'] and result['status'] == 'collected':
+        result.update(status='unavailable', reason='no_matching_first_flush_telemetry')
+    return result
 
 
 SAFE_ID = re.compile(r'^(?:client:|local:)?(?:[a-fA-F0-9-]{16,128}|req_[A-Za-z0-9_-]{1,120})$')

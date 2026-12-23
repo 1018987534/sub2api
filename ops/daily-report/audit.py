@@ -974,11 +974,30 @@ def execute(args):
                 atomic_json(price_output/'model-watch.json',watch)
         watch = autofill_plaza(current, watch, price_output, skills,
             enabled=config.get('model_watch', {}).get('plaza_autofill', False), offline=bool(args.bills_input))
+        quality_path=price_output/'output-quality-evidence.json'
+        quality=daily.load(quality_path) if quality_path.is_file() else {}
+        quality_window={key:current[key] for key in ('date','start','end')}
+        if quality.get('window') != quality_window:
+            quality={}
+        if getattr(args,'refresh_output_quality',False) or (not args.bills_input and quality.get('status') != 'collected'):
+            try:
+                origins={p['origin'] for p in (updated_bills or bills)['providers']}
+                scoped={**current,'accounts':[a for a in current['accounts'] if a.get('base_origin') in origins]}
+                quality=fullflow.collect_host(scoped,{'providers':[]},skills,args.ssh,quality_only=True)
+            except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
+                quality={'window':quality_window,'status':'unavailable','reason':'bounded_telemetry_read_failed',
+                    'error_type':type(error).__name__}
+            atomic_json(quality_path,quality)
+        proof['output_quality']=quality
+        atomic_json(price_output/'followthrough-evidence.json',proof)
         pricing_brief=brief.build(current,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
         result['pricing_brief']=pricing_brief
         dest = output / day
         dest.mkdir(exist_ok=True)
         atomic_json(dest/'pricing-brief.json',pricing_brief)
+        atomic_json(dest/'output-quality.json',pricing_brief['output_quality'])
+        daily.csv_write(dest/'output-quality.csv',pricing_brief['output_quality']['rows'])
+        daily.csv_write(dest/'expected-pricing.csv',pricing_brief['expected_pricing_differences'])
         daily.csv_write(dest/'new-models.csv',[{'供应商':r['supplier'],'型号':r['model'],
             '对方分组':r.get('group') or r.get('group_id'),'状态':r['status'],
             '本次真实请求数':len(r.get('checks',[])),'上游实测基础单价':r.get('measured_rates'),
@@ -1019,7 +1038,7 @@ def execute(args):
         for name, digest in manifest.items():
             if hashlib.sha256((dest / name).read_bytes()).hexdigest() != digest:
                 raise ValueError("Published artifact integrity failure")
-        digest = {"status": "completed_with_coverage_gaps" if result["totals"]["provider_accounts_unverified"] or result["totals"]["matched_api_request_percent"] < 100 else "completed",
+        digest = {"status": "completed_with_coverage_gaps" if result["totals"]["provider_accounts_unverified"] or result["totals"]["matched_api_request_percent"] < 100 or pricing_brief['output_quality'].get('status') != 'collected' else "completed",
                   "report": str(dest / "index.html"), "window": result["window"], "totals": result["totals"], "inventory_issues": issues,
                   "brand_coverage": result["brand_coverage"], "conclusions": result["conclusions"],
                   "stability": {key: value for key, value in errors["stability"].items() if key != "causes"},
@@ -1051,6 +1070,7 @@ def main():
     parser.add_argument("--followthrough-input", help="Replay sanitized complete followthrough evidence without external reads")
     parser.add_argument("--metadata-input", help="Apply independently verified current supplier metadata to historical immutable usage")
     parser.add_argument('--model-watch-input', help='Replay a separately timestamped catalogue/plaza/probe snapshot; never charge in offline replay')
+    parser.add_argument('--refresh-output-quality', action='store_true', help='Read only fixed-window scalar first-flush telemetry during a cached replay; never call models or change accounts')
     print(daily.dump(execute(parser.parse_args())))
 
 

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "confirmed_at": "2026-12-23",
+  "authority": "用户确认2026-12-22报告六项不是问题；仅解释已确认的具体报价，不修改账单或计费配置",
+  "rules": [
+    {
+      "id": "ht-deepseek-peak-valley",
+      "kind": "peak_valley",
+      "supplier": "黄桃（HT）",
+      "models": ["deepseek-v4.1-flash-1214", "deepseek-v4.1-flash", "deepseek-flash"],
+      "effective_from": "2026-12-22",
+      "local_rates": ["2", "8", "0.04", null],
+      "supplier_rates": ["1", "4", "0.02", null],
+      "explanation": "已确认的峰谷报价口径差：本站固定基础价，对方该历史样本采用低价档；不作为价费问题。未据此推定未公布的峰谷时段。"
+    },
+    {
+      "id": "cccx-sol-free-long-context",
+      "kind": "free_long_context",
+      "supplier": "CCCX",
+      "models": ["gpt-6.1-sol"],
+      "effective_from": "2026-12-22",
+      "local_long_context": true,
+      "supplier_long_context": false,
+      "local_rates": ["4", "15", "0.2", null],
+      "supplier_rates": ["2", "10", "0.1", null],
+      "explanation": "已确认对方免长上下文加价；本站长上下文档与对方普通档不同，不作为价费问题。"
+    },
+    {
+      "id": "cccx-astra-free-long-context",
+      "kind": "free_long_context",
+      "supplier": "CCCX",
+      "models": ["gpt-6.3-astra"],
+      "effective_from": "2026-12-22",
+      "local_long_context": true,
+      "supplier_long_context": false,
+      "local_rates": ["16", "60", "0.8", null],
+      "supplier_rates": ["8", "40", "0.4", null],
+      "explanation": "已确认对方免长上下文加价；本站长上下文档与对方普通档不同，不作为价费问题。"
+    },
+    {
+      "id": "xiaobai-dec22-approved-mapping",
+      "kind": "user_accepted_mapping",
+      "supplier": "小白",
+      "models": ["gpt-6.1-sol"],
+      "effective_from": "2026-12-22",
+      "effective_until": "2026-12-22",
+      "group_id": 79,
+      "mapping_chain": "gpt-5.2→gpt-6.1-sol",
+      "local_rates": ["1.75", "14", null, null],
+      "supplier_rates": ["2", "10", null, null],
+      "explanation": "用户确认12月22日该型号映射报价差不算问题；不是长上下文或峰谷证据，不扩展为其它映射豁免。"
+    }
+  ]
+}
