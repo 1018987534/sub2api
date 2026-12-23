@@ -1003,6 +1003,7 @@ def execute(args):
         atomic_json(dest/'pricing-brief.json',pricing_brief)
         atomic_json(dest/'output-quality.json',pricing_brief['output_quality'])
         daily.csv_write(dest/'output-quality.csv',pricing_brief['output_quality']['rows'])
+        daily.csv_write(dest/'whitespace-accounts.csv',pricing_brief['output_quality']['account_issues'])
         atomic_json(dest/'account-review.json',pricing_brief['account_review'])
         daily.csv_write(dest/'account-review.csv',[{k:v for k,v in row.items() if k != 'models'} for row in pricing_brief['account_review']['accounts']])
         daily.csv_write(dest/'account-model-review.csv',pricing_brief['account_review']['account_models'])
@@ -1039,7 +1040,7 @@ def execute(args):
         candidate = dest / ".index-next.html"
         candidate.unlink(missing_ok=True)
         tool = skills / "html-report/scripts/report.py"
-        daily.run_command([sys.executable, str(tool), "render", "--title", "定价、费用、调度与模型目录", "--body", str(body), "--output", str(candidate), "--kind", "current"])
+        daily.run_command([sys.executable, str(tool), "render", "--title", "定价、费用、空格问题与模型目录", "--body", str(body), "--output", str(candidate), "--kind", "current"])
         daily.run_command([sys.executable, str(tool), "check", str(candidate)])
         candidate.replace(dest / "index.html")
         manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir() if p.is_file() and p.name != "manifest.json"}

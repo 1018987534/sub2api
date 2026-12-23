@@ -71,7 +71,7 @@ class PricingBriefTests(unittest.TestCase):
         result=self.build(errors={'error_evidence':evidence})
         self.assertEqual(len(result['routing']),2)
         self.assertEqual([(r['group_id'],r['final_failure']) for r in result['routing_high']],[(127,23)])
-        self.assertIn('127',brief.render(result))
+        self.assertNotIn('最终失败请求</th>',brief.render(result))
 
     def test_cross_key_bills_are_not_compared(self):
         data=fixture();data[1]['providers'][0]['rows'][0]['api_key_id']=8

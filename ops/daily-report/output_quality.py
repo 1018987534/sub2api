@@ -21,7 +21,7 @@ def build(current, evidence=None):
     evidence = evidence or {}
     result = {'version': 1, 'window': {k: current[k] for k in ('date', 'start', 'end')},
         'status': evidence.get('status', 'unavailable'), 'threshold': THRESHOLD,
-        'rows': [], 'issues': [], 'observations': [], 'request_evidence': [],
+        'rows': [], 'issues': [], 'account_issues': [], 'observations': [], 'request_evidence': [],
         'note': '按账号和精确型号合计、跨组去重；≤5条仅观察。首段1字节特征不等于已证实空格或界面拆组，不作为供应商失败再加一次。'}
     if evidence.get('window') != result['window']:
         result.update(status='unavailable', reason='missing_or_wrong_fixed_window_evidence')
@@ -117,6 +117,7 @@ def build(current, evidence=None):
         item['confirmed_content_available'] = bool(item['confirmed_whitespace_requests'])
     result['rows'] = sorted(aggregates.values(), key=lambda r: (-r['candidate_requests'], r['account_id'], r['model']))
     result['issues'] = [r for r in result['rows'] if r['candidate_requests'] > THRESHOLD]
+    result['account_issues'] = account_issues(result['rows'])
     result['observations'] = [r for r in result['rows'] if 0 < r['candidate_requests'] <= THRESHOLD]
     result.update(sampled_requests=len(found), candidate_requests=sum(r['candidate_requests'] for r in result['rows']),
         confirmed_whitespace_requests=sum(r['confirmed_whitespace_requests'] for r in result['rows']),
@@ -126,3 +127,25 @@ def build(current, evidence=None):
     if unmatched or invalid or evidence.get('errors'):
         result['status'] = 'partial'
     return result
+
+
+def account_issues(rows):
+    """One visible row per account; <=5 per-model observations never inflate issues."""
+    grouped = {}
+    for row in rows:
+        item = grouped.setdefault(row['account_id'], {'account_id': row['account_id'],
+            'account': row.get('account') or '账号#' + str(row['account_id']),
+            'review_candidate_requests': 0, 'all_candidate_requests': 0,
+            'observation_candidate_requests': 0, 'samples': 0,
+            'confirmed_whitespace_requests': 0, 'models': [], 'state_at_read': row.get('state_at_read')})
+        item['all_candidate_requests'] += row['candidate_requests']; item['samples'] += row['samples']
+        if row['candidate_requests'] > THRESHOLD:
+            item['review_candidate_requests'] += row['candidate_requests']
+            item['confirmed_whitespace_requests'] += row.get('confirmed_whitespace_requests',0)
+            item['models'].append({k: row[k] for k in ('model','candidate_requests','samples','groups')})
+        else:
+            item['observation_candidate_requests'] += row['candidate_requests']
+    for item in grouped.values():
+        item['models'].sort(key=lambda r: (-r['candidate_requests'],r['model']))
+    return sorted((r for r in grouped.values() if r['review_candidate_requests']),
+        key=lambda r: (-r['review_candidate_requests'],r['account_id']))

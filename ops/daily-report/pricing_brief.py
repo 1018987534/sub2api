@@ -369,10 +369,14 @@ def catalogue_html(catalogue):
 
 def render(report):
     w = report['window']
-    body = '<header class="masthead"><h1>定价、费用、调度与模型目录</h1></header><main class="report-content">'
+    body = '<header class="masthead"><h1>定价、费用、空格问题与模型目录</h1></header><main class="report-content">'
     period = '—'.join(stamp(w[k]).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M') for k in ('start', 'end'))
     body += '<p>' + escape(period) + '（北京时间）。只比较基础报价和费用，不乘倍率。含自用与测试。</p>'
     body += '<p>单价顺序：<strong>输入 / 输出 / 缓存读 / 缓存写</strong>，每百万Token；“—”表示没有非零用量证据，不代表免费。</p>'
+    quality = report.get('output_quality', {})
+    whitespace_accounts = quality.get('account_issues', [])
+    if whitespace_accounts:
+        body += '<p><strong>优先看空格：</strong><a href="#whitespace-accounts">' + escape('、'.join(r['account'] + ' ' + str(r['review_candidate_requests']) + '条' for r in whitespace_accounts)) + '</a>。按每账号/型号超过5条列出，≤5观察项不计入这些数。</p>'
     body += '<section id="price"><h2>1. 哪些模型单价不同</h2>'
     body += '<p>' + totals_text(report['price_differences']) + '</p>'
     rows = [[r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), price_text(r['supplier_units']),
@@ -408,26 +412,7 @@ def render(report):
     body += table(['供应商', '模型', '差异本站条数 / 上游对照条数', '代表用量：入 / 出 / 缓读 / 缓写',
                    '上游基础费', '本站基础费', '本站－上游', '关联程度'], rows) if rows else '<p>尚无足够证据判断基础费用是否一致。</p>' if incomplete else '<p>可对照样本未发现基础费用差异。</p>'
     body += '<p>数量已按两侧记录分别去重。多数只证明相同计量下报价不同，不能说已逐笔对应；上游积分与本站coins不自动换汇。</p></section>'
-    body += '<section id="routing"><h2>3. 哪些供应商调度错误多</h2>'
-    body += '<p>达到门槛的供应商/型号组合' + str(len(report['routing_high'])) + '个；最终失败' + str(sum(r['final_failure'] for r in report['routing_high'])) + '次，重试恢复' + str(sum(r['recovered'] for r in report['routing_high'])) + '次。</p>'
-    cause_names = {'STREAM_INCOMPLETE': '断流/响应不完整', 'UPSTREAM_HTTP_FAILURE': '上游服务错误',
-        'EMPTY_IMAGE_OUTPUT': '空图片', 'MODEL_UNSUPPORTED': '型号不支持', 'UPSTREAM_REQUEST_REJECTED': '上游拒绝',
-        'RATE_LIMIT': '限流', 'TIMEOUT': '超时'}
-    rows = []
-    for r in report['routing_high']:
-        top = sorted(r['causes'].items(), key=lambda x: -x[1])[:2]
-        summary = '；'.join(cause_names.get(k, k) + str(v) + '次' for k, v in top)
-        codes = set(r['causes'])
-        why = ('主要是终态不完整；需区分源端断开和转发链路问题，尚未证实本站程序缺陷。' if 'STREAM_INCOMPLETE' in codes else
-               '收到空图/拒绝；需核对原始终态，不能仅凭标签判断是供图还是解析问题。' if 'EMPTY_IMAGE_OUTPUT' in codes else
-               '型号能力不匹配；换号后恢复的不算最终失败。' if 'MODEL_UNSUPPORTED' in codes else
-               '对方服务错误或拒绝；更深原因须按原请求链核验。')
-        group = str(r.get('group') or '分组未核实') + ((' #' + str(r['group_id'])) if r.get('group_id') is not None else '')
-        rows.append([r['supplier'], r['model'] + '\n' + group, r['final_failure'], r['recovered'], summary, why])
-    body += table(['供应商', '模型 / 本站分组', '最终失败请求', '重试恢复请求', '主要错误及次数', '原因判断'], rows) if rows else '<p>没有最终失败或重试恢复达到20次的供应商型号。</p>'
-    body += '<p>按请求去重，失败与恢复分开；只列任一项达到20次的供应商/型号。生图包含在内，不重复相加。权限、余额不足与客户端取消不算供应商故障。</p>'
-    if report['local_failures_not_attributed_to_supplier']:
-        body += '<p>本站或归属未明的最终失败另计：' + escape('、'.join(k + str(v) + '次' for k, v in sorted(report['local_failures_not_attributed_to_supplier'].items(), key=lambda x: -x[1])[:3])) + '，不强行归给供应商。</p>'
+    body += '<section id="routing"><h2>3. 空格问题专项</h2>'
     quality = report.get('output_quality', {})
     body += '<p><strong>本节统计窗口：</strong>' + escape(beijing_time(report['window']['start'])) + '（含）至' + escape(beijing_time(report['window']['end'])) + '（不含），均为北京时间；补读时间不是发生时间。</p>'
     body += '<p><strong>空格/空白前缀专项：</strong>每账号/精确型号跨组合计≤5条仅观察，不列问题；超过5条才列待核特征。该门槛不影响实际终态失败、价格或费用检查。</p>'
@@ -435,13 +420,15 @@ def render(report):
         body += '<p>首刷遥测样本' + str(quality['sampled_requests']) + '个，单字节前缀候选' + str(quality['candidate_requests']) + '个，明确空白内容证据' + str(quality['confirmed_whitespace_requests']) + '个；后者为0不代表已证明没有空格。</p>'
         if quality.get('checked_at'):
             body += '<p>账号字段与遥测读取开始时间：' + escape(beijing_time(quality['checked_at'])) + '（北京时间）；schedulable字段不等于完整有效调度资格或已发生实际调度，不据此操作已停账号。</p>'
-        if quality.get('issues'):
-            body += table(['账号', '精确型号 / 分组命中', '特征命中 / 遥测样本', '已确认空白', '判断'],
-                [[r.get('account') or r['account_id'], r['model'] + '\n' + '、'.join(g + ' ' + str(n) for g,n in r['groups'].items()),
-                  str(r['candidate_requests']) + ' / ' + str(r['samples']), r['confirmed_whitespace_requests'],
-                  ('读取时已停用/不可调度，仅列窗口内历史命中；' if (r.get('state_at_read') or {}).get('schedulable') is False else
-                   '当前调度状态未核实；' if not r.get('state_at_read') else '读取时调度标志true，不证明实际调度；') +
-                  '内容证据不足时仅为候选，不等于实际拆组率'] for r in quality['issues']])
+        body += '<h3 id="whitespace-accounts">今天哪些账号有空格特征</h3>'
+        if whitespace_accounts:
+            body += table(['账号 / ID', '应单列的特征命中数', '精确型号及命中数（每型号>5）', '证据口径'],
+                [[r['account'] + ' #' + str(r['account_id']), r['review_candidate_requests'],
+                  '\n'.join(m['model'] + '：' + str(m['candidate_requests']) for m in r['models']),
+                  '已检测到空白前缀特征；不是逐条正文实锤。' +
+                  ('读取时不可调度，历史命中不证明停用后仍调度。' if (r.get('state_at_read') or {}).get('schedulable') is False else '')]
+                 for r in whitespace_accounts])
+            body += '<p>以上' + str(len(whitespace_accounts)) + '个账号合计' + str(sum(r['review_candidate_requests'] for r in whitespace_accounts)) + '条应单列特征命中；计数不含每账号/型号≤5的观察项，不按最终失败次数筛选，也不套20次门槛。</p>'
         else:
             body += '<p>已取得的遥测样本中，没有单账号/型号超过5条的空白前缀候选；不是全请求正常证明。</p>'
         if quality.get('status') == 'partial':
@@ -452,16 +439,9 @@ def render(report):
     review = report.get('account_review', {})
     summary = review.get('summary', {})
     if review:
-        body += '<h3>全账号复核（不只列阈值命中）</h3><p>现行范围' + str(summary['accounts']) + '个账号，' + str(summary['used_accounts']) + '个有用量，' + str(summary['idle_accounts']) + '个无活动样本；' + str(summary['accounts_with_final_failure']) + '个存在终态失败，' + str(summary['accounts_with_recovered']) + '个存在重试恢复，空白特征超过5条的账号' + str(summary['quality_review_accounts']) + '个（各维度可重叠，不相加）。有用量但缺本专项遥测' + str(summary['used_accounts_without_quality_telemetry']) + '个，不判正常。</p>'
-        active = [r for r in review['accounts'] if r['activity'] == 'observed']
-        body += table(['账号 / ID', '用量记录', '终态失败', '重试恢复', '空白候选 / 遥测样本', '具体型号（失败/恢复）', '检查覆盖与结论'],
-            [[r['account'] + ' #' + str(r['account_id']), r['usage_rows'], r['final_failure'], r['recovered'],
-              str(r['quality_candidates']) + ' / ' + str(r['quality_samples']),
-              '\n'.join(m['model'] + ' ' + str(m['final_failure']) + '/' + str(m['recovered']) for m in r['models']),
-              r['conclusion']] for r in active])
-        idle = [r for r in review['accounts'] if r['activity'] == 'no_activity']
-        body += '<details><summary>无活动样本账号' + str(len(idle)) + '个（不是已证明正常）</summary>' + table(['账号', 'ID', '结论'], [[r['account'], r['account_id'], r['conclusion']] for r in idle]) + '</details>'
-        body += '<p>终态归属不等于所有失败尝试；原始错误行、取消、预期拒绝、未确认及逐型号原因见完整附件。<a href="account-review.csv">全账号复核 CSV</a> · <a href="account-model-review.csv">逐账号/型号明细</a> · <a href="account-review.json">完整证据 JSON</a></p>'
+        used = summary['used_accounts']; missing_quality = summary['used_accounts_without_quality_telemetry']
+        body += '<p><strong>空格检查覆盖：</strong>' + str(used) + '个有调用账号中，' + str(used - missing_quality) + '个取得可精确关联的首刷遥测，' + str(missing_quality) + '个没有本专项遥测；采样覆盖不等于检查了每条正文，缺数据不判正常。</p>'
+    body += '<p><a href="whitespace-accounts.csv">仅空格专项账号名单</a> · <a href="account-review.csv">后台完整性附件</a> · <a href="core-errors.csv">其他报错附件</a>。其他报错不在正文逐账号列出，不代替空格名单。</p>'
     missing = defaultdict(int)
     for row in report['unverified']:
         missing[(row['supplier'], row['model'])] += row['local_rows']

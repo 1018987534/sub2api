@@ -75,8 +75,8 @@ class AccountReviewTests(unittest.TestCase):
     def test_render_preserves_four_sections_explicit_window_and_full_coverage(self):
         c,b,p=fixture();c['accounts'][0].update(type='apikey',name='fixture');c['errors']=[]
         r=pricing_brief.build(c,b,p,{},stability.analyze(c));s=pricing_brief.render(r)
-        self.assertEqual(s.count('<h2>'),4);self.assertIn('全账号复核',s)
-        self.assertIn('补读时间不是发生时间',s);self.assertIn('无本专项遥测',s)
+        self.assertEqual(s.count('<h2>'),4);self.assertIn('空格检查覆盖',s)
+        self.assertIn('补读时间不是发生时间',s);self.assertIn('没有本专项遥测',s)
 
 
 class RetiredScopeTests(unittest.TestCase):
