@@ -89,7 +89,7 @@ func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (stri
 	}
 	answer, err := ProbeAnswer(res.Body, res.Header.Get("Content-Type"), c.Protocol)
 	if err != nil {
-		return "", &SampleError{Code: "response_invalid"}
+		return "", err
 	}
 	return strings.ReplaceAll(answer, key, "[REDACTED]"), nil
 }
@@ -135,31 +135,32 @@ func ProbeRequest(c Config) (string, []byte, error) {
 	return path, raw, nil
 }
 
+// MaxProbePayloadBytes limits one JSON response or one SSE event. Intermediate
+// events are discarded as they arrive, even when a stream spans many MiB.
+const MaxProbePayloadBytes = 2 << 20
+
 func ProbeAnswer(body io.Reader, contentType, protocol string) (string, error) {
-	const maxBytes = 2 * 1024 * 1024
-	reader := io.LimitReader(body, maxBytes+1)
-	var answer string
-	var err error
 	if strings.Contains(contentType, "text/event-stream") {
-		answer, err = parseSSE(reader, maxBytes)
-	} else {
-		var data []byte
-		data, err = io.ReadAll(reader)
-		if len(data) > maxBytes {
-			return "", errors.New("检测响应过大")
-		}
-		if err == nil {
-			answer, err = parseJSON(data, protocol)
-		}
+		return parseSSE(body, MaxProbePayloadBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(body, MaxProbePayloadBytes+1))
+	if len(data) > MaxProbePayloadBytes {
+		return "", &SampleError{Code: "response_too_large"}
 	}
 	if err != nil {
-		return "", errors.New("检测响应不完整、为空或格式无效")
+		return "", &SampleError{Code: "response_invalid"}
 	}
-	if len(answer) > 65536 {
-		return "", errors.New("检测回答超过存储上限")
+	return checkedAnswer(parseJSON(data, protocol))
+}
+
+func checkedAnswer(answer string, err error) (string, error) {
+	if err != nil {
+		return "", &SampleError{Code: "response_invalid"}
 	}
 	return answer, nil
 }
+
+var errEmptyCompleted = errors.New("completed response has no message text")
 
 func responseText(raw json.RawMessage) (string, error) {
 	var data struct {
@@ -167,8 +168,9 @@ func responseText(raw json.RawMessage) (string, error) {
 		Output []struct {
 			Type    string `json:"type"`
 			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Refusal string `json:"refusal"`
 			} `json:"content"`
 		} `json:"output"`
 	}
@@ -182,15 +184,18 @@ func responseText(raw json.RawMessage) (string, error) {
 	for _, o := range data.Output {
 		if o.Type == "message" {
 			for _, c := range o.Content {
-				if c.Type == "output_text" {
+				switch c.Type {
+				case "output_text":
 					parts = append(parts, c.Text)
+				case "refusal":
+					parts = append(parts, c.Refusal)
 				}
 			}
 		}
 	}
-	text := strings.TrimSpace(strings.Join(parts, "\n"))
-	if text == "" {
-		return "", errors.New("empty response")
+	text := strings.Join(parts, "\n")
+	if strings.TrimSpace(text) == "" {
+		return "", errEmptyCompleted
 	}
 	return text, nil
 }
@@ -204,6 +209,7 @@ func parseJSON(raw []byte, protocol string) (string, error) {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
 				Content string `json:"content"`
+				Refusal string `json:"refusal"`
 			} `json:"message"`
 		} `json:"choices"`
 		StopReason string `json:"stop_reason"`
@@ -218,8 +224,11 @@ func parseJSON(raw []byte, protocol string) (string, error) {
 	var text string
 	if protocol == "chat_completions" && len(data.Choices) > 0 && data.Choices[0].FinishReason == "stop" {
 		text = data.Choices[0].Message.Content
+		if strings.TrimSpace(text) == "" {
+			text = data.Choices[0].Message.Refusal
+		}
 	}
-	if protocol == "messages" && (data.StopReason == "end_turn" || data.StopReason == "stop_sequence") {
+	if protocol == "messages" && (data.StopReason == "end_turn" || data.StopReason == "stop_sequence" || data.StopReason == "refusal") {
 		for _, c := range data.Content {
 			if c.Type == "text" {
 				text += c.Text
@@ -232,57 +241,129 @@ func parseJSON(raw []byte, protocol string) (string, error) {
 	return text, nil
 }
 
+// ProbeSSE consumes Responses chunks without retaining the whole stream. Only
+// a completed response supplies an answer. Deltas alone never imply success.
+type ProbeSSE struct {
+	line, data []byte
+	deltas     strings.Builder
+	overflow   bool
+	answer     string
+	err        error
+}
+
+// Feed handles arbitrary chunk boundaries, including inside CRLF and UTF-8.
+// A malformed event is terminal. Report it at Answer, after HTTP forwarding
+// has finished, so it cannot change the gateway's retry decisions.
+func (s *ProbeSSE) Feed(chunk []byte) error {
+	for len(chunk) > 0 && s.answer == "" && s.err == nil {
+		line, rest, complete := bytes.Cut(chunk, []byte{'\n'})
+		if len(s.data)+len(s.line)+len(line) > MaxProbePayloadBytes {
+			s.err = &SampleError{Code: "response_too_large"}
+			return s.err
+		}
+		s.line = append(s.line, line...)
+		if !complete {
+			break
+		}
+		s.addLine(s.line)
+		s.line = s.line[:0]
+		chunk = rest
+	}
+	return nil
+}
+
+func (s *ProbeSSE) addLine(line []byte) {
+	line = bytes.TrimSuffix(line, []byte{'\r'})
+	if len(line) == 0 {
+		s.consume()
+	} else if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+		s.data = append(s.data, bytes.TrimPrefix(data, []byte{' '})...)
+		s.data = append(s.data, '\n')
+	}
+}
+
+func (s *ProbeSSE) consume() {
+	if len(s.data) == 0 {
+		return
+	}
+	raw := bytes.TrimSpace(s.data)
+	s.data = s.data[:0]
+	if bytes.Equal(raw, []byte("[DONE]")) {
+		s.err = &SampleError{Code: "response_invalid"}
+		return
+	}
+	var event struct {
+		Type     string          `json:"type"`
+		Response json.RawMessage `json:"response"`
+		Delta    json.RawMessage `json:"delta"`
+	}
+	if json.Unmarshal(raw, &event) != nil {
+		s.err = &SampleError{Code: "response_invalid"}
+		return
+	}
+	switch event.Type {
+	case "response.output_text.delta", "response.refusal.delta":
+		// Some streams omit the message from a successful terminal event.
+		// Keep only visible text, never reasoning, tool arguments or errors.
+		var delta string
+		if json.Unmarshal(event.Delta, &delta) != nil {
+			s.err = &SampleError{Code: "response_invalid"}
+		} else if s.deltas.Len()+len(delta) > MaxProbePayloadBytes {
+			s.overflow = true
+			s.deltas.Reset()
+		} else if !s.overflow {
+			s.deltas.WriteString(delta)
+		}
+	case "response.completed", "response.done":
+		text, err := responseText(event.Response)
+		if errors.Is(err, errEmptyCompleted) {
+			if s.overflow {
+				s.err = &SampleError{Code: "response_too_large"}
+				return
+			}
+			if strings.TrimSpace(s.deltas.String()) != "" {
+				text, err = s.deltas.String(), nil
+			}
+		}
+		s.answer, s.err = checkedAnswer(text, err)
+	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
+		s.err = &SampleError{Code: "response_invalid"}
+	}
+}
+
+// Answer flushes the last event even if it ended at EOF without a blank line.
+func (s *ProbeSSE) Answer() (string, error) {
+	if s.err == nil && s.answer == "" {
+		if len(s.line) > 0 {
+			s.addLine(s.line)
+			s.line = nil
+		}
+		s.consume()
+	}
+	if s.err == nil && s.answer == "" {
+		s.err = &SampleError{Code: "response_invalid"}
+	}
+	return s.answer, s.err
+}
+
 func parseSSE(reader io.Reader, maxBytes int) (string, error) {
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), maxBytes)
-	var data []string
-	total := 0
-	consume := func() (string, bool, error) {
-		if len(data) == 0 {
-			return "", false, nil
-		}
-		raw := strings.Join(data, "\n")
-		data = nil
-		if raw == "[DONE]" {
-			return "", false, nil
-		}
-		var event struct {
-			Type     string          `json:"type"`
-			Response json.RawMessage `json:"response"`
-		}
-		if err := json.Unmarshal([]byte(raw), &event); err != nil {
-			return "", false, err
-		}
-		if event.Type == "response.completed" {
-			a, e := responseText(event.Response)
-			return a, true, e
-		}
-		if event.Type == "response.failed" || event.Type == "response.incomplete" || event.Type == "error" {
-			return "", false, errors.New("failed stream")
-		}
-		return "", false, nil
-	}
+	scanner.Buffer(make([]byte, 4096), maxBytes+1)
+	var stream ProbeSSE
 	for scanner.Scan() {
-		line := scanner.Text()
-		total += len(line) + 1
-		if total > maxBytes {
-			return "", errors.New("oversized stream")
+		if len(stream.data)+len(scanner.Bytes()) > maxBytes {
+			return "", &SampleError{Code: "response_too_large"}
 		}
-		if line == "" {
-			a, done, err := consume()
-			if done || err != nil {
-				return a, err
-			}
-		} else if strings.HasPrefix(line, "data:") {
-			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+		stream.addLine(scanner.Bytes())
+		if stream.answer != "" || stream.err != nil {
+			break
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return "", err
+		if errors.Is(err, bufio.ErrTooLong) {
+			return "", &SampleError{Code: "response_too_large"}
+		}
+		return "", &SampleError{Code: "response_invalid"}
 	}
-	a, done, err := consume()
-	if done || err != nil {
-		return a, err
-	}
-	return "", errors.New("missing completed event")
+	return stream.Answer()
 }

@@ -14,7 +14,7 @@
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div class="min-w-0 flex-1 basis-72">
             <h2 id="pause-threshold-heading" class="text-sm font-semibold">账号自动保护</h2>
-            <p id="pause-threshold-hint" class="preview-note mt-1">每轮只选一个账号并锁定完成 3 次采样。指纹不一致达到门槛后，该账号自动转备用；备用账号固定账号复测，指纹一致后恢复。</p>
+            <p id="pause-threshold-hint" class="preview-note mt-1">每轮只选一个账号并锁定完成 3 次采样。连续降智达到门槛后，该账号自动转备用。复测时指纹一致后恢复。</p>
           </div>
           <div class="flex flex-wrap items-end gap-2">
             <label class="field w-48">
@@ -100,7 +100,7 @@
             <section class="form-section" aria-labelledby="answer-heading">
               <h3 id="answer-heading" class="section-heading"><span>03</span>Dubias 模型指纹</h3>
               <p class="text-sm">每轮按当前分组正常选出一个账号，锁定该账号连续完成 3 道随机多语言数字题，在本站服务器本地对照固定参考库评分。不调用 AI 评审。</p>
-              <p class="mt-2 text-xs text-gray-500">完整三样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点，才显示指纹一致或不一致；其余显示无法判定。概率仅适用于参考库内候选，不是模型身份认证或智力结论。</p>
+              <p class="mt-2 text-xs text-gray-500">三题均成功返回后，回答无法评分或指纹不一致均标记为降智。请求失败仍记为错误。指纹比对需要三份有效样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。置信度不足时无法判定。</p>
               <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。临时限流或服务异常会在同一账号上重试原题，仍保持同一账号和并发名额。中途失败不切换其他账号拼样本，记为无法判定，不据此转备用或恢复。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
             </section>
             <p class="config-footnote">模型与 reasoning effort 沿用配置。合并指纹类别按固定参考库对应关系比对，未覆盖的型号无法判定。遇到临时限流或服务异常时，在同一账号上重试原题。每题最多重试 2 次，每轮合计最多重试 3 次。已收到的回答不重抽。保存采用版本号 CAS。</p>
@@ -111,7 +111,8 @@
             <div v-else class="space-y-2">
               <button v-for="record in history" :key="record.id" class="history-row" @click="detail = record">
                 <span class="min-w-0 flex-1">
-                  <span><b class="status-badge" :class="statusClass(record.status)">{{ record.config?.detector === 'dubias-v1' ? statusLabel(record.status) : '历史旧方案' }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 text-xs">{{ record.account_id ? '账号 #' + record.account_id : '未记录被测账号' }}</span></span>
+                  <span><b class="status-badge" :class="statusClass(record.status)">{{ record.config?.detector === 'dubias-v1' ? statusLabels[record.status] : '历史旧方案' }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 text-xs">{{ record.account_id ? '账号 #' + record.account_id : '未记录被测账号' }}</span></span>
+                  <span v-if="record.status === 'degraded' && record.fingerprint?.reason" class="mt-1 block break-words text-xs text-amber-700 dark:text-amber-300">{{ intelligenceReason(record) }}</span>
                   <span v-if="record.status === 'error'" class="mt-1 block break-words text-xs text-red-600 dark:text-red-400">{{ intelligenceReason(record) }}</span>
                 </span>
                 <span class="text-xs text-gray-500">{{ (record.duration_ms / 1000).toFixed(1) }}s <span class="ml-2 text-gray-400">#{{ record.id }}</span></span>
@@ -125,7 +126,7 @@
     </div>
     <BaseDialog :show="!!detail" title="检测详情" width="wide" @close="detail = null">
       <div v-if="detail" class="space-y-4 text-sm">
-        <p>{{ statusLabel(detail.status) }} · {{ formatTime(detail.checked_at) }} · {{ detail.duration_ms }}ms · #{{ detail.id }}</p>
+        <p>{{ statusLabels[detail.status] }} · {{ formatTime(detail.checked_at) }} · {{ detail.duration_ms }}ms · #{{ detail.id }}</p>
         <p>{{ detail.account_id ? '固定被测账号 #' + detail.account_id : '未记录被测账号' }}{{ detail.paused ? ' · 已转备用' : '' }}</p>
         <section v-if="detail.status === 'error'"><h3>{{ detail.fingerprint ? '无法判定原因' : '检测错误' }}</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ intelligenceReason(detail) }}</pre></section>
         <section v-if="!detail.fingerprint && (detail.answer || detail.status !== 'error')"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
@@ -141,7 +142,7 @@
           </ol>
           <p v-if="sample.request_id" class="break-all text-xs text-gray-500">{{ sample.retries?.length ? '末次请求号' : '请求号' }} {{ sample.request_id }}</p><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
 
-{{ sample.answer }}</pre></details><details class="mt-3"><summary>原始检测数据</summary><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><pre class="whitespace-pre-wrap break-words">{{ detail.answer || '未保存原始数据' }}</pre></details></section>
+{{ sample.answer_omitted ? '回答超过保存上限，已提交完整内容检测，未保存原文。' : sample.answer }}</pre></details><details class="mt-3"><summary>原始检测数据</summary><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><pre class="whitespace-pre-wrap break-words">{{ detail.answer || '未保存原始数据' }}</pre></details></section>
         <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.detector === 'dubias-v1' ? 'Dubias' : '历史旧方案' }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>
       </div>
     </BaseDialog>
@@ -154,6 +155,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import IntelligenceRecoveryPanel from './IntelligenceRecoveryPanel.vue'
+import { statusLabels } from '@/features/channel-monitor-v2-cards/presentation'
 import DubiasPredictions from '@/features/channel-monitor-v2-cards/DubiasPredictions.vue'
 import { intelligenceReason, sampleDiagnostic } from './intelligenceDiagnostics'
 import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, runIntelligenceCheck, saveIntelligenceConfig, saveIntelligencePauseThreshold, type IntelligenceConfig, type IntelligenceRecord, getIntelligenceKeyOptions, type IntelligenceKeyOption } from '@/api/intelligence'
@@ -398,7 +400,6 @@ function loadMore() {
   const last = history.value.at(-1)
   if (last && !historyLoading.value) void loadHistory(last.id)
 }
-function statusLabel(s: IntelligenceRecord['status']) { return s === 'normal' ? '指纹一致' : s === 'degraded' ? '指纹不一致' : '无法判定 / 错误' }
 function statusClass(s: IntelligenceRecord['status']) { return s === 'normal' ? 'status-normal' : s === 'degraded' ? 'status-degraded' : 'status-error' }
 function formatTime(s: string) { return new Date(s).toLocaleString() }
 const hasUnsavedChanges = computed(() => dirty.value || saving.value || deleting.value || pauseThresholdDirty.value || savingPauseThreshold.value)

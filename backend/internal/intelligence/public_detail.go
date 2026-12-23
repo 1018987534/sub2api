@@ -141,7 +141,11 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 		if s.ExpectedCount < 292 || s.ExpectedCount > 332 {
 			s.ExpectedCount = 0
 		}
-		s.Answer, s.AnswerState = publicNumericAnswer(sample.Answer)
+		if sample.AnswerOmitted {
+			s.AnswerState = "withheld"
+		} else {
+			s.Answer, s.AnswerState = publicNumericAnswer(sample.Answer)
+		}
 		s.RetryCount = len(sample.Retries)
 		s.Message = publicSampleMessage(sample)
 		if a != nil {
@@ -149,6 +153,9 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 				if d.Index == index {
 					if d.ParsedNumbers >= 0 && d.MinimumNumbers >= 0 {
 						parsed, minimum, accepted := d.ParsedNumbers, d.MinimumNumbers, d.Accepted
+						if !accepted && parsed == 0 && sample.ObservedNumbers > 0 && sample.ObservedNumbers < minimum {
+							parsed = sample.ObservedNumbers
+						}
 						s.ParsedNumbers, s.MinimumNumbers, s.Accepted = &parsed, &minimum, &accepted
 					}
 					break
@@ -180,6 +187,8 @@ func publicSampleMessage(sample DubiasSample) string {
 		return "本题遇到网络异常，未取得完整回答。"
 	case "response_invalid":
 		return "本题响应为空、不完整或格式无效，无法评分。"
+	case "response_too_large":
+		return "本题响应超过大小限制，未取得完整回答。"
 	case "cancelled":
 		return "本题请求已取消。"
 	default:
@@ -230,6 +239,10 @@ func publicFingerprintMessage(reason string) string {
 		return "与配置型号的参考指纹类别一致。"
 	case "fingerprint_mismatch":
 		return "与配置型号的参考指纹类别不一致。"
+	case "unscorable_answers":
+		return "三题均收到回答，可评分的回答不足三份。按本站规则标记为降智，本轮没有指纹分数。"
+	case "unscorable_sequence":
+		return "三题均收到回答并完成检测，数字序列不符合指纹评分条件。按本站规则标记为降智，本轮没有指纹分数。"
 	case "insufficient_evidence":
 		return "样本未满足完整评分条件；需要三份有效且可评分的样本。"
 	case "low_confidence":

@@ -36,7 +36,7 @@ func TestDubiasSavedAuditReplay(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &evidence))
 	before, after := map[string]int{}, map[string]int{}
-	changed, unchanged, failedCalls := 0, 0, 0
+	aliasMatches, unscorable, unchanged, failedCalls := 0, 0, 0, 0
 	for _, saved := range evidence.Records {
 		c := DefaultConfig(1)
 		c.Model = saved.Model
@@ -57,7 +57,11 @@ func TestDubiasSavedAuditReplay(t *testing.T) {
 		if saved.Reason == "model_not_in_reference" && saved.Model == "gpt-6.1-sol" {
 			require.Equal(t, "normal", r.Status)
 			require.Equal(t, "fingerprint_match", r.Fingerprint.Reason)
-			changed++
+			aliasMatches++
+		} else if saved.Reason == "insufficient_evidence" && saved.Analysis != nil && saved.Analysis.Decision == "unscorable" && len(saved.Samples) == 3 {
+			require.Equal(t, "degraded", r.Status)
+			require.Equal(t, "unscorable_answers", r.Fingerprint.Reason)
+			unscorable++
 		} else {
 			require.Equal(t, saved.Status, r.Status)
 			require.Equal(t, saved.Reason, r.Fingerprint.Reason)
@@ -71,9 +75,10 @@ func TestDubiasSavedAuditReplay(t *testing.T) {
 		}
 	}
 	require.Equal(t, 382, len(evidence.Records))
-	require.Equal(t, 59, changed)
-	require.Equal(t, 323, unchanged)
+	require.Equal(t, 59, aliasMatches)
+	require.Equal(t, 7, unscorable)
+	require.Equal(t, 316, unchanged)
 	require.Equal(t, 5, failedCalls)
-	require.Equal(t, map[string]int{"normal": 358, "error": 24}, after)
-	t.Logf("saved_records=%d changed=%d unchanged=%d failed_rounds_still_stop=%d before=%v after=%v", len(evidence.Records), changed, unchanged, failedCalls, before, after)
+	require.Equal(t, map[string]int{"normal": 358, "degraded": 7, "error": 17}, after)
+	t.Logf("saved_records=%d alias_matches=%d unscorable=%d unchanged=%d failed_rounds_still_stop=%d before=%v after=%v", len(evidence.Records), aliasMatches, unscorable, unchanged, failedCalls, before, after)
 }

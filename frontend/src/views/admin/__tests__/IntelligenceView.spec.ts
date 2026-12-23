@@ -40,7 +40,7 @@ beforeEach(() => {
 describe('intelligence admin', () => {
   it.each([
     ['low_confidence', '置信度不足：最高概率 83.2%（要求 ≥90.0%）', '领先第二名 68.0 个百分点'],
-    ['insufficient_evidence', '有效样本不足：仅 2/3 份通过解析', '无效：解析到 0 个有效数字，最低要求 176 个'],
+    ['insufficient_evidence', '有效样本不足：仅 2/3 份通过解析', '已检测，解析到 18 个有效数字，最低要求 176 个。本题未达到评分要求。'],
     ['sample_failed', '第 2 次采样失败：调用返回 HTTP 429', '调用返回 HTTP 429'],
   ])('explains %s using stored evidence in history and detail', async (reason, summary, detailText) => {
     const record: IntelligenceRecord = {
@@ -51,6 +51,7 @@ describe('intelligence admin', () => {
         threshold: 0.9, minimum_margin: 0.2,
         samples: [1, 2, 3].slice(0, reason === 'sample_failed' ? 2 : 3).map(index => ({
           prompt: 'sample ' + index, answer: index === 2 ? '' : '1,2,3', expected_count: 319, account_id: 77,
+          ...(reason === 'insufficient_evidence' && index === 2 ? { answer: '7, '.repeat(18) + 'abc', observed_numbers: 18 } : {}),
           ...(reason === 'sample_failed' && index === 2 ? { error_code: 'http_error', http_status: 429, request_id: 'fixture-request', retries: [{ http_status: 503, delay_ms: 2200, request_id: 'fixture-attempt' }] } : {}),
         })),
         ...(reason !== 'sample_failed' ? { analysis: {
@@ -84,6 +85,28 @@ describe('intelligence admin', () => {
       const raw = wrapper.findAll('details').find(element => element.get('summary').text() === '原始检测数据')!
       expect(raw.attributes('open')).toBeUndefined()
       expect(raw.get('pre').text()).toBe(record.answer)
+    } finally { wrapper.unmount() }
+  })
+  it.each([
+    ['unscorable_answers', '回答未达到评分要求'],
+    ['unscorable_sequence', '数字序列不符合指纹评分条件'],
+    ['fingerprint_mismatch', '指纹类别不一致'],
+  ])('distinguishes the degradation reason %s in history and details', async (reason, summary) => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 321, group_id: 1, status: 'degraded', duration_ms: 1000, checked_at: '2026-12-21T01:46:18Z', config,
+      fingerprint: {
+        detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason,
+        samples: [1, 2, 3].map(i => ({ prompt: 'sample ' + i, answer: 'answer', expected_count: 300 })),
+      },
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.get('.status-badge').text()).toBe('降智')
+      expect(row.text()).toContain(summary)
+      await row.trigger('click')
+      expect(wrapper.text().split(summary)).toHaveLength(3)
+      expect(wrapper.text()).not.toContain('无法判定原因')
     } finally { wrapper.unmount() }
   })
   it('labels old failed samples without inventing a specific HTTP failure', async () => {

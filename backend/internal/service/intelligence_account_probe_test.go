@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -35,6 +36,7 @@ func (f fixedFingerprintScorer) Analyze(outputs []lmfpd.Output, _ bool) (*lmfpd.
 
 type fixedFingerprintUpstream struct {
 	httpUpstreamRecorder
+	payloads   map[int]string
 	ids        []int64
 	statuses   map[int]int
 	retryAfter string
@@ -50,6 +52,9 @@ func (u *fixedFingerprintUpstream) Do(req *http.Request, proxy string, id int64,
 	payload := `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"21"}]}],"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
 	if code == 0 {
 		code = 200
+		if v, ok := u.payloads[n]; ok {
+			payload = v
+		}
 	} else {
 		h.Set("Content-Type", "application/json")
 		if u.retryAfter != "" {
@@ -62,6 +67,53 @@ func (u *fixedFingerprintUpstream) Do(req *http.Request, proxy string, id int64,
 }
 func (u *fixedFingerprintUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	return u.Do(req, proxy, id, concurrency)
+}
+
+func TestIntelligenceFixedAccountCompletedText(t *testing.T) {
+	if os.Getenv("DUBIAS_CONFORMANCE") != "1" {
+		t.Skip("opt-in real reference data check")
+	}
+	gin.SetMode(gin.TestMode)
+	completed := func(text string) string {
+		return fmt.Sprintf(`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":%q}]}],"usage":{"input_tokens":1,"output_tokens":1}}}`+"\n\n", text)
+	}
+	// The event stream can be large while its final message is short.
+	progress := `data: {"type":"response.in_progress","padding":"` + strings.Repeat("a", 4096) + "\"}\n\n"
+	answers := []string{strings.Repeat("12, ", 18) + "uma", "letters", "中文 abc"}
+	for _, protocol := range []string{"responses", "chat_completions", "messages"} {
+		t.Run(protocol, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+			upstream := &fixedFingerprintUpstream{payloads: map[int]string{1: completed(answers[0]), 2: completed(answers[1]), 3: completed(answers[2])}}
+			if protocol == "responses" {
+				upstream.payloads[2] = strings.Repeat(progress, 513) + upstream.payloads[2]
+				require.Greater(t, len(upstream.payloads[2]), intelligence.MaxProbePayloadBytes)
+				upstream.payloads[3] = `data: {"type":"response.output_text.delta","delta":"中文 abc"}` + "\n\n" +
+					`data: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
+			}
+			group := Group{ID: 79, Name: "不降智-fixture", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, RateMultiplier: 1}
+			account := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{79}, Groups: []*Group{&group}, Credentials: map[string]any{"api_key": "sk-fixed-fixture", "base_url": "https://fixed.example.com"}, Extra: map[string]any{"use_responses_api": true}}
+			repo := &intelligenceProtectionRepo{schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{account}}}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: repo, httpUpstream: upstream, concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{})}
+			c := intelligence.DefaultConfig(79)
+			c.Protocol = protocol
+			r := svc.RunIntelligenceCheck(context.Background(), c, &group)
+			require.Equal(t, "degraded", r.Status, r.Error)
+			require.Equal(t, "unscorable_answers", r.Fingerprint.Reason)
+			require.Equal(t, []int64{1, 1, 1}, upstream.ids)
+			require.Len(t, r.Fingerprint.Analysis.Diagnostics, 3)
+			require.Nil(t, r.Fingerprint.Analysis.Probability)
+			for i, sample := range r.Fingerprint.Samples {
+				require.Equal(t, answers[i], sample.Answer)
+				require.Empty(t, sample.Retries)
+			}
+			r.Config = &c
+			public := intelligence.NewPublicRecordDetail(r)
+			require.Equal(t, 18, *public.Fingerprint.Samples[0].ParsedNumbers)
+			require.Empty(t, public.Fingerprint.Samples[0].Answer)
+			require.Contains(t, public.Answer, "降智")
+		})
+	}
 }
 
 func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {

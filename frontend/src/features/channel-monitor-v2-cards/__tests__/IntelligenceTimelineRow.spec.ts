@@ -28,7 +28,7 @@ describe('intelligence timeline legend and colors', () => {
     document.body.append(host)
     const wrapper = mount(IntelligenceTimelineRow, { props, attachTo: host })
     try {
-      expect(wrapper.text()).toContain('绿色答对 · 黄色未通过 · 灰色无结果')
+      expect(wrapper.text()).toContain('绿色指纹一致 · 黄色降智 · 灰色无法判定')
       expect(wrapper.text()).not.toContain('错误红')
       expect(getComputedStyle(wrapper.get('.probe-bar.normal').element).backgroundColor).toBe(green)
       expect(getComputedStyle(wrapper.get('.probe-bar.degraded').element).backgroundColor).toBe('rgb(251, 191, 36)')
@@ -36,7 +36,7 @@ describe('intelligence timeline legend and colors', () => {
       expect(getComputedStyle(wrapper.get('.probe-dot.error').element).backgroundColor).toBe(gray)
       expect(wrapper.findAll('.probe-slot')).toHaveLength(60)
       expect(wrapper.findAll('.probe-bar')).toHaveLength(3)
-      expect(wrapper.get('.probe-bar.error').attributes('aria-label')).toContain('超时或错误')
+      expect(wrapper.get('.probe-bar.error').attributes('aria-label')).toContain('无法判定 / 错误')
       await wrapper.get('.probe-bar.error').trigger('click')
       expect(wrapper.emitted('open')).toEqual([[records[2]]])
     } finally {
@@ -48,7 +48,7 @@ describe('intelligence timeline legend and colors', () => {
 
   it('keeps missing history empty instead of inventing no-result records', () => {
     const wrapper = mount(IntelligenceTimelineRow, { props: { ...props, records: [] } })
-    expect(wrapper.text()).toContain('绿色答对 · 黄色未通过 · 灰色无结果')
+    expect(wrapper.text()).toContain('绿色指纹一致 · 黄色降智 · 灰色无法判定')
     expect(wrapper.text()).toContain('暂无检测')
     expect(wrapper.findAll('.probe-slot')).toHaveLength(60)
     expect(wrapper.findAll('.probe-bar')).toHaveLength(0)

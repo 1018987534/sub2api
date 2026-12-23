@@ -36,6 +36,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { statusLabels } from '@/features/channel-monitor-v2-cards/presentation'
 import Icon from '@/components/icons/Icon.vue'
 import { getIntelligenceRecoveryHistory, type IntelligenceRecoveryRecord, type IntelligenceRecoveryQueueEntry } from '@/api/intelligence'
 const records = ref<IntelligenceRecoveryRecord[]>([])
@@ -57,7 +58,7 @@ async function load(before = 0) {
   } finally { if (current === generation) loading.value = false }
 }
 function formatTime(value: string) { return new Date(value).toLocaleString() }
-function statusLabel(status: string) { return ({ running: '检测中', normal: '指纹一致', degraded: '指纹不一致', error: '无法判定 / 错误' } as Record<string, string>)[status] || status }
+function statusLabel(status: IntelligenceRecoveryRecord['status']) { return status === 'running' ? '检测中' : statusLabels[status] }
 function outcomeLabel(outcome: string) { return ({ running: '执行中', recovered: '已恢复调度', retry: '继续重试', superseded: '隔离状态已变更', interrupted: '检测中断', recovery_failed: '恢复操作失败' } as Record<string, string>)[outcome] || outcome }
 onMounted(() => {
   void load()

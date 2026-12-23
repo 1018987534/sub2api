@@ -70,15 +70,21 @@ type DubiasRetry struct {
 	DelayMS    int64  `json:"delay_ms"`
 }
 
+const maxStoredAnswerBytes = 64 << 10
+
 type DubiasSample struct {
 	AccountID     int64         `json:"account_id,omitempty"`
 	Prompt        string        `json:"prompt"`
 	Answer        string        `json:"answer"`
+	AnswerOmitted bool          `json:"answer_omitted,omitempty"`
 	ExpectedCount int           `json:"expected_count"`
 	RequestID     string        `json:"request_id,omitempty"`
 	ErrorCode     string        `json:"error_code,omitempty"`
 	HTTPStatus    int           `json:"http_status,omitempty"`
 	Retries       []DubiasRetry `json:"retries,omitempty"`
+	// The SDK clears short sequences before compiling its diagnostics. Keep
+	// the original parse count separately without changing the SDK analysis.
+	ObservedNumbers int `json:"observed_numbers,omitempty"`
 }
 
 type DubiasResult struct {
@@ -201,40 +207,75 @@ func RunDubias(parent context.Context, c Config, call SampleCall, loader DubiasL
 		return finish("challenge_failed")
 	}
 	outputs := make([]lmfpd.Output, 0, 3)
+	var interrupted string
 	for _, challenge := range challenges {
 		if ctx.Err() != nil {
-			return finish("cancelled_or_timeout")
+			break
 		}
 		sampleConfig := c
 		sampleConfig.Prompt = challenge.Prompt
 		sampleRecord := Record{}
 		answer, err := call(ctx, sampleConfig, &sampleRecord)
+		if err == nil && strings.TrimSpace(answer) == "" {
+			err = &SampleError{Code: "response_invalid"}
+		}
 		sample := DubiasSample{
-			Prompt: challenge.Prompt, Answer: answer, ExpectedCount: challenge.ExpectedCount,
+			Prompt: challenge.Prompt, ExpectedCount: challenge.ExpectedCount,
 			RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
 		}
 		if err != nil {
 			sample.ErrorCode, sample.HTTPStatus = sampleFailureDiagnostic(ctx, err)
+			result.Samples = append(result.Samples, sample)
+			interrupted = "sample_failed"
+			break
+		}
+		// The history storage limit must not truncate what the detector sees.
+		if len(answer) > maxStoredAnswerBytes {
+			sample.AnswerOmitted = true
+		} else {
+			sample.Answer = answer
 		}
 		result.Samples = append(result.Samples, sample)
-		if err != nil {
-			return finish("sample_failed")
-		}
 		outputs = append(outputs, lmfpd.Output{Text: answer, ExpectedCount: challenge.ExpectedCount})
 	}
-	if ctx.Err() != nil {
-		return finish("cancelled_or_timeout")
+	if interrupted == "" && ctx.Err() != nil {
+		interrupted = "cancelled_or_timeout"
 	}
+	if len(outputs) == 0 {
+		return finish(interrupted)
+	}
+	// Send every completed reply verbatim, including letters and mixed text.
+	// A later failure must not discard earlier diagnostics or allow a verdict.
 	a, err := d.Analyze(outputs, true)
-	if err != nil || a == nil {
+	if err == nil && a != nil && (interrupted == "" || a.Decision == "unscorable") {
+		result.Analysis = a
+		for _, diag := range a.Diagnostics {
+			if !diag.Accepted && diag.ParsedNumbers == 0 && diag.Index >= 0 && diag.Index < len(outputs) {
+				result.Samples[diag.Index].ObservedNumbers = len(lmfpd.ParseNumbers(outputs[diag.Index].Text))
+			}
+		}
+	}
+	if interrupted != "" {
+		return finish(interrupted)
+	}
+	if result.Analysis == nil || len(outputs) != 3 {
 		return finish("analysis_failed")
 	}
-	result.Analysis = a
 	r.Status, result.Reason = DubiasVerdict(c.Model, a)
 	return finish(result.Reason)
 }
 
 func DubiasVerdict(expected string, a *lmfpd.Analysis) (string, string) {
+	// This policy applies only to a full round. A partial set of replies also
+	// produces "unscorable" in strict mode, but is a sampling failure instead.
+	if a != nil && len(a.Diagnostics) == 3 {
+		switch a.Decision {
+		case "unscorable":
+			return "degraded", "unscorable_answers"
+		case "not_model":
+			return "degraded", "unscorable_sequence"
+		}
+	}
 	if a == nil || a.Decision != "scored" || a.UsedOutputs != 3 {
 		return "error", "insufficient_evidence"
 	}
@@ -279,6 +320,9 @@ func PublicAnswer(r Record) string {
 	}
 	if result == nil {
 		return "Dubias 指纹检测：无有效结果。"
+	}
+	if r.Status == "degraded" && (result.Reason == "unscorable_answers" || result.Reason == "unscorable_sequence") {
+		return publicFingerprintMessage(result.Reason)
 	}
 	label := "无法判定"
 	if r.Status == "normal" {
