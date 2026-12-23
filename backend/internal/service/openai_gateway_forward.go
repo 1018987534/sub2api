@@ -103,11 +103,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": ImageGenerationPermissionMessage()}})
 			return nil, errors.New("image generation disabled for group")
 		}
-		strippedBody, _, stripErr := stripOpenAIImageGenerationToolsFromRawPayload(body)
+		strippedBody, stripErr := stripDisabledGroupImageTools(body)
 		if stripErr != nil {
 			return nil, stripErr
 		}
 		body = strippedBody
+		tracker := &groupImageTracker{}
+		ctx = context.WithValue(ctx, groupImageTrackerKey{}, tracker)
+		defer func() {
+			if inferenceResult != nil {
+				inferenceResult.withheldImages = tracker.take()
+			}
+		}()
 	}
 	// Group policy is request-wide; account normalize/strip remains attempt-local
 	// and must not rewrite this canonical body or the hint across failover.

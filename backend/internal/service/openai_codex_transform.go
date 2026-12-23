@@ -793,11 +793,15 @@ func inputContainsImageGenerationTool(rawInput any) bool {
 // stripOpenAIImageGenerationTools keeps account-level strip policy symmetric
 // across standard Responses tools, Responses Lite additional_tools, and tool_choice.
 func stripOpenAIImageGenerationTools(reqBody map[string]any) bool {
+	return stripOpenAIImageToolsMatching(reqBody, isOpenAIImageGenerationToolMap)
+}
+
+func stripOpenAIImageToolsMatching(reqBody map[string]any, matches func(map[string]any) bool) bool {
 	if reqBody == nil {
 		return false
 	}
-	modified := stripOpenAIImageGenerationToolList(reqBody, "tools")
-	if stripOpenAIImageGenerationToolsFromInput(reqBody) {
+	modified := stripOpenAIImageGenerationToolList(reqBody, matches)
+	if stripOpenAIImageGenerationToolsFromInput(reqBody, matches) {
 		modified = true
 	}
 	if openAIAnyToolChoiceSelectsImageGeneration(reqBody["tool_choice"]) {
@@ -807,8 +811,8 @@ func stripOpenAIImageGenerationTools(reqBody map[string]any) bool {
 	return modified
 }
 
-func stripOpenAIImageGenerationToolList(container map[string]any, key string) bool {
-	rawTools, ok := container[key]
+func stripOpenAIImageGenerationToolList(container map[string]any, matches func(map[string]any) bool) bool {
+	rawTools, ok := container["tools"]
 	if !ok || rawTools == nil {
 		return false
 	}
@@ -819,7 +823,7 @@ func stripOpenAIImageGenerationToolList(container map[string]any, key string) bo
 	filtered := make([]any, 0, len(tools))
 	removed := false
 	for _, rawTool := range tools {
-		if toolMap, ok := rawTool.(map[string]any); ok && isOpenAIImageGenerationToolMap(toolMap) {
+		if toolMap, ok := rawTool.(map[string]any); ok && matches(toolMap) {
 			removed = true
 			continue
 		}
@@ -829,14 +833,14 @@ func stripOpenAIImageGenerationToolList(container map[string]any, key string) bo
 		return false
 	}
 	if len(filtered) == 0 {
-		delete(container, key)
+		delete(container, "tools")
 	} else {
-		container[key] = filtered
+		container["tools"] = filtered
 	}
 	return true
 }
 
-func stripOpenAIImageGenerationToolsFromInput(reqBody map[string]any) bool {
+func stripOpenAIImageGenerationToolsFromInput(reqBody map[string]any, matches func(map[string]any) bool) bool {
 	input, ok := reqBody["input"].([]any)
 	if !ok {
 		return false
@@ -850,7 +854,7 @@ func stripOpenAIImageGenerationToolsFromInput(reqBody map[string]any) bool {
 			filteredInput = append(filteredInput, rawItem)
 			continue
 		}
-		if !stripOpenAIImageGenerationToolList(item, "tools") {
+		if !stripOpenAIImageGenerationToolList(item, matches) {
 			filteredInput = append(filteredInput, rawItem)
 			continue
 		}

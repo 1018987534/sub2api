@@ -427,6 +427,30 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// account rate multipliers and explicit account-stat pricing still apply below.
 	accountBaseCost := cost.TotalCost
 	accountStatsBaseCost := accountBaseCost
+	accountResult := result
+	accountTokens := tokens
+	if blocked := result.withheldImages; blocked != nil {
+		// Recreate the account quote from the original generation, never from
+		// the refusal returned to the user. Reuse normal pricing and quota rules.
+		original := *result
+		original.ImageCount, original.ImageOutputSizes = blocked.count, blocked.sizes
+		ApplyOpenAIImageBillingResolution(&original)
+		if blocked.usage.ImageOutputTokens > 0 {
+			original.Usage.ImageOutputTokens = blocked.usage.ImageOutputTokens
+			original.Usage.ImageInputTokens = max(original.Usage.ImageInputTokens, blocked.usage.ImageInputTokens)
+			original.Usage.OutputTokens = max(original.Usage.OutputTokens, blocked.usage.OutputTokens)
+		}
+		accountResult = &original
+		accountTokens = original.Usage.billingUsageTokens()
+		originalCost, quoteErr := s.calculateOpenAIRecordUsageCost(ctx, accountResult, apiKey, billingModels, 1,
+			imageMultiplier, videoMultiplier, 1, accountTokens, customerTier, longContextBillingGate, modelLongContextExempt, pricingAt)
+		if quoteErr == nil && originalCost != nil {
+			accountBaseCost, accountStatsBaseCost = originalCost.TotalCost, originalCost.TotalCost
+		} else {
+			logger.L().Warn("openai_usage.withheld_image_quote_failed", zap.Error(quoteErr))
+		}
+		logger.L().Info("openai_usage.group_image_withheld", zap.Int64("account_id", account.ID), zap.Any("group_id", apiKey.GroupID), zap.Int("images", blocked.count), zap.Int("image_tokens", blocked.usage.ImageOutputTokens))
+	}
 	if statsLongContextExempt && cost.BillingMode == string(BillingModeToken) {
 		// Reprice the final chosen customer SKU with only the model surcharge removed.
 		// Customer debit, displayed cost, chosen tier and multipliers remain untouched.
@@ -438,8 +462,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			accountCostKey = &keyCopy
 		}
 		accountCostModels := append([]string{baselineBillingModel}, billingModels...)
-		accountCost, accountErr := s.calculateOpenAIRecordUsageCost(ctx, result, accountCostKey, accountCostModels, 1,
-			imageMultiplier, videoMultiplier, 1, tokens, customerTier, accountCostLongContextGate, accountCostLongContextExempt, pricingAt)
+		accountCost, accountErr := s.calculateOpenAIRecordUsageCost(ctx, accountResult, accountCostKey, accountCostModels, 1,
+			imageMultiplier, videoMultiplier, 1, accountTokens, customerTier, accountCostLongContextGate, accountCostLongContextExempt, pricingAt)
 		if accountErr != nil {
 			logger.L().Warn("openai_usage.account_stats_quote_failed", zap.Error(accountErr))
 		} else {
@@ -614,13 +638,20 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）
 	if apiKey.GroupID != nil {
-		applyAccountStatsCostWithTurns(ctx, usageLog, s.channelService, s.billingService,
+		statsLog := usageLog
+		if result.withheldImages != nil {
+			internal := *usageLog
+			internal.ImageCount = accountResult.ImageCount
+			statsLog = &internal
+		}
+		applyAccountStatsCostWithTurns(ctx, statsLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
-			tokens, result.TurnUsages, accountStatsBaseCost, customerTier, pricingAt,
-			accountStatsLongContextPricingEnabled(accountCostLongContextGate) && !accountCostLongContextExempt, 1, openAIToolRequestCount(result),
+			accountTokens, result.TurnUsages, accountStatsBaseCost, customerTier, pricingAt,
+			accountStatsLongContextPricingEnabled(accountCostLongContextGate) && !accountCostLongContextExempt, 1, openAIToolRequestCount(accountResult),
 		)
+		usageLog.AccountStatsCost = statsLog.AccountStatsCost
 	}
-	if statsLongContextExempt && usageLog.AccountStatsCost == nil {
+	if (statsLongContextExempt || result.withheldImages != nil) && usageLog.AccountStatsCost == nil {
 		// Persist the statistics-only quote even when no account-stat channel is configured.
 		usageLog.AccountStatsCost = &accountStatsBaseCost
 	}

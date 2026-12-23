@@ -362,9 +362,11 @@ func (l *openAIWSPassthroughTurnLifecycle) finishTerminalWrite(succeeded bool, o
 }
 
 type openAIWSPassthroughFirstOutputFrameConn struct {
-	inner             openaiwsv2.FrameConn
-	resolveDeadline   func(payload []byte) openAIWSPassthroughFirstOutputDeadline
-	activeReadTimeout time.Duration
+	inner                     openaiwsv2.FrameConn
+	resolveDeadline           func(payload []byte) openAIWSPassthroughFirstOutputDeadline
+	activeReadTimeout         time.Duration
+	filterDisabledImageOutput bool
+	tracker                   groupImageTracker
 
 	mu              sync.Mutex
 	state           openAIWSPassthroughFirstOutputDeadlineState
@@ -387,8 +389,24 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) ReadFrame(ctx context.Context)
 	readCtx, cancelRead := context.WithCancel(ctx)
 	readResultCh := make(chan readResult, 1)
 	go func() {
-		msgType, payload, err := c.inner.ReadFrame(readCtx)
-		readResultCh <- readResult{msgType: msgType, payload: payload, err: err}
+		for {
+			msgType, payload, err := c.inner.ReadFrame(readCtx)
+			if err != nil {
+				readResultCh <- readResult{msgType: msgType, payload: payload, err: err}
+				return
+			}
+			if c.filterDisabledImageOutput {
+				eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+				filtered, _, suppress := c.tracker.filter(payload, eventType)
+				if suppress {
+					c.observeUpstreamActivity(msgType, payload)
+					continue
+				}
+				payload = filtered
+			}
+			readResultCh <- readResult{msgType: msgType, payload: payload}
+			return
+		}
 	}()
 
 	var timer *time.Timer
@@ -701,6 +719,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if err := validateOpenAIWSBearerToken(account, token); err != nil {
 		return err
 	}
+	imagesDisabled := groupDisablesImageGeneration(c)
+	if imagesDisabled {
+		cleaned, err := enforceDisabledImageWSRequest(firstClientMessage, account.GetMappedModel(gjson.GetBytes(firstClientMessage, "model").String()))
+		if err != nil {
+			return err
+		}
+		firstClientMessage = cleaned
+	}
 	if isOpenAIResponsesLiteWebSocketPayload(firstClientMessage) {
 		liteFirstMessage, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(firstClientMessage, account)
 		if liteErr != nil {
@@ -952,9 +978,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
 	relayUpstreamFrameConn := &openAIWSPassthroughFirstOutputFrameConn{
-		inner:             upstreamFrameConn,
-		activeReadTimeout: s.openAIWSPassthroughIdleTimeout(),
-		deadlineChanged:   make(chan struct{}, 1),
+		inner:                     upstreamFrameConn,
+		activeReadTimeout:         s.openAIWSPassthroughIdleTimeout(),
+		filterDisabledImageOutput: imagesDisabled,
+		deadlineChanged:           make(chan struct{}, 1),
 		resolveDeadline: func(payload []byte) openAIWSPassthroughFirstOutputDeadline {
 			reasoningEffort := ""
 			if current := usageMeta.reasoningEffort.Load(); current != nil {
@@ -1021,6 +1048,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
+			if imagesDisabled && (isResponseCreate || eventType == "session.update") {
+				cleaned, err := enforceDisabledImageWSRequest(payload, account.GetMappedModel(usageMeta.requestModelForFrame(payload)))
+				if err != nil {
+					return nil, nil, err
+				}
+				payload = cleaned
+			}
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
 			if isResponseCreate {
@@ -1259,7 +1293,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				turnRequestModel, turnUpstreamModel := usageMeta.turnModels(turn.RequestModel)
 				turnResult := &OpenAIForwardResult{
-					RequestID: turn.RequestID,
+					withheldImages: relayUpstreamFrameConn.tracker.take(),
+					RequestID:      turn.RequestID,
 					Usage: OpenAIUsage{
 						InputTokens:              turn.Usage.InputTokens,
 						ImageInputTokens:         turn.Usage.ImageInputTokens,
@@ -1466,6 +1501,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if hooks.TurnStarted != nil {
 				hooks.TurnStarted(1, time.Now().Add(-result.Duration))
 			}
+			result.withheldImages = relayUpstreamFrameConn.tracker.take()
 			hooks.AfterTurn(1, result, nil)
 		}
 		return nil
