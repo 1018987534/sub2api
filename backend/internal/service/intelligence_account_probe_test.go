@@ -111,7 +111,10 @@ func TestIntelligenceFixedAccountCompletedText(t *testing.T) {
 			public := intelligence.NewPublicRecordDetail(r)
 			require.Equal(t, 18, *public.Fingerprint.Samples[0].ParsedNumbers)
 			require.Empty(t, public.Fingerprint.Samples[0].Answer)
-			require.Contains(t, public.Answer, "降智")
+			require.Equal(t, "error", public.Status)
+			require.True(t, public.Unscorable)
+			require.Contains(t, public.Answer, "无法判定")
+			require.NotContains(t, public.Answer, "降智")
 		})
 	}
 }

@@ -101,11 +101,16 @@ func TestDubiasOnlyCompleteUnscorableRoundsDegrade(t *testing.T) {
 			if tc.reason == "unscorable_answers" {
 				require.Equal(t, "degraded", r.Status)
 				require.Empty(t, r.Error)
-				require.Contains(t, f.Message, "降智")
+				require.Equal(t, "error", detail.Status)
+				require.True(t, detail.Unscorable)
+				require.Contains(t, f.Message, "无法判定")
+				require.NotContains(t, f.Message, "降智")
+				require.NotContains(t, detail.Answer, "降智")
 				require.NotContains(t, detail.Answer, "指纹不一致")
 				require.Zero(t, *f.Samples[1].ParsedNumbers)
 			} else {
 				require.Equal(t, "error", r.Status)
+				require.False(t, detail.Unscorable)
 				require.Equal(t, tc.reason, r.Error)
 				require.NotContains(t, f.Message, "降智")
 			}

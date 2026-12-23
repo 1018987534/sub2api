@@ -411,10 +411,13 @@ func (s *SQLStore) Timelines(ctx context.Context, configs []Config, since time.T
 	}
 	// Filter by the saved model before applying the per-probe limit. A model
 	// change leaves old records in admin history without relabeling them here.
-	rows, err := s.DB.QueryContext(ctx, `SELECT c.group_id,c.probe_id,r.id,r.checked_at,r.duration_ms,r.status
+	// Only degraded rows need disambiguation. Legacy answers can be plain text,
+	// so avoid an unconditional JSON cast or returning any answers to the chart.
+	rows, err := s.DB.QueryContext(ctx, `SELECT c.group_id,c.probe_id,r.id,r.checked_at,r.duration_ms,r.status,
+ CASE WHEN r.status='degraded' THEN r.answer ELSE '' END
  FROM unnest($1::bigint[],$2::bigint[],$3::text[]) AS c(group_id,probe_id,model)
  CROSS JOIN LATERAL (
-   SELECT id,checked_at,duration_ms,status FROM intelligence_check_runs
+   SELECT id,checked_at,duration_ms,status,answer FROM intelligence_check_runs
    WHERE group_id=c.group_id AND probe_id=c.probe_id AND checked_at>=$4 AND config_snapshot->>'model'=c.model AND config_snapshot->>'detector'='dubias-v1'
    ORDER BY id DESC LIMIT $5
  ) r ORDER BY c.group_id,c.probe_id,r.id DESC`, pq.Array(groups), pq.Array(probes), pq.Array(models), since, limit)
@@ -426,8 +429,13 @@ func (s *SQLStore) Timelines(ctx context.Context, configs []Config, since time.T
 	for rows.Next() {
 		var key ProbeKey
 		var r TimelineRecord
-		if err := rows.Scan(&key.GroupID, &key.ProbeID, &r.ID, &r.CheckedAt, &r.DurationMS, &r.Status); err != nil {
+		var answer []byte
+		if err := rows.Scan(&key.GroupID, &key.ProbeID, &r.ID, &r.CheckedAt, &r.DurationMS, &r.Status, &answer); err != nil {
 			return nil, err
+		}
+		var header struct{ Detector, Reason string }
+		if len(answer) > 0 && json.Unmarshal(answer, &header) == nil && header.Detector == DetectorDubias {
+			r.Status, r.Unscorable = publicVerdict(r.Status, header.Reason)
 		}
 		r.GroupID = key.GroupID
 		result[key] = append(result[key], r)

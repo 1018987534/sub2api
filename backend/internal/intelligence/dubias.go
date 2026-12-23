@@ -321,7 +321,7 @@ func PublicAnswer(r Record) string {
 	if result == nil {
 		return "Dubias 指纹检测：无有效结果。"
 	}
-	if r.Status == "degraded" && (result.Reason == "unscorable_answers" || result.Reason == "unscorable_sequence") {
+	if _, unscorable := publicVerdict(r.Status, result.Reason); unscorable {
 		return publicFingerprintMessage(result.Reason)
 	}
 	label := "无法判定"

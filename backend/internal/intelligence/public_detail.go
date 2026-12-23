@@ -14,6 +14,7 @@ type PublicRecordDetail struct {
 	ID              int64              `json:"id"`
 	GroupID         int64              `json:"group_id"`
 	Status          string             `json:"status"`
+	Unscorable      bool               `json:"unscorable,omitempty"`
 	Answer          string             `json:"answer"` // Compatibility with already-open monitor pages.
 	Model           string             `json:"model"`
 	ReasoningEffort string             `json:"reasoning_effort"`
@@ -70,6 +71,15 @@ type PublicSample struct {
 	Message        string `json:"message,omitempty"`
 }
 
+// Account protection uses the saved status. The public chart and detail show
+// only the fingerprint verdict, using the existing gray status for older clients.
+func publicVerdict(status, reason string) (string, bool) {
+	if status == "degraded" && (reason == "unscorable_answers" || reason == "unscorable_sequence") {
+		return "error", true
+	}
+	return status, false
+}
+
 func NewPublicRecordDetail(r Record) PublicRecordDetail {
 	detail := PublicRecordDetail{ID: r.ID, GroupID: r.GroupID, Status: r.Status,
 		Answer: PublicAnswer(r), CheckedAt: r.CheckedAt, DurationMS: r.DurationMS}
@@ -93,6 +103,7 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 	if result == nil || result.Detector != DetectorDubias {
 		return detail
 	}
+	detail.Status, detail.Unscorable = publicVerdict(r.Status, result.Reason)
 	f := &PublicFingerprint{Message: publicFingerprintMessage(result.Reason), Samples: []PublicSample{}}
 	if version, err := time.Parse(time.RFC3339Nano, result.BuiltAt); err == nil {
 		f.ReferenceVersion = version.UTC().Format(time.RFC3339Nano)
@@ -240,9 +251,9 @@ func publicFingerprintMessage(reason string) string {
 	case "fingerprint_mismatch":
 		return "与配置型号的参考指纹类别不一致。"
 	case "unscorable_answers":
-		return "三题均收到回答，可评分的回答不足三份。按本站规则标记为降智，本轮没有指纹分数。"
+		return "三题均收到回答，可评分的回答不足三份，本轮无法判定。"
 	case "unscorable_sequence":
-		return "三题均收到回答并完成检测，数字序列不符合指纹评分条件。按本站规则标记为降智，本轮没有指纹分数。"
+		return "三题均收到回答，数字序列不符合指纹评分条件，本轮无法判定。"
 	case "insufficient_evidence":
 		return "样本未满足完整评分条件；需要三份有效且可评分的样本。"
 	case "low_confidence":

@@ -110,15 +110,18 @@ describe('public fingerprint evidence', () => {
     expect(wrapper.text()).not.toContain('429')
   })
 
-  it('labels three completed but unscorable replies as degraded without claiming a fingerprint mismatch', () => {
-    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, status: 'degraded', fingerprint: {
-      ...fingerprint, message: '三题均收到回答并完成检测，回答不满足评分要求。按本站规则标记为降智，本轮没有指纹分数。',
+  it('shows three completed but unscorable replies in gray without claiming a fingerprint mismatch', () => {
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, status: 'error', unscorable: true, fingerprint: {
+      ...fingerprint, message: '三题均收到回答，可评分的回答不足三份，本轮无法判定。',
       probability: null, second_probability: null, used_outputs: 2,
       samples: [fingerprint.samples[0], fingerprint.samples[1],
         { expected_count: 310, parsed_numbers: 18, minimum_numbers: 171, accepted: false, answer: '', answer_state: 'withheld' },
       ],
     } } } })
-    expect(wrapper.get('dd').text()).toBe('降智')
+    expect(wrapper.get('dd').text()).toBe('无法判定')
+    expect(wrapper.get('dd').classes()).toContain('text-gray-500')
+    expect(wrapper.text()).not.toContain('降智')
+    expect(wrapper.text()).not.toContain('错误')
     expect(wrapper.text()).toContain('收到 3 份回答')
     expect(wrapper.text()).toContain('已检测，解析到 18 个有效数字，最低要求 171 个')
     expect(wrapper.text()).toContain('未评分')

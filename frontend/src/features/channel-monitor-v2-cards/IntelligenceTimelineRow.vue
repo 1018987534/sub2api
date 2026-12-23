@@ -2,7 +2,7 @@
  <div class="intelligence-model-row min-w-0" :data-probe-id="probeId" :aria-label="metadata?.model">
   <div class="flex items-start justify-between gap-2 text-xs font-medium">
    <p class="intelligence-model-label min-w-0 break-words text-gray-700 dark:text-gray-300">{{ modelLabel }}</p>
-   <span class="flex shrink-0 items-center gap-1.5 whitespace-nowrap"><i class="probe-dot h-2 w-2 rounded-full" :class="last?.status ?? 'unknown'" />{{ last ? statusLabels[last.status] : '暂无检测' }}</span>
+   <span class="flex shrink-0 items-center gap-1.5 whitespace-nowrap"><i class="probe-dot h-2 w-2 rounded-full" :class="last?.status ?? 'unknown'" />{{ last ? publicStatusLabel(last) : '暂无检测' }}</span>
   </div>
   <div class="probe-track mt-2 grid h-5 w-full" :aria-label="(metadata?.model ? metadata.model + ' · ' : '') + '最近 60 次真实检测记录'">
    <div v-for="(record, index) in slots" :key="index" class="probe-slot">
@@ -21,7 +21,7 @@
 import { computed, ref, watch } from 'vue'
 import type { IntelligenceMetadata, IntelligenceRecord } from '@/api/intelligence'
 import { formatIntelligenceModelLabel, INTELLIGENCE_LEGEND } from './constants'
-import { appendHistory, statusLabels } from './presentation'
+import { appendHistory, publicStatusLabel } from './presentation'
 
 const props = defineProps<{ records?: IntelligenceRecord[]; metadata?: IntelligenceMetadata; now: number; probeId: number }>()
 defineEmits<{ open: [record: IntelligenceRecord] }>()
@@ -39,7 +39,7 @@ const last = computed(() => recent.value.at(-1))
 const slots = computed(() => [...Array<undefined>(60 - recent.value.length).fill(undefined), ...recent.value])
 function recordTitle(record: IntelligenceRecord) {
  const model = props.metadata?.model
- return (model ? model + ' · ' : '') + new Date(record.checked_at).toLocaleString() + ' · ' + statusLabels[record.status] + ' · ' + (record.duration_ms / 1000).toFixed(1) + 's · 查看检测详情'
+ return (model ? model + ' · ' : '') + new Date(record.checked_at).toLocaleString() + ' · ' + publicStatusLabel(record) + ' · ' + (record.duration_ms / 1000).toFixed(1) + 's · 查看检测详情'
 }
 </script>
 

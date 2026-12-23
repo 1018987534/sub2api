@@ -28,7 +28,7 @@ describe('intelligence timeline legend and colors', () => {
     document.body.append(host)
     const wrapper = mount(IntelligenceTimelineRow, { props, attachTo: host })
     try {
-      expect(wrapper.text()).toContain('绿色指纹一致 · 黄色降智 · 灰色无法判定')
+      expect(wrapper.text()).toContain('绿色指纹一致 · 黄色不一致 · 灰色无法判定')
       expect(wrapper.text()).not.toContain('错误红')
       expect(getComputedStyle(wrapper.get('.probe-bar.normal').element).backgroundColor).toBe(green)
       expect(getComputedStyle(wrapper.get('.probe-bar.degraded').element).backgroundColor).toBe('rgb(251, 191, 36)')
@@ -39,6 +39,16 @@ describe('intelligence timeline legend and colors', () => {
       expect(wrapper.get('.probe-bar.error').attributes('aria-label')).toContain('无法判定 / 错误')
       await wrapper.get('.probe-bar.error').trigger('click')
       expect(wrapper.emitted('open')).toEqual([[records[2]]])
+      const unscorable: IntelligenceRecord = { ...records[2], id: 4, checked_at: new Date(now).toISOString(), unscorable: true }
+      await wrapper.setProps({ records: [...records, unscorable] })
+      const bar = wrapper.get('[data-record-id="4"]')
+      expect(getComputedStyle(bar.element).backgroundColor).toBe(gray)
+      expect(getComputedStyle(wrapper.get('.probe-dot').element).backgroundColor).toBe(gray)
+      expect(wrapper.get('.probe-dot').element.parentElement?.textContent?.trim()).toBe('无法判定')
+      expect(bar.attributes('aria-label')).toContain(' · 无法判定 · ')
+      expect(bar.attributes('title')).not.toMatch(/降智|错误|指纹不一致/)
+      expect(wrapper.get('[data-record-id="2"]').attributes('title')).toContain('指纹不一致')
+      expect(wrapper.get('[data-record-id="3"]').attributes('title')).toContain('无法判定 / 错误')
     } finally {
       wrapper.unmount()
       host.remove()
@@ -48,7 +58,7 @@ describe('intelligence timeline legend and colors', () => {
 
   it('keeps missing history empty instead of inventing no-result records', () => {
     const wrapper = mount(IntelligenceTimelineRow, { props: { ...props, records: [] } })
-    expect(wrapper.text()).toContain('绿色指纹一致 · 黄色降智 · 灰色无法判定')
+    expect(wrapper.text()).toContain('绿色指纹一致 · 黄色不一致 · 灰色无法判定')
     expect(wrapper.text()).toContain('暂无检测')
     expect(wrapper.findAll('.probe-slot')).toHaveLength(60)
     expect(wrapper.findAll('.probe-bar')).toHaveLength(0)

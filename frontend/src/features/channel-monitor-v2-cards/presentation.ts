@@ -3,6 +3,10 @@ import type { MonitorMatrixRow, MonitorMetric, HealthState, MonitorMatrixBucket 
 import { INTELLIGENCE_WINDOW_MS } from './constants'
 
 export const statusLabels = { normal: '指纹一致', degraded: '降智', error: '无法判定 / 错误' }
+export function publicStatusLabel(record: Pick<IntelligenceRecord, 'status' | 'unscorable'>): string {
+ if (record.unscorable) return '无法判定'
+ return record.status === 'degraded' ? '指纹不一致' : statusLabels[record.status]
+}
 export const healthLabels: Record<HealthState, string> = { healthy: '正常', warning: '波动', critical: '异常', unknown: '样本不足' }
 export function recentRecords(records: IntelligenceRecord[], now: number): IntelligenceRecord[] {
  return records.filter(r => { const time = Date.parse(r.checked_at); return time >= now - INTELLIGENCE_WINDOW_MS && time <= now })

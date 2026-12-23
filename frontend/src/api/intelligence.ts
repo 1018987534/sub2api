@@ -40,6 +40,7 @@ export interface DubiasResult {
  }
 }
 export interface IntelligenceRecord {
+ unscorable?: boolean
  fingerprint?: DubiasResult
  account_id?: number
  paused?: boolean
@@ -69,6 +70,7 @@ export interface IntelligenceRecoveryRecord {
  outcome: 'running' | 'recovered' | 'retry' | 'superseded' | 'interrupted' | 'recovery_failed'
 }
 export interface IntelligenceRecordDetail {
+ unscorable?: boolean
  id: number
  group_id: number
  status: IntelligenceRecord['status']

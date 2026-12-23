@@ -43,8 +43,8 @@ export function intelligenceReason(record: IntelligenceRecord): string {
   }
   return ({
     fingerprint_match: '指纹类别一致', fingerprint_mismatch: '指纹类别不一致',
-    unscorable_answers: '三题均成功返回，回答未达到评分要求，按规则标记降智',
-    unscorable_sequence: '三题均成功返回，数字序列不符合指纹评分条件，按规则标记降智',
+    unscorable_answers: '三题均成功返回，回答未达到评分要求，渠道状态显示无法判定，账号保护按降智计数',
+    unscorable_sequence: '三题均成功返回，数字序列不符合指纹评分条件，渠道状态显示无法判定，账号保护按降智计数',
     model_not_in_reference: '配置型号未匹配到固定参考库的指纹类别',
     uncalibrated: '评分未完成概率校准，无法判定', reference_unavailable: '固定参考库加载失败',
     challenge_failed: '未能生成采样题目', cancelled_or_timeout: '本轮检测已取消或超时',

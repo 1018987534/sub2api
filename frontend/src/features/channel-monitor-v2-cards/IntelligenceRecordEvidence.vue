@@ -1,7 +1,7 @@
 <template>
   <div class="intelligence-evidence space-y-5 text-sm">
     <dl class="grid grid-cols-2 gap-4 rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
-      <div><dt>检测结果</dt><dd :class="statusClass">{{ statusLabels[detail.status] }}</dd></div>
+      <div><dt>检测结果</dt><dd :class="statusClass">{{ publicStatusLabel(detail) }}</dd></div>
       <div><dt>模型与档位</dt><dd>{{ detail.model || '—' }} · {{ detail.reasoning_effort || '—' }}</dd></div>
       <div v-if="detail.checked_at"><dt>检测时间</dt><dd><time :datetime="detail.checked_at">{{ timeLabel(detail.checked_at) }}</time></dd></div>
       <div v-if="detail.duration_ms != null"><dt>检测耗时</dt><dd>{{ (detail.duration_ms / 1000).toFixed(1) }} 秒</dd></div>
@@ -64,7 +64,7 @@
 import { computed } from 'vue'
 import type { IntelligenceRecordDetail } from '@/api/intelligence'
 import DubiasPredictions from './DubiasPredictions.vue'
-import { statusLabels } from './presentation'
+import { publicStatusLabel } from './presentation'
 
 const props = defineProps<{ detail: IntelligenceRecordDetail }>()
 const fingerprint = computed(() => props.detail.fingerprint)
