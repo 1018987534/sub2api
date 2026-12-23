@@ -2512,7 +2512,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
 	defer putSSEScannerBuf64K(scanBuf)
-	documentScanner := groupImageOutputScanner(c, imageTrackerFromContext(ctx), newOpenAISSEJSONDocumentScanner(scanner))
+	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
 
 	needModelReplace := strings.TrimSpace(originalModel) != "" && strings.TrimSpace(mappedModel) != "" && strings.TrimSpace(originalModel) != strings.TrimSpace(mappedModel)
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
@@ -2865,9 +2865,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
-	bodyLooksLikeSSE := bodyHasSSEFraming(body)
-	body = filterOpenAIResponsesBody(c, imageTrackerFromContext(ctx), body, bodyLooksLikeSSE)
-	if bodyLooksLikeSSE {
+	if bodyHasSSEFraming(body) {
 		observeOpenAISSEBody(observer, string(body))
 	} else {
 		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
@@ -2880,7 +2878,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// The ChatGPT OAuth upstream may omit Content-Type while still sending SSE,
 	// so OAuth accounts also fall back to the body framing (same rule as
 	// handleNonStreamingResponse).
-
+	bodyLooksLikeSSE := bodyHasSSEFraming(body)
 	if isEventStreamResponse(resp.Header) {
 		// A complete JSON document can arrive with text/event-stream; keep the
 		// JSON path when the body carries usage so the request is not recorded

@@ -108,13 +108,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			return nil, stripErr
 		}
 		body = strippedBody
-		tracker := &groupImageTracker{}
-		ctx = context.WithValue(ctx, groupImageTrackerKey{}, tracker)
-		defer func() {
-			if inferenceResult != nil {
-				inferenceResult.withheldImages = tracker.take()
-			}
-		}()
 	}
 	// Group policy is request-wide; account normalize/strip remains attempt-local
 	// and must not rewrite this canonical body or the hint across failover.

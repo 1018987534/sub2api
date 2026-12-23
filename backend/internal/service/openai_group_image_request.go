@@ -6,9 +6,14 @@ import (
 	"errors"
 
 	coderws "github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+func groupDisablesImageGeneration(c *gin.Context) bool {
+	return c != nil && !GroupAllowsImageGeneration(apiKeyGroup(getAPIKeyFromContext(c)))
+}
 
 // A client may advertise the built-in generator as a function rather than a
 // namespace. Remove only those known aliases for groups without permission.
@@ -26,7 +31,8 @@ func stripDisabledGroupImageTools(body []byte) ([]byte, error) {
 		return nil, err
 	}
 	changed := stripOpenAIImageToolsMatching(root, func(tool map[string]any) bool {
-		return isOpenAIImageGenerationToolMap(tool) || (tool["type"] == "function" && (isImageGenFunction(tool) || isImageGenFunction(jsonObject(tool["function"]))))
+		nested, _ := tool["function"].(map[string]any)
+		return isOpenAIImageGenerationToolMap(tool) || (tool["type"] == "function" && (isImageGenFunction(tool) || isImageGenFunction(nested)))
 	})
 	if !changed {
 		return body, nil

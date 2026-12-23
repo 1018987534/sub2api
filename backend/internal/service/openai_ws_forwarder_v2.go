@@ -365,8 +365,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 
 	usage := &OpenAIUsage{}
-	imagesDisabled := groupDisablesImageGeneration(c)
-	tracker := imageTrackerFromContext(ctx)
 	imageCounter := newOpenAIImageOutputCounter()
 	var firstTokenMs *int
 	responseID := ""
@@ -609,13 +607,6 @@ readLoop:
 			}
 			setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(readErr.Error()), "")
 			return nil, fmt.Errorf("openai ws read event: %w", readErr)
-		}
-		if imagesDisabled {
-			filtered, _, drop := tracker.filter(message, "")
-			if drop {
-				continue
-			}
-			message = filtered
 		}
 		if normalized, changed := normalizeCompletedImageGenerationStatus(message); changed {
 			message = normalized
