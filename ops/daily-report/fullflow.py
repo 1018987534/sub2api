@@ -518,6 +518,8 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
             upstream=upstream or {}
             stages.append({'phase':'upstream_keys_balances_and_bill_details','status':'failed','error_type':type(e).__name__,'safe_error':str(e) if isinstance(e,RuntimeError) else None})
     else:stages.append({'phase':'external_evidence','status':'not_requested_in_offline_replay'})
+    # Cached evidence cannot restore a retired supplier into follow-up balances.
+    upstream={**upstream, **{k:[r for r in upstream.get(k,[]) if r.get('origin') in provider_origins] for k in ('checks','refreshed')}}
     identities=ownership(current,host,upstream)
     updated={**bills,'providers':[dict(p) for p in bills['providers']]}
     refreshed=[]

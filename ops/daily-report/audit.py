@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import audit_scope
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -282,7 +283,7 @@ def local_account_analysis(usage, errors, accounts, provider_origins):
         rows.append({"account_id": aid, "account_label": label if '@' not in label else '账号#' + str(aid),
                      "type": account.get("type"), "platform": account.get("platform"),
                      "supplier_id": str(account.get("supplier_id")), "origin": origin(account.get("base_origin")),
-                     "scope": "七家上游" if in_scope else "其他渠道（仅本站用量）",
+                     "scope": "现行核账来源" if in_scope else "其他渠道（仅本站用量）",
                      "currently_schedulable": account.get("schedulable"), "usage_rows": len(used),
                      "error_records": len(failed), "unrecovered_terminal_requests": len(terminal),
                      "customer_charge_coins": charge, "estimated_cost_coins": estimated,
@@ -318,6 +319,7 @@ def upstream_time_alignment(provider, usage, account_map, start, end):
 
 
 def reconcile(snapshots, bills, config):
+    snapshots = [audit_scope.view(data, config) for data in snapshots]
     usage, errors = [], []
     account_map = {}
     for data in snapshots:
@@ -408,7 +410,7 @@ def reconcile(snapshots, bills, config):
               "bill_rows": len(matches), "findings_by_code": dict(Counter(r["code"] for r in findings)),
               "scope": "所有用户和分组，含自用、测试；OAuth账号及未暴露独立账单的渠道保留覆盖缺口",
               "balance_ledger_verified": False}
-    scoped_accounts = [a for a in account_analysis if a["scope"] == "七家上游"]
+    scoped_accounts = [a for a in account_analysis if a["scope"] == "现行核账来源"]
     aligned_api_usage = [r for r in api_usage if any(p["alignment_status"] == "aligned_available_logs"
         and p["origin"] == origin(account_map.get(r.get("account_id"), {}).get("base_origin"))
         and stamp(p["alignment_start"]) <= stamp(r["created_at"]) < stamp(p["alignment_end"]) for p in summaries)]
@@ -911,7 +913,7 @@ def execute(args):
                 checkpoint.write_text(daily.dump({"cache_key": cache_key}) + chr(10))
             with pending.open("w") as stream, (output / "采集状态.jsonl").open("w") as log:
                 p = subprocess.run(["node", str(HERE / "upstream.mjs"), str(checkpoint)], input=daily.dump({"providers": providers, "start": start, "end": end,
-                    "login_accounts": config["login_accounts"], "enumerate_exact_vault_accounts": config.get("enumerate_exact_vault_accounts", False), "resume": resume}),
+                    "login_accounts": config["login_accounts"], "enumerate_exact_vault_accounts": config.get("enumerate_exact_vault_accounts", False), "resume": [p for p in resume if p["origin"] in {s["origin"] for s in providers}]}),
                                    stdout=stream, stderr=log, text=True, timeout=1800, env={**os.environ, "CODEX_SKILLS_ROOT": str(skills)})
             if p.returncode:
                 raise RuntimeError("Supplier collector failed; see sanitized collection status")
@@ -953,7 +955,8 @@ def execute(args):
         atomic_json(price_output/'followthrough.json',followthrough)
         result["inventory_issues"] = issues
         result["window"] = window
-        errors = stability.analyze(current, config)
+        diagnostic = audit_scope.view(current, config)
+        errors = stability.analyze(diagnostic, config)
         result.update(stability=errors["stability"], image_specialist=errors["image_specialist"])
         watch_input=getattr(args,'model_watch_input',None)
         watch={}
@@ -972,7 +975,9 @@ def execute(args):
                 watch.setdefault('gaps',[]).append({'supplier':'目录检查','reason':'MODEL_WATCH_EXIT_'+str(stage.returncode)})
                 watch['status']='incomplete'
                 atomic_json(price_output/'model-watch.json',watch)
-        watch = autofill_plaza(current, watch, price_output, skills,
+        watch = audit_scope.watch_view(watch, active_origins)
+        atomic_json(price_output/'model-watch.json',watch)
+        watch = autofill_plaza(diagnostic, watch, price_output, skills,
             enabled=config.get('model_watch', {}).get('plaza_autofill', False), offline=bool(args.bills_input))
         quality_path=price_output/'output-quality-evidence.json'
         quality=daily.load(quality_path) if quality_path.is_file() else {}
@@ -991,13 +996,16 @@ def execute(args):
             atomic_json(quality_path,quality)
         proof['output_quality']=quality
         atomic_json(price_output/'followthrough-evidence.json',proof)
-        pricing_brief=brief.build(current,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
+        pricing_brief=brief.build(diagnostic,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
         result['pricing_brief']=pricing_brief
         dest = output / day
         dest.mkdir(exist_ok=True)
         atomic_json(dest/'pricing-brief.json',pricing_brief)
         atomic_json(dest/'output-quality.json',pricing_brief['output_quality'])
         daily.csv_write(dest/'output-quality.csv',pricing_brief['output_quality']['rows'])
+        atomic_json(dest/'account-review.json',pricing_brief['account_review'])
+        daily.csv_write(dest/'account-review.csv',[{k:v for k,v in row.items() if k != 'models'} for row in pricing_brief['account_review']['accounts']])
+        daily.csv_write(dest/'account-model-review.csv',pricing_brief['account_review']['account_models'])
         daily.csv_write(dest/'expected-pricing.csv',pricing_brief['expected_pricing_differences'])
         daily.csv_write(dest/'new-models.csv',[{'供应商':r['supplier'],'型号':r['model'],
             '对方分组':r.get('group') or r.get('group_id'),'状态':r['status'],

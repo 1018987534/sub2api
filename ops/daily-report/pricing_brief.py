@@ -11,6 +11,8 @@ import json
 import model_watch
 import pricing_policy
 import output_quality
+import account_review
+import audit_scope
 from zoneinfo import ZoneInfo
 
 PARTS = (('输入', 'input_tokens', 'input_cost'), ('输出', 'output_tokens', 'output_cost'),
@@ -246,7 +248,9 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         if row['outcome'] not in ('final_failure', 'recovered'):
             continue
         account = accounts.get(row.get('account_id'), {})
-        supplier = supplier_for_origin.get(account.get('base_origin')) or suppliers.get(str(account.get('supplier_id')))
+        if account.get('base_origin') and account.get('base_origin') not in supplier_for_origin:
+            continue
+        supplier = supplier_for_origin.get(account.get('base_origin'))
         if row.get('owner') in ('local', 'client') or not supplier:
             if row['outcome'] == 'final_failure': local_failure[row.get('model') or '未知型号'] += 1
             continue
@@ -264,12 +268,12 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
     ranked = sorted(routing.values(), key=lambda r: (-r['final_failure'], -r['recovered'], r['supplier']))
     for row in ranked:
         row['causes'] = dict(row['causes'])
-    return {'version': 2, 'window': {k: current[k] for k in ('date', 'start', 'end')},
+    report = {'version': 2, 'window': {k: current[k] for k in ('date', 'start', 'end')},
         'expected_pricing_differences': [r for r in output if r.get('policy')],
         'pricing_policy_authority': policies['authority'],
         'output_quality': output_quality.build({**current, 'accounts': [a for a in current.get('accounts', [])
             if a.get('base_origin') in supplier_for_origin]}, proof.get('output_quality')),
-        'model_catalogue': model_watch.compare(current, watch, supplier_for_origin),
+        'model_catalogue': model_watch.compare(current, audit_scope.watch_view(watch or {}, supplier_for_origin), supplier_for_origin),
         'price_differences': [r for r in output if r['unit_difference'] and not r.get('policy')],
         'base_fee_differences': [r for r in output if r['base_fee_difference'] and not r.get('policy')], 'classification_risks': risk_rows,
         'routing': ranked, 'routing_high': [r for r in ranked if r['final_failure'] >= 20 or r['recovered'] >= 20],
@@ -279,6 +283,8 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
             'supplier_token_rows_in_verified_scopes': len(upstream_checked), 'unverified_counts': dict(ambiguous),
             'local_token_rows_without_verified_scope': unscoped},
         'scope_note': '覆盖全部已用型号，不依赖旧异常清单；只用已核实来源/Key和同窗口。对照条数不是精确请求配对或实际损失。'}
+    report['account_review'] = account_review.build(current, supplier_for_origin, report['output_quality'], errors, report)
+    return report
 
 
 def table(headers, rows):
@@ -423,6 +429,7 @@ def render(report):
     if report['local_failures_not_attributed_to_supplier']:
         body += '<p>本站或归属未明的最终失败另计：' + escape('、'.join(k + str(v) + '次' for k, v in sorted(report['local_failures_not_attributed_to_supplier'].items(), key=lambda x: -x[1])[:3])) + '，不强行归给供应商。</p>'
     quality = report.get('output_quality', {})
+    body += '<p><strong>本节统计窗口：</strong>' + escape(beijing_time(report['window']['start'])) + '（含）至' + escape(beijing_time(report['window']['end'])) + '（不含），均为北京时间；补读时间不是发生时间。</p>'
     body += '<p><strong>空格/空白前缀专项：</strong>每账号/精确型号跨组合计≤5条仅观察，不列问题；超过5条才列待核特征。该门槛不影响实际终态失败、价格或费用检查。</p>'
     if quality.get('status') in ('collected', 'partial'):
         body += '<p>首刷遥测样本' + str(quality['sampled_requests']) + '个，单字节前缀候选' + str(quality['candidate_requests']) + '个，明确空白内容证据' + str(quality['confirmed_whitespace_requests']) + '个；后者为0不代表已证明没有空格。</p>'
@@ -441,7 +448,20 @@ def render(report):
             body += '<p>首刷遥测有缺口或无法精确关联的行，不能称完整核查。</p>'
     else:
         body += '<p>该固定窗口的首刷遥测尚未取得或读取失败，不能称未发现空格问题。</p>'
-    body += '<p>首段1字节不自动等于空格；候选须同时命中首语义为输出项/内容部分且前置行数≥25。慢流日志分母不代表所有请求，不重复计入失败。<a href="output-quality.csv">含≤5观察的全量账号型号附件</a> · <a href="output-quality.json">原始脱敏遥测证据</a> · <a href="expected-pricing.csv">政策差的基础费及数量附件</a></p>'
+    body += '<p>首段1字节不自动等于空格；候选须同时命中首语义为输出项/内容部分且前置行数≥25。慢流日志分母不代表所有请求，不重复计入失败。<a href="output-quality.csv">已取得遥测的账号型号明细（含≤5观察，非全账号）</a> · <a href="output-quality.json">原始脱敏遥测证据</a> · <a href="expected-pricing.csv">政策差的基础费及数量附件</a></p>'
+    review = report.get('account_review', {})
+    summary = review.get('summary', {})
+    if review:
+        body += '<h3>全账号复核（不只列阈值命中）</h3><p>现行范围' + str(summary['accounts']) + '个账号，' + str(summary['used_accounts']) + '个有用量，' + str(summary['idle_accounts']) + '个无活动样本；' + str(summary['accounts_with_final_failure']) + '个存在终态失败，' + str(summary['accounts_with_recovered']) + '个存在重试恢复，空白特征超过5条的账号' + str(summary['quality_review_accounts']) + '个（各维度可重叠，不相加）。有用量但缺本专项遥测' + str(summary['used_accounts_without_quality_telemetry']) + '个，不判正常。</p>'
+        active = [r for r in review['accounts'] if r['activity'] == 'observed']
+        body += table(['账号 / ID', '用量记录', '终态失败', '重试恢复', '空白候选 / 遥测样本', '具体型号（失败/恢复）', '检查覆盖与结论'],
+            [[r['account'] + ' #' + str(r['account_id']), r['usage_rows'], r['final_failure'], r['recovered'],
+              str(r['quality_candidates']) + ' / ' + str(r['quality_samples']),
+              '\n'.join(m['model'] + ' ' + str(m['final_failure']) + '/' + str(m['recovered']) for m in r['models']),
+              r['conclusion']] for r in active])
+        idle = [r for r in review['accounts'] if r['activity'] == 'no_activity']
+        body += '<details><summary>无活动样本账号' + str(len(idle)) + '个（不是已证明正常）</summary>' + table(['账号', 'ID', '结论'], [[r['account'], r['account_id'], r['conclusion']] for r in idle]) + '</details>'
+        body += '<p>终态归属不等于所有失败尝试；原始错误行、取消、预期拒绝、未确认及逐型号原因见完整附件。<a href="account-review.csv">全账号复核 CSV</a> · <a href="account-model-review.csv">逐账号/型号明细</a> · <a href="account-review.json">完整证据 JSON</a></p>'
     missing = defaultdict(int)
     for row in report['unverified']:
         missing[(row['supplier'], row['model'])] += row['local_rows']

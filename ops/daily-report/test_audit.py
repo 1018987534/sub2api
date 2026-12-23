@@ -22,7 +22,7 @@ class AuditTests(unittest.TestCase):
         original = copy.deepcopy(data)
         providers, issues = audit.provider_inventory(data, config)
         self.assertNotIn(10, config["active_supplier_ids"])
-        self.assertEqual(len(config["expected_suppliers"]), 7)
+        self.assertEqual(len(config["expected_suppliers"]), 6)
         self.assertFalse(any("元点" in name for name in config["expected_suppliers"]))
         self.assertFalse(any(p["supplier_id"] == "10" or p["origin"] == "https://www.airelay.pro" for p in providers))
         qiao = next(p for p in providers if p["name"] == "Qiao")
