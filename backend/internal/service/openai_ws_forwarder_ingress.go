@@ -237,6 +237,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return rebuilt, nil
 	}
 
+	imagesDisabled := groupDisablesImageGeneration(c)
 	parseClientPayload := func(turn int, raw []byte) (openAIWSClientPayload, error) {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 {
@@ -275,6 +276,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				fmt.Sprintf("unsupported websocket request type: %s", eventType),
 				nil,
 			)
+		}
+		if imagesDisabled {
+			cleaned, err := enforceDisabledImageWSRequest(normalized, account.GetMappedModel(strings.TrimSpace(values[1].String())))
+			if err != nil {
+				return openAIWSClientPayload{}, err
+			}
+			normalized = cleaned
 		}
 		requestedReasoningEffort := CanonicalRequestedReasoningEffort(normalized, strings.TrimSpace(values[1].String()))
 		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, hooks); policyErr != nil {
@@ -1366,7 +1374,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					terminateOnRelayedError = true
 				}
 			}
-			if (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(upstreamMessage) {
+			if (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(ctx, upstreamMessage) {
 				message := extractOpenAISSEErrorMessage(upstreamMessage)
 				if !wroteDownstream {
 					lease.MarkBroken()

@@ -239,7 +239,7 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		if err != nil {
 			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache read failed: bucket=%s err=%v", bucket.String(), err)
 		} else if hit {
-			if err := s.hydrateScheduledOpenAIModelDirectories(ctx, cached); err != nil {
+			if err := s.hydrateScheduledModelDirectories(ctx, cached); err != nil {
 				return nil, useMixed, err
 			}
 			// A shared-mode instance may have populated this bucket before the
@@ -262,21 +262,26 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 // new managed directory while its full account record still contains it. Read
 // that existing full cache record before model filtering; never interpret an
 // older projection as an empty directory or silently allow every model.
-func (s *SchedulerSnapshotService) hydrateScheduledOpenAIModelDirectories(ctx context.Context, accounts []Account) error {
+func (s *SchedulerSnapshotService) hydrateScheduledModelDirectories(ctx context.Context, accounts []Account) error {
 	for i := range accounts {
 		account := &accounts[i]
-		if !ScheduledOpenAIModelSyncEnabled(account) || modelSyncSnapshot(account).ScheduledCatalog != nil {
+		if !AutomaticModelSyncEnabled(account) || modelSyncSnapshot(account).ScheduledCatalog != nil {
 			continue
 		}
 		full, err := s.GetAccount(ctx, account.ID)
 		if err != nil {
 			return err
 		}
-		if full == nil || !ScheduledOpenAIModelSyncEnabled(full) || modelSyncSnapshot(full).ScheduledCatalog == nil {
+		if full == nil || !AutomaticModelSyncEnabled(full) || modelSyncSnapshot(full).ScheduledCatalog == nil {
 			continue
 		}
 		account.Extra = maps.Clone(account.Extra)
 		account.Extra[UpstreamModelSyncSnapshotKey] = full.Extra[UpstreamModelSyncSnapshotKey]
+		if scheme, ok := full.Extra[anthropicAPIKeyAuthSchemeExtraKey]; ok {
+			account.Extra[anthropicAPIKeyAuthSchemeExtraKey] = scheme
+		} else {
+			delete(account.Extra, anthropicAPIKeyAuthSchemeExtraKey)
+		}
 		account.Credentials = full.Credentials
 		account.ProxyID = full.ProxyID
 	}
@@ -395,6 +400,19 @@ func (s *SchedulerSnapshotService) hydrateSelectedAccount(ctx context.Context, g
 	}
 	if s.cfg.SimpleModeGroupIsolationEnabled() && !hydrated.matchesSchedulingGroup(groupID) {
 		return nil, ErrNoAvailableAccounts
+	}
+	// The full cache may have rotated between admission and slot acquisition.
+	// Do not hand a different directory or alias target to the forwarder.
+	if AutomaticModelSyncEnabled(account) || AutomaticModelSyncEnabled(hydrated) {
+		if AutomaticModelSyncEnabled(account) != AutomaticModelSyncEnabled(hydrated) ||
+			scheduledModelBinding(account) != scheduledModelBinding(hydrated) ||
+			!slices.Equal(account.scheduledModelIDs(), hydrated.scheduledModelIDs()) ||
+			!maps.Equal(automaticModelAliases(account), automaticModelAliases(hydrated)) ||
+			!maps.Equal(account.GetCompactModelMapping(), hydrated.GetCompactModelMapping()) ||
+			account.IsOpenAIPassthroughEnabled() != hydrated.IsOpenAIPassthroughEnabled() ||
+			shouldForwardOpenAIResponsesViaRawChatCompletions(account) != shouldForwardOpenAIResponsesViaRawChatCompletions(hydrated) {
+			return nil, ErrNoAvailableAccounts
+		}
 	}
 	return hydrated, nil
 }

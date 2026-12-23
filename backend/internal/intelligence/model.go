@@ -77,6 +77,7 @@ type TimelineRecord struct {
 	CheckedAt  time.Time `json:"checked_at"`
 	DurationMS int64     `json:"duration_ms"`
 	Status     string    `json:"status"`
+	Unscorable bool      `json:"unscorable,omitempty"`
 }
 
 type Claim struct {

@@ -2467,7 +2467,7 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionSticky(t *testin
 	}
 }
 
-func TestOpenAIGatewayService_FirstTokenPriorityReplacesSlowSessionSticky(t *testing.T) {
+func TestOpenAIGatewayService_FirstTokenPriorityKeepsHealthySlowSession(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	ctx := context.Background()
@@ -2497,10 +2497,10 @@ func TestOpenAIGatewayService_FirstTokenPriorityReplacesSlowSessionSticky(t *tes
 	selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "session_fast_recovery", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.NotNil(t, selection)
-	require.Equal(t, fast.ID, selection.Account.ID)
-	require.Equal(t, openAIAccountScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, slow.ID, selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerSessionSticky, decision.Layer)
 	require.Zero(t, cache.deletedSessions["openai:session_fast_recovery"])
-	require.Equal(t, fast.ID, cache.sessionBindings["openai:session_fast_recovery"])
+	require.Equal(t, slow.ID, cache.sessionBindings["openai:session_fast_recovery"])
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
 	}
@@ -2587,7 +2587,7 @@ func TestOpenAIGatewayService_TotalDurationPriorityUsesDefaultStickyInsideFastPo
 	}
 }
 
-func TestOpenAIGatewayService_TotalDurationPriorityDoesNotLetSlowStickyCrossFastPool(t *testing.T) {
+func TestOpenAIGatewayService_TotalDurationPriorityHonorsStickyOutsideFastPool(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	ctx := context.Background()
@@ -2618,8 +2618,8 @@ func TestOpenAIGatewayService_TotalDurationPriorityDoesNotLetSlowStickyCrossFast
 	selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "session_slow_sticky", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.NotNil(t, selection)
-	require.Equal(t, fast.ID, selection.Account.ID)
-	require.Equal(t, openAIAccountScheduleLayerLoadBalance, decision.Layer)
+	require.Equal(t, slowSticky.ID, selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerSessionSticky, decision.Layer)
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
 	}

@@ -68,6 +68,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return failure
+		}
 		writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to get access token")
 		return fmt.Errorf("responses input_tokens: get access token: %w", err)
 	}
@@ -75,6 +78,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	upstreamBody := ReplaceModelInBody(body, prepared.UpstreamModel)
 	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, account, upstreamBody, token)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return failure
+		}
 		writeOpenAIResponsesInputTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return fmt.Errorf("responses input_tokens: build upstream request: %w", err)
 	}
@@ -85,6 +91,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
+		if AccountRotationPreferred(ctx) {
+			return s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+		}
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
 		writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
@@ -95,6 +104,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if AccountRotationPreferred(ctx) {
+				return s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+			}
 			writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
 		}
 		return fmt.Errorf("responses input_tokens: read upstream response: %w", err)
@@ -104,6 +116,11 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 		if isOpenAIResponsesInputTokensUnsupported(account, resp.StatusCode, respBody) {
 			writeOpenAIResponsesInputTokensFallback(c, account, prepared, resp.StatusCode, "upstream_unsupported")
 			return nil
+		}
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			if failure := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody)), prepared.UpstreamModel); failure != nil {
+				return failure
+			}
 		}
 		if s.rateLimitService != nil {
 			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, prepared.UpstreamModel)
@@ -117,8 +134,10 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 		return fmt.Errorf("responses input_tokens: upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
-	inputTokens := gjson.GetBytes(respBody, "input_tokens")
-	if !inputTokens.Exists() {
+	if failure := tokenCountResponseFailure(ctx, c, account, resp, respBody); failure != nil {
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			return failure
+		}
 		writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response missing input_tokens")
 		return fmt.Errorf("responses input_tokens: upstream response missing input_tokens")
 	}
@@ -318,12 +337,18 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return failure
+		}
 		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to get access token")
 		return fmt.Errorf("get access token: %w", err)
 	}
 
 	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, account, upstreamBody, token)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return failure
+		}
 		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return fmt.Errorf("build input_tokens request: %w", err)
 	}
@@ -334,6 +359,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
+		if AccountRotationPreferred(ctx) {
+			return s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+		}
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
 		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
@@ -344,6 +372,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if AccountRotationPreferred(ctx) {
+				return s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+			}
 			writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
 		}
 		return fmt.Errorf("read input_tokens response: %w", err)
@@ -356,6 +387,11 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 			return nil
 		}
 
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			if failure := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody)), prepared.UpstreamModel); failure != nil {
+				return failure
+			}
+		}
 		if s.rateLimitService != nil {
 			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, prepared.UpstreamModel)
 		}
@@ -389,14 +425,16 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("input_tokens upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
-	inputTokens := gjson.GetBytes(respBody, "input_tokens")
-	if !inputTokens.Exists() {
+	if failure := tokenCountResponseFailure(ctx, c, account, resp, respBody); failure != nil {
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			return failure
+		}
 		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response missing input_tokens")
 		return fmt.Errorf("input_tokens response missing input_tokens field")
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"input_tokens": int(inputTokens.Int()),
+		"input_tokens": int(gjson.GetBytes(respBody, "input_tokens").Int()),
 	})
 	return nil
 }

@@ -1337,6 +1337,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 
 	token, _, err := s.GetAccessToken(upstreamCtx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, err
 	}
 	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint)
@@ -1352,7 +1355,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
-		if account.IsOpenAI() {
+		if account.IsOpenAI() || AccountRotationPreferred(ctx) {
 			return nil, s.handleOpenAIUpstreamTransportError(upstreamCtx, c, account, err, true)
 		}
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())

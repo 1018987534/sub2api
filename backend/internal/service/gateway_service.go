@@ -1125,6 +1125,10 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
+	if stickyState(ctx) != nil {
+		_, _, err := commitServedSticky(ctx, s.cache, groupID, sessionHash, "gateway:"+sessionHash, accountID, replaceableAccountIDs, stickySessionTTL)
+		return err
+	}
 	if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
 		_, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, replaceableAccountIDs, stickySessionTTL)
 		return err
@@ -1171,6 +1175,9 @@ func markStickySelectionBound(ctx context.Context) {
 // only after the terminal post-slot check, otherwise a rejected candidate could
 // overwrite a healthy pre-existing sticky binding.
 func (s *GatewayService) bindGatewayStickySessionDuringSelection(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
+	if stickyState(ctx) != nil {
+		return nil
+	}
 	if gatewayProfitControlGateActive(ctx) {
 		return nil
 	}
@@ -1224,6 +1231,9 @@ func (s *GatewayService) RefreshStickySessionIfBound(ctx context.Context, groupI
 // binding currently exists (or already holds accountID) so a temporarily
 // ineligible sticky account remains bound.
 func (s *GatewayService) BindStickySessionAfterProfitAdmissionStatus(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (bound bool, bindErr error) {
+	if stickyState(ctx) != nil {
+		return false, nil
+	}
 	defer func() {
 		if bindErr == nil && sessionHash != "" && accountID > 0 && s.cache != nil {
 			recordSessionLastRoute(ctx, s.cache, groupID, "gateway:"+sessionHash, accountID)
@@ -1633,7 +1643,15 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			if isGrokContentPolicyRejection(resp.StatusCode, respBytes) || inferencePolicyRefusal(resp.StatusCode, respBytes) {
+				return nil, errors.New("search request rejected")
+			}
+			if inferenceCompatibilityRejection(resp.StatusCode, respBytes) {
+				return nil, newInferenceCompatibilityFailure(resp.StatusCode, resp.Header, respBytes)
+			}
+		}
+		if retryableInferenceStatus(resp.StatusCode) {
 			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBytes}
 		}
 		return nil, fmt.Errorf("grok upstream %d: %s", resp.StatusCode, msg)
@@ -1684,10 +1702,7 @@ func (s *GatewayService) GetAvailableModelsWithLiveStatus(ctx context.Context, g
 				eligible = append(eligible, account)
 			}
 		}
-		accounts, live = s.accountModelSync.refreshForListing(ctx, eligible)
-		if live {
-			s.InvalidateAvailableModelsCache(nil, "")
-		}
+		accounts, live = eligible, hasScheduledModelAccount(eligible)
 	}
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if !live && s.modelsListCache != nil {
@@ -1731,7 +1746,7 @@ func (s *GatewayService) GetAvailableModelsWithLiveStatus(ctx context.Context, g
 		// Treat it like an unmapped account: skip its mapping here and let
 		// supplementUnmappedOpenAIModels contribute the default set. Mappings on
 		// the ordinary accounts in the same group still count.
-		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() && !(live && AutomaticModelSyncEnabled(&acc)) {
+		if platform == PlatformOpenAI && acc.IsOpenAIPassthroughEnabled() && !acc.IsOpenAIPassthroughModelFilterEnabled() && !AutomaticModelSyncEnabled(&acc) {
 			continue
 		}
 

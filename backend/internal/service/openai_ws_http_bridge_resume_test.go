@@ -106,6 +106,14 @@ func TestProxyOpenAIWSHTTPBridgeTurnLaterTurnDoesNotFailOverAfterDownstreamOutpu
 }
 
 func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t *testing.T) {
+	testBridgeLaterTurnRotation(t, http.StatusTooManyRequests, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)
+}
+
+func TestPreoutputRotationWSLaterTurn(t *testing.T) {
+	testBridgeLaterTurnRotation(t, http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"tool_call_duplicate_result"}}`)
+}
+
+func testBridgeLaterTurnRotation(t *testing.T, status int, rejection string) {
 	gin.SetMode(gin.TestMode)
 
 	cfg := &config.Config{}
@@ -130,9 +138,9 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 			)),
 		},
 		{
-			StatusCode: http.StatusTooManyRequests,
+			StatusCode: status,
 			Header:     http.Header{"Retry-After": []string{"60"}},
-			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)),
+			Body:       io.NopCloser(strings.NewReader(rejection)),
 		},
 		{
 			StatusCode: http.StatusOK,
@@ -180,7 +188,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 			serverErrCh <- readErr
 			return
 		}
-		proxyErr := svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "access-token-a", firstMessage, nil)
+		proxyErr := svc.ProxyResponsesWebSocketFromClient(WithAccountRotation(r.Context()), ginCtx, conn, account, "access-token-a", firstMessage, nil)
 		var failoverErr *UpstreamFailoverError
 		if !errors.As(proxyErr, &failoverErr) {
 			serverErrCh <- proxyErr

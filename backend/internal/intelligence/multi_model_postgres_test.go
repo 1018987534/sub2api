@@ -125,6 +125,39 @@ func TestIntelligenceMultiModelPostgres(t *testing.T) {
 	require.Len(t, timelines[primary.Key()], 2)
 	require.Len(t, timelines[saved.Key()], 1)
 	require.Equal(t, history[0].ID, timelines[saved.Key()][0].ID)
+	require.Equal(t, "degraded", timelines[saved.Key()][0].Status, "plain text legacy record")
+	// Public status must agree across the timeline and detail without changing
+	// the stored status used by admin history and the standby threshold.
+	for _, reason := range []string{"unscorable_answers", "unscorable_sequence", "fingerprint_mismatch"} {
+		payload, err := json.Marshal(DubiasResult{Detector: DetectorDubias, Reason: reason,
+			Samples: []DubiasSample{{Answer: "private text"}, {Answer: "abc"}, {Answer: "xyz"}}})
+		require.NoError(t, err)
+		exec(`INSERT INTO intelligence_check_runs(group_id,checked_at,duration_ms,status,answer,config_snapshot)
+ VALUES (1,NOW(),123,'degraded',$1,$2)`, string(payload), raw)
+		lines, err := s.Timelines(ctx, []Config{primary}, from, 1)
+		require.NoError(t, err)
+		require.Len(t, lines[primary.Key()], 1)
+		point := lines[primary.Key()][0]
+		savedRun, err := s.Record(ctx, 1, point.ID, from)
+		require.NoError(t, err)
+		require.Equal(t, "degraded", savedRun.Status)
+		d := NewPublicRecordDetail(savedRun)
+		require.Equal(t, point.Status, d.Status)
+		require.Equal(t, point.Unscorable, d.Unscorable)
+		require.Equal(t, reason != "fingerprint_mismatch", point.Unscorable)
+		if point.Unscorable {
+			require.Equal(t, "error", point.Status)
+			require.Contains(t, d.Answer, "无法判定")
+		} else {
+			require.Equal(t, "degraded", point.Status)
+			require.Contains(t, d.Answer, "指纹不一致")
+		}
+		body, err := json.Marshal([]any{point, d})
+		require.NoError(t, err)
+		for _, hidden := range []string{"private text", reason, "降智"} {
+			require.NotContains(t, string(body), hidden)
+		}
+	}
 	modelRenamed := saved
 	modelRenamed.Model = "new-model"
 	modelRenamed, err = s.Save(ctx, modelRenamed)

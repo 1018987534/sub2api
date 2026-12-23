@@ -46,27 +46,17 @@ describe('upstream model following controls', () => {
     expect(wrapper.emitted('synced')).toBeUndefined()
     expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
   })
-  it('does not present a saved model count or stale query result in live mode', () => {
-    const original = account({ upstream_model_sync_enabled: true, upstream_model_sync: { status: 'failed', last_success_at: '2026-12-11T11:20:44Z' } })
-    const wrapper = mount(Controls, { props: { account: original } })
-    expect(wrapper.text()).not.toContain('upstreamSuppliers.modelCount')
-    expect(wrapper.text()).not.toContain('upstreamSuppliers.modelSyncFailed')
+  it('shows a pending directory before the first successful sync', () => {
+    const wrapper = mount(Controls, { props: { account: account({ upstream_model_sync_enabled: true }) } })
+    expect(wrapper.text()).toContain('upstreamSuppliers.modelsAwaitingSync')
     expect(wrapper.text()).not.toContain('upstreamSuppliers.modelsSyncedAt')
-    expect(wrapper.text()).toContain('upstreamSuppliers.autoModelsHint')
   })
   it('hides controls for OAuth accounts', () => {
     const wrapper = mount(Controls, { props: { account: {...account(), type: 'oauth'} as Account } })
     expect(wrapper.find('[role="switch"]').exists()).toBe(false)
   })
-  it.each(['anthropic', 'gemini', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax'])('uses live following without a sync button for %s', (platform) => {
-    const wrapper = mount(Controls, { props: { account: { ...account({ upstream_model_sync_enabled: true }), platform } as Account } })
-    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
-    expect(wrapper.find('button:not([role])').exists()).toBe(false)
-    expect(wrapper.text()).toContain('upstreamSuppliers.autoModelsHint')
-    expect(api.sync).not.toHaveBeenCalled()
-  })
-  it('shows GPT periodic sync, saved count, failure state and Sync now while enabled', async () => {
-    const original = { ...account({ upstream_model_sync_enabled: true, upstream_model_sync: { status: 'failed', model_count: 8, last_success_at: '2026-12-17T07:00:00Z' } }), platform: 'openai' } as Account
+  it.each(['openai', 'anthropic', 'gemini', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax'])('shows scheduled status and can sync now for %s', async (platform) => {
+    const original = { ...account({ upstream_model_sync_enabled: true, upstream_model_sync: { status: 'failed', model_count: 8, last_success_at: '2026-12-17T07:00:00Z' } }), platform } as Account
     api.sync.mockResolvedValue(original)
     const wrapper = mount(Controls, { props: { account: original } })
     expect(wrapper.text()).toContain('upstreamSuppliers.scheduledModels')

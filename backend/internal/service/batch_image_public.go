@@ -93,7 +93,6 @@ type BatchImagePublicService struct {
 	BillingRepo       UsageBillingRepository
 	AuthCache         APIKeyAuthCacheInvalidator
 	Config            *config.Config
-	accountModelSync  *AccountModelSyncService
 }
 
 type BatchImagePricingSnapshot struct {
@@ -633,7 +632,6 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 	}
 
 	modelsByProvider := make(map[string]map[string]struct{})
-	refreshed := make(map[int64]Account)
 	for _, providerName := range batchImageProviderSelectionOrder("") {
 		provider, ok := s.ProviderRegistry.Get(providerName)
 		if !ok || provider == nil {
@@ -642,22 +640,6 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		accounts, err := s.listCandidateAccounts(ctx, owner.GroupID, batchImageProviderPlatform(providerName))
 		if err != nil {
 			return nil, err
-		}
-		eligible := make([]Account, 0, len(accounts))
-		for i := range accounts {
-			_, alreadyRefreshed := refreshed[accounts[i].ID]
-			if !alreadyRefreshed && !userAccountBlocked(ctx, accounts[i].ID) && accounts[i].IsSchedulable() && provider.SupportsAccount(&accounts[i]) {
-				eligible = append(eligible, accounts[i])
-			}
-		}
-		views, _ := s.accountModelSync.refreshForListing(ctx, eligible)
-		for _, view := range views {
-			refreshed[view.ID] = view
-		}
-		for i := range accounts {
-			if view, ok := refreshed[accounts[i].ID]; ok {
-				accounts[i] = view
-			}
 		}
 		for i := range accounts {
 			account := accounts[i]

@@ -65,6 +65,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, err
 	}
 	if tokenType != "apikey" {
@@ -316,12 +319,12 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	if account.Type == AccountTypeAPIKey {
 		protocolTargetURL, err := s.anthropicUpstreamTargetURL(account, "/v1/messages")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, inferenceAccountPreparationError(ctx, err)
 		}
 		if protocolTargetURL != "" {
 			targetURL = protocolTargetURL
 		} else if account.Platform != PlatformAnthropic {
-			return nil, nil, fmt.Errorf("account %d (%s) has no anthropic base url and cannot default to api.anthropic.com", account.ID, account.Platform)
+			return nil, nil, inferenceAccountPreparationError(ctx, fmt.Errorf("account %d (%s) has no anthropic base url and cannot default to api.anthropic.com", account.ID, account.Platform))
 		}
 	}
 
@@ -576,6 +579,11 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, rawBody, usage)
 		if !safeguardHit {
 			semanticStatus := anthropicPassthroughStreamErrorStatus(rawBody)
+			if isClientUncommitted() {
+				if failure := inferenceRejectionFailover(ctx, c, account, semanticStatus, resp.Header, rawBody, true, model); failure != nil {
+					return failure
+				}
+			}
 			canFailover := s.shouldFailoverUpstreamError(semanticStatus)
 			allowAccountPolicy := canFailover || semanticStatus == http.StatusPaymentRequired
 			shouldDisable := s.applyAnthropicPassthroughStreamErrorSideEffects(ctx, c, account, semanticStatus, rawBody, model, allowAccountPolicy)

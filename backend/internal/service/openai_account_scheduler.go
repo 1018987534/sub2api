@@ -106,6 +106,7 @@ type OpenAIAccountScheduleRequest struct {
 }
 
 type OpenAIAccountScheduleDecision struct {
+	stickySkip          string
 	Layer               string
 	StickyPreviousHit   bool
 	StickySessionHit    bool
@@ -506,7 +507,16 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	}
 
 	escapedStickyAccountID := int64(0)
-	if !req.StickyWeighted {
+	// A committed session gets its own eligibility check before Top-K ranking.
+	// Standalone weighted selectors still use their configured scoring contract.
+	preferSession := !req.StickyWeighted || (stickyState(ctx) != nil && req.StickyAccountID > 0)
+	if req.FirstTokenPriority {
+		preferSession = s.canPreferSession(ctx, req)
+		if !preferSession && req.StickyAccountID > 0 {
+			decision.stickySkip = "duration_gate"
+		}
+	}
+	if preferSession {
 		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
 		if err != nil {
 			return nil, decision, err
@@ -519,22 +529,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			return selection, decision, nil
 		}
 		if escapedSticky {
-			req.PreserveStickyBinding = true
-			escapedStickyAccountID = req.StickyAccountID
-		}
-	} else if req.FirstTokenPriority && s.shouldUseFirstTokenDefaultSticky(ctx, req) {
-		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
-		if err != nil {
-			return nil, decision, err
-		}
-		if selection != nil && selection.Account != nil {
-			decision.Layer = openAIAccountScheduleLayerSessionSticky
-			decision.StickySessionHit = true
-			decision.SelectedAccountID = selection.Account.ID
-			decision.SelectedAccountType = selection.Account.Type
-			return selection, decision, nil
-		}
-		if escapedSticky {
+			decision.stickySkip = "health_or_capacity"
 			req.PreserveStickyBinding = true
 			escapedStickyAccountID = req.StickyAccountID
 		}
@@ -644,20 +639,18 @@ func (s *defaultOpenAIAccountScheduler) selectManualProbe(ctx context.Context, r
 	return nil
 }
 
-func (s *defaultOpenAIAccountScheduler) shouldUseFirstTokenDefaultSticky(ctx context.Context, req OpenAIAccountScheduleRequest) bool {
-	if req.StickyAccountID <= 0 || s == nil || s.service == nil || s.service.rateLimitService == nil {
+// With duration ranking, only an explicit circuit break should demote an
+// existing session. selectBySessionHash still enforces every hard gate, health
+// escape and slot check. No measured latency is required for a new winner.
+func (s *defaultOpenAIAccountScheduler) canPreferSession(ctx context.Context, req OpenAIAccountScheduleRequest) bool {
+	if req.StickyAccountID <= 0 || s == nil || s.service == nil {
 		return false
 	}
-	cache := s.service.rateLimitService.firstTokenLatencyStatsCache
-	if cache == nil {
-		return false
+	if s.service.rateLimitService == nil || s.service.rateLimitService.firstTokenLatencyStatsCache == nil {
+		return true
 	}
-	stats, err := firstTokenStatsForRequest(ctx, cache, []int64{req.StickyAccountID}, &req)
-	if err != nil {
-		return false
-	}
-	stat, ok := stats[req.StickyAccountID]
-	return ok && firstTokenPriorityDefaultStickyEligible(stat, time.Now())
+	stats, err := firstTokenStatsForRequest(ctx, s.service.rateLimitService.firstTokenLatencyStatsCache, []int64{req.StickyAccountID}, &req)
+	return err == nil && firstTokenPriorityDefaultStickyEligible(stats[req.StickyAccountID])
 }
 
 func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
@@ -703,7 +696,16 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if compositePoolPlatformDenied(ctx, account.Platform) {
 		return nil, false, nil
 	}
-	if shouldClearStickySession(account, req.RequestedModel) || !openAISchedulingPlatformMatchesAccount(ctx, account, req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
+	if shouldClearStickySession(account, req.RequestedModel) {
+		// An actually disabled or cooled-down account may be replaced on success.
+		// A different model, transport or a temporary veto must not unbind it.
+		if !req.PreserveStickyBinding {
+			markStickyReplaceable(ctx, req.GroupID, s.service.openAISessionCacheKey(sessionHash), accountID)
+		}
+		clearBinding()
+		return nil, false, nil
+	}
+	if !openAISchedulingPlatformMatchesAccount(ctx, account, req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
 		clearBinding()
 		return nil, false, nil
 	}
@@ -1532,9 +1534,8 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 		if accountID <= 0 {
 			continue
 		}
-		// The total-duration primary pass already checked the session account against
-		// the fast, minimum-rate pool. Do not reintroduce a slow or expensive
-		// session account through the generic weighted fallback.
+		// Do not bypass an explicit circuit break or health escape after
+		// the primary session pass.
 		if req.FirstTokenPriority && accountID == req.StickyAccountID {
 			continue
 		}
@@ -2576,6 +2577,18 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerForGroupSwitch(
 			selected, decision, selectErr = s.selectAccountWithSchedulerBySize(selectCtx, groupID, previousResponseID, sessionHash, requestedModel, exclusions, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 			return selected, selectErr
 		})
+	if err == nil && selection != nil && selection.Account != nil && stickyState(ctx) != nil && sessionHash != "" {
+		var selected int64
+		if decision.Layer == openAIAccountScheduleLayerLoadBalance && !decision.StickyPreviousHit &&
+			(strings.TrimSpace(previousResponseID) == "" || previousResponseCanMove) && requiredImageCapability == "" &&
+			!openAIImageSizeRoutingUsesPreference(ctx) && !preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+			selected = selection.Account.ID
+		}
+		initial := noteStickyCandidate(ctx, groupID, s.openAISessionCacheKey(sessionHash), selected)
+		if trace := OpenAILatencyTraceFromContext(ctx); trace != nil {
+			trace.noteStickySelection(initial, decision.Layer, decision.stickySkip)
+		}
+	}
 	return selection, decision, err
 }
 
@@ -2908,9 +2921,8 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		minCacheRate = s.loadOpenAIGroupMinCacheRate(ctx, groupID)
 	}
 	if firstTokenPriority {
-		// Session affinity is applied only after capability, fast-pool and rate
-		// ordering. It therefore cannot hold back a recovered fast-pool or
-		// lower-rate account, while equal-rate fast accounts keep cache locality.
+		// Keep movable previous-response hints and the existing scoring for fresh
+		// requests. A valid session is tried before duration ordering in Select.
 		stickyWeighted = true
 	}
 	subscriptionPriority := !nonGPT && s.isOpenAIAdvancedSchedulerSubscriptionPriorityEnabled(ctx)

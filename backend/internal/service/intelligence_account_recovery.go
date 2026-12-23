@@ -128,11 +128,10 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 			if err != nil || writer.status < 200 || writer.status >= 300 {
 				return "", &intelligence.SampleError{Code: "request_failed"}
 			}
-			answer, err := intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
-			if err != nil {
-				return "", &intelligence.SampleError{Code: "response_invalid"}
+			if writer.stream != nil {
+				return writer.stream.Answer()
 			}
-			return answer, nil
+			return intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
 		}
 	}, loader)
 }
@@ -140,6 +139,7 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 type intelligenceRecoveryWriter struct {
 	header   http.Header
 	body     bytes.Buffer
+	stream   *intelligence.ProbeSSE
 	status   int
 	overflow bool
 	cancel   context.CancelFunc
@@ -156,10 +156,17 @@ func (w *intelligenceRecoveryWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	if w.body.Len()+len(b) > 2*1024*1024 {
-		w.overflow = true
-		w.cancel()
-		return 0, errors.New("internal recovery response too large")
+	if w.stream == nil && w.body.Len() == 0 && strings.Contains(w.header.Get("Content-Type"), "text/event-stream") {
+		w.stream = &intelligence.ProbeSSE{}
 	}
-	return w.body.Write(b)
+	if w.stream != nil {
+		if err := w.stream.Feed(b); err == nil {
+			return len(b), nil
+		}
+	} else if w.body.Len()+len(b) <= intelligence.MaxProbePayloadBytes {
+		return w.body.Write(b)
+	}
+	w.overflow = true
+	w.cancel()
+	return 0, errors.New("internal recovery response too large")
 }

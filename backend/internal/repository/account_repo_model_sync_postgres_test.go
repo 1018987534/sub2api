@@ -10,14 +10,24 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"io"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+type scheduledCatalogTransport struct{ service.HTTPUpstream }
+
+func (scheduledCatalogTransport) DoWithTLS(_ *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{\"data\":[{\"id\":\"grok-4.7\"}]}"))}, nil
+}
 
 // An explicitly supplied disposable local database keeps this acceptance test
 // runnable without Docker. Never point it at an application database.
@@ -102,7 +112,7 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 		}
 	})
 
-	t.Run("failure keeps models and does not schedule a model change", func(t *testing.T) {
+	t.Run("failed directory refresh keeps credentials and invalidates automatic account metadata", func(t *testing.T) {
 		a := create(map[string]any{"manual_supplier_id": "7", "unrelated": "keep"})
 		failed := &service.UpstreamModelSyncSnapshot{Status: "failed", NextSyncAt: time.Now().Add(30 * time.Minute).UTC()}
 		applied, err := repo.ApplyModelSync(ctx, a, nil, failed)
@@ -112,7 +122,7 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{"old": "old"}, current.Credentials["model_mapping"])
 		require.Equal(t, "keep", current.Extra["unrelated"])
-		require.Zero(t, countEvents(a.ID))
+		require.Equal(t, 1, countEvents(a.ID))
 	})
 
 	t.Run("outbox failure rolls the whitelist back", func(t *testing.T) {
@@ -135,19 +145,61 @@ func TestAccountModelSyncPostgres(t *testing.T) {
 		_, err := db.ExecContext(ctx, `UPDATE accounts SET extra=extra||'{"upstream_model_sync_enabled":false}'::jsonb`)
 		require.NoError(t, err)
 		expected := map[int64]bool{}
-		for range 21 {
+		platforms := []string{"openai", "anthropic", "gemini", "grok", "kimi", "zhipu", "deepseek", "minimax"}
+		for i := range 21 {
 			a := create(map[string]any{"manual_supplier_id": "7"})
-			_, err := db.ExecContext(ctx, "UPDATE accounts SET platform='openai' WHERE id=$1", a.ID)
+			_, err := db.ExecContext(ctx, "UPDATE accounts SET platform=$2 WHERE id=$1", a.ID, platforms[i%len(platforms)])
 			require.NoError(t, err)
 			expected[a.ID] = true
 		}
-		create(map[string]any{"manual_supplier_id": "7", service.UpstreamModelSyncEnabledKey: false})
+		disabled := create(map[string]any{"manual_supplier_id": "7", service.UpstreamModelSyncEnabledKey: false})
+		require.False(t, service.AutomaticModelSyncEnabled(disabled))
 		create(map[string]any{})
 		ids, err := repo.ListDueModelSyncAccounts(ctx, time.Now().UTC(), 1000)
 		require.NoError(t, err)
 		require.Len(t, ids, 20)
 		for _, id := range ids {
 			require.True(t, expected[id])
+			delete(expected, id)
+		}
+		require.Len(t, expected, 1)
+	})
+
+	t.Run("all platforms persist and publish bound directories without overwriting aliases", func(t *testing.T) {
+		svc := service.NewAccountTestService(repo, nil, nil, nil, nil, scheduledCatalogTransport{}, &config.Config{}, nil)
+		syncer := service.NewAccountModelSyncService(repo, svc)
+		defer syncer.Stop()
+		for _, platform := range []string{"openai", "anthropic", "gemini", "grok", "kimi", "zhipu", "deepseek", "minimax"} {
+			t.Run(platform, func(t *testing.T) {
+				a := create(map[string]any{service.UpstreamModelSyncEnabledKey: true, "anthropic_apikey_auth_scheme": "authorization_bearer"})
+				_, err := db.ExecContext(ctx, "UPDATE accounts SET platform=$2, credentials=credentials||'{\"model_mapping\":{\"alias\":\"grok-4.7\"},\"api_protocol\":\"adaptive\",\"api_base_urls\":{\"responses\":\"https://responses.invalid\"}}'::jsonb WHERE id=$1", a.ID, platform)
+				require.NoError(t, err)
+				a, err = repo.GetByID(ctx, a.ID)
+				require.NoError(t, err)
+				require.False(t, a.IsModelSupported("alias"))
+				_, err = syncer.Sync(ctx, a.ID, true)
+				require.NoError(t, err)
+				require.Equal(t, 1, countEvents(a.ID))
+				a.Name = "after sync"
+				require.NoError(t, repo.Update(ctx, a))
+				full, err := repo.GetByID(ctx, a.ID)
+				require.NoError(t, err)
+				require.True(t, full.IsModelSupported("alias"))
+				require.False(t, full.IsModelSupported("not-listed"))
+				_, payload, err := marshalSchedulerCacheAccount(*full)
+				require.NoError(t, err)
+				var projected service.Account
+				require.NoError(t, json.Unmarshal(payload, &projected))
+				require.True(t, projected.IsModelSupported("grok-4.7"))
+				require.True(t, projected.IsModelSupported("alias"))
+				require.False(t, projected.IsModelSupported("not-listed"))
+				full.Credentials["api_key"] = "rotated"
+				require.NoError(t, repo.Update(ctx, full))
+				rotated, err := repo.GetByID(ctx, a.ID)
+				require.NoError(t, err)
+				require.False(t, rotated.IsModelSupported("alias"))
+				require.NotContains(t, rotated.Extra, service.UpstreamModelSyncSnapshotKey)
+			})
 		}
 	})
 

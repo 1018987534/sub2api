@@ -187,6 +187,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	// 构建上游请求
 	upstreamReq, wireBody, err := s.buildCountTokensRequest(ctx, c, account, body, token, tokenType, reqModel, shouldMimicClaudeCode)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return failure
+		}
 		s.countTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return err
 	}
@@ -220,6 +223,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	_ = resp.Body.Close()
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if AccountRotationPreferred(ctx) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
+				return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: "token_count_read"}
+			}
 			s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
 		}
 		return err
@@ -243,6 +249,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 				_ = resp.Body.Close()
 				if err != nil {
 					if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+						if AccountRotationPreferred(ctx) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
+							return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: "token_count_read"}
+						}
 						s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
 					}
 					return err
@@ -260,8 +269,13 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 
 	// 处理错误响应
 	if resp.StatusCode >= 400 {
+		if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false); failure != nil {
+			return failure
+		}
 		// 标记账号状态（429/529等）；传入实际发往上游的模型，临时不可调度规则才能按模型隔离
-		s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, reqModel)
+		if s.rateLimitService != nil {
+			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, reqModel)
+		}
 
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -305,6 +319,11 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
+	if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+		if failure := tokenCountResponseFailure(ctx, c, account, resp, respBody); failure != nil {
+			return failure
+		}
+	}
 	// 透传成功响应
 	c.Data(resp.StatusCode, "application/json", respBody)
 	return nil
@@ -328,6 +347,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 
 	upstreamReq, err := s.buildCountTokensRequestAnthropicAPIKeyPassthrough(ctx, c, account, body, token)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return failure
+		}
 		s.countTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return err
 	}
@@ -366,12 +388,18 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 	_ = resp.Body.Close()
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if AccountRotationPreferred(ctx) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
+				return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: "token_count_read"}
+			}
 			s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
 		}
 		return err
 	}
 
 	if resp.StatusCode >= 400 {
+		if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, true); failure != nil {
+			return failure
+		}
 		if s.rateLimitService != nil {
 			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel)
 		}
@@ -431,6 +459,11 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		return fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
+	if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+		if failure := tokenCountResponseFailure(ctx, c, account, resp, respBody); failure != nil {
+			return failure
+		}
+	}
 	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
@@ -713,4 +746,28 @@ func (s *GatewayService) countTokensError(c *gin.Context, status int, errType, m
 			"message": message,
 		},
 	})
+}
+
+// Both native and bridged token counts are read-only. An empty success, an
+// error envelope or a malformed count must not be recorded as a valid result.
+func tokenCountResponseFailure(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte) *UpstreamFailoverError {
+	if gjson.ValidBytes(body) {
+		if gjson.GetBytes(body, "error").IsObject() {
+			status := openAIStreamUpstreamErrorStatus(body)
+			if status == 0 {
+				status = openAIStreamFailedEventSemanticStatus(body, extractOpenAISSEErrorMessage(body))
+			}
+			if failure := inferenceRejectionFailover(ctx, c, account, status, resp.Header, body, false); failure != nil {
+				return failure
+			}
+			if !retryableInferenceStatus(status) || inferencePolicyRefusal(status, body) {
+				return &UpstreamFailoverError{StatusCode: http.StatusBadRequest, Stage: GatewayFailureStageRequestCompatibility, NextAccountAction: NextAccountStop}
+			}
+			return &UpstreamFailoverError{StatusCode: status, ResponseHeaders: resp.Header.Clone(), ResponseBody: body}
+		}
+		if _, valid := boundedJSONNonNegativeInt(gjson.GetBytes(body, "input_tokens")); valid {
+			return nil
+		}
+	}
+	return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: "invalid_token_count"}
 }

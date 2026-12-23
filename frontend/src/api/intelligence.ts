@@ -31,7 +31,7 @@ export interface DubiasResult {
  reason: string
  threshold?: number
  minimum_margin?: number
- samples: Array<{prompt: string; answer: string; expected_count: number; request_id?: string; account_id?: number; error_code?: string; http_status?: number; retries?: Array<{ http_status: number; request_id?: string; delay_ms: number }>}>
+ samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; error_code?: string; http_status?: number; retries?: Array<{ http_status: number; request_id?: string; delay_ms: number }>}>
  analysis?: {
   probability: number | null
   used_outputs?: number
@@ -40,6 +40,7 @@ export interface DubiasResult {
  }
 }
 export interface IntelligenceRecord {
+ unscorable?: boolean
  fingerprint?: DubiasResult
  account_id?: number
  paused?: boolean
@@ -69,6 +70,7 @@ export interface IntelligenceRecoveryRecord {
  outcome: 'running' | 'recovered' | 'retry' | 'superseded' | 'interrupted' | 'recovery_failed'
 }
 export interface IntelligenceRecordDetail {
+ unscorable?: boolean
  id: number
  group_id: number
  status: IntelligenceRecord['status']

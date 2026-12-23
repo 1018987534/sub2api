@@ -1006,6 +1006,12 @@ func (s *AccountTestService) buildUpstreamModelsRequest(ctx context.Context, acc
 		return s.buildAntigravityAPIKeyModelsRequest(ctx, account)
 	case account.IsGrok():
 		return s.buildGrokUpstreamModelsRequest(ctx, account)
+	case AutomaticModelSyncEnabled(account) && account.IsAnthropicProtocol() &&
+		strings.TrimRight(strings.TrimSpace(account.GetCredential("base_url")), "/") != "" &&
+		strings.TrimRight(account.GetAnthropicProtocolBaseURL(), "/") != strings.TrimRight(account.defaultProviderBaseURL(APIProtocolAnthropic), "/"):
+		// A custom Messages-only key must not be polled against the provider's
+		// default Chat host. Discover on its configured route or fail closed.
+		return s.buildAnthropicUpstreamModelsRequest(ctx, account)
 	case account.IsOpenAI() || account.IsMultiProtocolAPIKey():
 		// 多协议 API Key 供应商（国产厂商与聚合平台）复用 OpenAI /v1/models 探测。
 		return s.buildOpenAIUpstreamModelsRequest(ctx, account)

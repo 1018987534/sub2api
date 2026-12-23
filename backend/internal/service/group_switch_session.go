@@ -96,6 +96,7 @@ func selectWithGroupSwitchPreference(
 	preferredExclusions[previous.AccountID] = struct{}{}
 	selection, err := selectAccount(ctx, preferredExclusions)
 	if err == nil && selection != nil && selection.Account != nil {
+		markStickyReplaceable(ctx, groupID, session, previous.AccountID)
 		slog.Info("group_switch_account_selected", "from_group_id", previous.GroupID,
 			"group_id", derefGroupID(groupID), "previous_account_id", previous.AccountID,
 			"account_id", selection.Account.ID)

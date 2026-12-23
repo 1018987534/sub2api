@@ -88,8 +88,8 @@ func supportsOpenAIRequestModel(account *Account, requestedModel string, require
 }
 
 func supportsOpenAIRequestModelForCapability(account *Account, requestedModel string, requireCompact bool, capability OpenAIEndpointCapability) bool {
-	if ScheduledOpenAIModelSyncEnabled(account) {
-		return scheduledOpenAIRequestModelSupportedForCapability(account, requestedModel, requireCompact, capability)
+	if AutomaticModelSyncEnabled(account) {
+		return scheduledRequestModelSupported(account, requestedModel, requireCompact, capability)
 	}
 	if isRetiredOpenAISubscriptionModel(account, resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)) {
 		return false

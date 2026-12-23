@@ -25,7 +25,7 @@ const (
 
 const (
 	// AntigravityCredentialRejectedClientMessage 是可安全返回给客户端的认证修复提示。
-	AntigravityCredentialRejectedClientMessage = "Antigravity rejected the OAuth credential after refresh; reauthorize the account and verify project_id"
+	AntigravityCredentialRejectedClientMessage = InferenceUnavailableClientMessage
 	// AntigravityCredentialRejectedReason 标识上游拒绝已刷新 OAuth 凭据。
 	AntigravityCredentialRejectedReason GatewayFailureReason = "antigravity_oauth_credential_rejected"
 )
@@ -532,6 +532,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatHTTPError(
 		"",
 		false,
 	)
+	if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, body, false); failure != nil {
+		return failure
+	}
 	if s.shouldFailoverUpstreamError(resp.StatusCode) {
 		message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(body)))
 		event := OpsUpstreamErrorEvent{

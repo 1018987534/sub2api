@@ -101,11 +101,13 @@ func TestIntelligenceGroupRenameReconcilesIsolation(t *testing.T) {
 			}
 			after := metric()
 			g := groupMetric(after)
-			wantBlocked := scenario == "alternative"
-			t.Logf("RECONCILED supported_alternative=%v blocked=%v exempt=%v protected=%v allowed=%v", wantBlocked, g.IntelligenceBlocked, g.IntelligenceExempt, intelligenceGroupIDList(account.Extra[intelligenceProtectedGroupsKey]), intelligenceAllowedGroups(account))
+			// Standby accounts are isolated on the first pass in every protected
+			// group. An unavailable alternative permits fallback, not an exemption.
+			hasRegular := scenario == "alternative" || scenario == "stale_alternative"
+			t.Logf("RECONCILED supported_alternative=%v blocked=%v exempt=%v protected=%v allowed=%v", hasRegular, g.IntelligenceBlocked, g.IntelligenceExempt, intelligenceGroupIDList(account.Extra[intelligenceProtectedGroupsKey]), intelligenceAllowedGroups(account))
 			require.True(t, ok, "running controls must reconcile changed protection scopes without another probe")
-			require.Equal(t, wantBlocked, g.IntelligenceBlocked)
-			require.Equal(t, !wantBlocked, g.IntelligenceExempt)
+			require.True(t, g.IntelligenceBlocked)
+			require.False(t, g.IntelligenceExempt)
 			require.Contains(t, intelligenceGroupIDList(account.Extra[intelligenceProtectedGroupsKey]), int64(107))
 			require.Equal(t, generation, account.GetExtraString(intelligencePauseUntilKey))
 			require.Equal(t, before.NormalTotalMS, after.NormalTotalMS)
@@ -114,16 +116,14 @@ func TestIntelligenceGroupRenameReconcilesIsolation(t *testing.T) {
 			require.Zero(t, cache.resetID)
 			scheduler := &defaultOpenAIAccountScheduler{service: svc}
 			compatible, reason := scheduler.isAccountRequestCompatibleReason(ctx, account, OpenAIAccountScheduleRequest{GroupID: &renamed.ID, Platform: PlatformOpenAI, RequestedModel: config.Model, FirstTokenPriority: true})
-			require.Equal(t, !wantBlocked, compatible)
-			if wantBlocked {
-				require.Equal(t, "intelligence_isolated", reason)
-			}
+			require.False(t, compatible)
+			require.Equal(t, "intelligence_isolated", reason)
 			t.Logf("SCHEDULER compatible=%v reason=%q samples=%d fast=%v generation_preserved=true", compatible, reason, after.SampleCount, after.IsFastPool)
 			selection, _, err := scheduler.Select(ctx, OpenAIAccountScheduleRequest{GroupID: &renamed.ID, Platform: PlatformOpenAI, RequestedModel: config.Model, FirstTokenPriority: true})
 			require.NoError(t, err)
 			require.NotNil(t, selection)
 			wantID := int64(1)
-			if wantBlocked {
+			if hasRegular {
 				wantID = 2
 			}
 			require.Equal(t, wantID, selection.Account.ID)

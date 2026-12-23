@@ -45,12 +45,7 @@ func (s *GatewayService) shouldRetryUpstreamError(account *Account, statusCode i
 
 // shouldFailoverUpstreamError determines whether an upstream error should trigger account failover.
 func (s *GatewayService) shouldFailoverUpstreamError(statusCode int) bool {
-	switch statusCode {
-	case 401, 403, 429, 529:
-		return true
-	default:
-		return statusCode >= 500
-	}
+	return retryableInferenceStatus(statusCode)
 }
 
 // rotatedClaudeAccessToken recovers a token rotated while this request was in
@@ -378,6 +373,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// 获取凭证
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, err
 	}
 

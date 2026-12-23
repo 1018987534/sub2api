@@ -202,10 +202,10 @@ func (h *OpenAIGatewayHandler) writeLiveCreateError(c *gin.Context, err error) {
 		}
 		var upstreamErr *service.UpstreamFailoverError
 		if errors.As(err, &upstreamErr) && upstreamErr.StatusCode >= 400 && upstreamErr.StatusCode < 500 {
-			h.errorResponse(c, upstreamErr.StatusCode, "invalid_request_error", "Live upstream rejected the request")
+			h.errorResponse(c, upstreamErr.StatusCode, "invalid_request_error", "Live could not complete this request")
 			return
 		}
-		h.errorResponse(c, http.StatusBadGateway, "api_error", "Live upstream request failed")
+		h.errorResponse(c, http.StatusBadGateway, "api_error", "Live is temporarily unavailable")
 	}
 }
 

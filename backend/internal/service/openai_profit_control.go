@@ -354,6 +354,10 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx contex
 // existing binding, except the account deliberately avoided on a group switch.
 // Ordinary temporary profit spillovers retain the original binding.
 func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (bindErr error) {
+	// Forward handlers defer both the binding and last-route metadata until success.
+	if stickyState(ctx) != nil {
+		return nil
+	}
 	if sessionHash == "" || accountID <= 0 {
 		return nil
 	}

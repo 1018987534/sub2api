@@ -125,7 +125,7 @@ func TestGroupAutoDisableProbeHonorsCancellation(t *testing.T) {
 	require.Zero(t, repo.writes.Load())
 }
 
-func TestGroupAutoDisableDiscoversUnconfiguredTextModel(t *testing.T) {
+func TestGroupAutoDisableUsesSavedDirectoryForTextModel(t *testing.T) {
 	var gets, posts atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -148,9 +148,14 @@ func TestGroupAutoDisableDiscoversUnconfiguredTextModel(t *testing.T) {
 	svc := NewAccountTestService(repo, nil, nil, nil, nil, &availabilityProbeHTTP{server.Client()}, rawChatCompletionsTestConfig(), nil)
 	p := &groupAutoDisableAccountProber{tests: svc}
 	ok, err := p.ProbeGroupAccount(context.Background(), &Group{Platform: PlatformDeepseek}, a)
+	require.Error(t, err)
+	require.False(t, ok)
+	require.Zero(t, posts.Load())
+	seedScheduledModels(a, "deepseek-search", "deepseek-v4.1-flash")
+	ok, err = p.ProbeGroupAccount(context.Background(), &Group{Platform: PlatformDeepseek}, a)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.EqualValues(t, 1, gets.Load())
+	require.Zero(t, gets.Load())
 	require.EqualValues(t, 1, posts.Load())
 	require.Zero(t, repo.writes.Load())
 	require.Nil(t, a.Credentials["model_mapping"])

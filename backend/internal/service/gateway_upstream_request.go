@@ -71,21 +71,21 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		baseURL = getAnthropicGatewayBaseURL(account)
 		protocolTargetURL, err := s.anthropicUpstreamTargetURL(account, "/v1/messages")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, inferenceAccountPreparationError(ctx, err)
 		}
 		if protocolTargetURL != "" {
 			targetURL = protocolTargetURL
 		} else if account.Platform != PlatformAnthropic {
-			return nil, nil, fmt.Errorf("account %d (%s) has no anthropic base url and cannot default to api.anthropic.com", account.ID, account.Platform)
+			return nil, nil, inferenceAccountPreparationError(ctx, fmt.Errorf("account %d (%s) has no anthropic base url and cannot default to api.anthropic.com", account.ID, account.Platform))
 		}
 	} else if account.IsCustomBaseURLEnabled() {
 		customURL := account.GetCustomBaseURL()
 		if customURL == "" {
-			return nil, nil, fmt.Errorf("custom_base_url is enabled but not configured for account %d", account.ID)
+			return nil, nil, inferenceAccountPreparationError(ctx, fmt.Errorf("custom_base_url is enabled but not configured for account %d", account.ID))
 		}
 		validatedURL, err := s.validateUpstreamBaseURL(customURL)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, inferenceAccountPreparationError(ctx, err)
 		}
 		targetURL = s.buildCustomRelayURL(validatedURL, "/v1/messages", account)
 	}

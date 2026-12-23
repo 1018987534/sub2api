@@ -189,6 +189,7 @@ func TestOpenAILatencyTraceSeparatesInitialRoutingFromFailedAttempt(t *testing.T
 	trace := NewOpenAILatencyTrace(requestStart, 128, "gpt-test", true)
 	trace.MarkRoutingLatency(55 * time.Millisecond)
 	firstStart := requestStart.Add(100 * time.Millisecond)
+	trace.noteStickySelection(12000, openAIAccountScheduleLayerLoadBalance, "health_or_capacity")
 	trace.BeginAttempt(12006, 128, firstStart)
 	trace.markAttempt(func(a *openAILatencyAttempt) {
 		a.wroteRequest = firstStart.Add(20 * time.Millisecond)
@@ -200,6 +201,7 @@ func TestOpenAILatencyTraceSeparatesInitialRoutingFromFailedAttempt(t *testing.T
 	trace.EndAttempt(firstStart.Add(20*time.Second), true)
 
 	secondStart := firstStart.Add(20*time.Second + 40*time.Millisecond)
+	trace.noteStickySelection(12017, openAIAccountScheduleLayerSessionSticky, "")
 	trace.BeginAttempt(12017, 128, secondStart)
 	trace.markAttempt(func(a *openAILatencyAttempt) {
 		a.wroteRequest = secondStart.Add(20 * time.Millisecond)
@@ -215,6 +217,9 @@ func TestOpenAILatencyTraceSeparatesInitialRoutingFromFailedAttempt(t *testing.T
 
 	trace.LogIfSlow(context.Background(), 3*time.Second, "first_downstream_flush", 0, "")
 
+	require.True(t, logSink.ContainsFieldValue("sticky_initial_account_id", "12000"))
+	require.True(t, logSink.ContainsFieldValue("first_schedule_layer", "load_balance"))
+	require.True(t, logSink.ContainsFieldValue("first_sticky_skip", "health_or_capacity"))
 	require.True(t, logSink.ContainsFieldValue("routing_ms", "55"))
 	require.True(t, logSink.ContainsFieldValue("failed_attempt_elapsed_ms", "20000"))
 	require.True(t, logSink.ContainsFieldValue("failover_wait_ms", "40"))

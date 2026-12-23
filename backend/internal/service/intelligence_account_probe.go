@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/intelligence"
@@ -33,24 +34,39 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 	if config.Protocol == "chat_completions" {
 		capability = OpenAIEndpointCapabilityChatCompletions
 	}
-	selection, _, err := s.SelectAccountWithSchedulerForCapability(ctx, &config.GroupID, "", "", config.Model, nil, OpenAIUpstreamTransportHTTPSSE, capability, false, false, true)
-	if err != nil || selection == nil || selection.Account == nil {
-		return failed("fixed_account_selection_unavailable")
+	target := s.intelligenceTarget(ctx, config)
+	var account *Account
+	var release func()
+	source := "scheduler"
+	if target.accountID > 0 {
+		account, release = s.selectIntelligenceTarget(ctx, config, capability, target.accountID)
 	}
-	if selection.ReleaseFunc != nil {
-		defer selection.ReleaseFunc()
+	if account != nil {
+		source = "traffic"
+	} else {
+		selection, _, err := s.SelectAccountWithSchedulerForCapability(ctx, &config.GroupID, "", "", config.Model, nil, OpenAIUpstreamTransportHTTPSSE, capability, false, false, true)
+		if err != nil || selection == nil || selection.Account == nil {
+			return failed("fixed_account_selection_unavailable")
+		}
+		if selection.ReleaseFunc != nil {
+			defer selection.ReleaseFunc()
+		}
+		if !selection.Acquired {
+			return failed("fixed_account_busy")
+		}
+		var vetoed bool
+		account, vetoed, _ = s.ProfitControlVetoLatest(ContextWithSelectionProfitGate(ctx, selection), selection.Account)
+		if vetoed || account == nil {
+			return failed("fixed_account_admission_rejected")
+		}
+		if account.Platform != PlatformOpenAI {
+			return failed("fixed_account_platform_unsupported")
+		}
 	}
-	if !selection.Acquired {
-		return failed("fixed_account_busy")
+	if release != nil {
+		defer release()
 	}
-	admission := ContextWithSelectionProfitGate(ctx, selection)
-	account, vetoed, _ := s.ProfitControlVetoLatest(admission, selection.Account)
-	if vetoed || account == nil {
-		return failed("fixed_account_admission_rejected")
-	}
-	if account.Platform != PlatformOpenAI {
-		return failed("fixed_account_platform_unsupported")
-	}
+	slog.Info("intelligence_probe_selected", "group_id", config.GroupID, "probe_id", config.ProbeID, "source", source, "account_id", account.ID, "preferred_id", target.accountID, "sessions", target.sessions, "successes", target.successes)
 	result := s.runIntelligenceFixedAccount(ctx, cancel, account, config, loader)
 	result.AccountID = account.ID
 	result.CheckedAt = start.UTC()

@@ -83,9 +83,9 @@ describe('public fingerprint evidence', () => {
     expect(wrapper.text()).toContain('0 / 3')
     expect(wrapper.text()).toContain('已尝试 2 / 3 题 · 收到 1 份回答')
     expect(wrapper.text()).toContain('未评分')
-    expect(wrapper.text()).toContain('无效：解析到 3')
-    expect(wrapper.text()).toContain('不符合展示格式')
-    expect(wrapper.text()).not.toContain('本次采样未返回数字回答')
+    expect(wrapper.text()).toContain('已检测，解析到 3 个有效数字，最低要求 174 个。本题未达到评分要求。')
+    expect(wrapper.text()).toContain('已收到回答，本页不展示原文')
+    expect(wrapper.text()).not.toContain('本题未收到回答')
     expect(wrapper.text()).toContain('本次采样未完成。')
     expect(wrapper.text()).not.toContain('private')
     expect(wrapper.findAll('pre')).toHaveLength(0)
@@ -103,10 +103,50 @@ describe('public fingerprint evidence', () => {
     expect(wrapper.text()).toContain('本轮采样中断，未进行评分')
     expect(wrapper.text()).toContain('本题请求受到限流')
     expect(wrapper.text()).toContain('已重试 2 次')
-    expect(wrapper.text()).not.toContain('本次采样未返回数字回答')
+    expect(wrapper.text()).not.toContain('本题未收到回答')
+    expect(wrapper.text()).not.toContain('已检测')
     expect(wrapper.text()).not.toContain('本次未保存解析详情')
     expect(wrapper.findAll('pre')).toHaveLength(1)
     expect(wrapper.text()).not.toContain('429')
+  })
+
+  it('shows three completed but unscorable replies in gray without claiming a fingerprint mismatch', () => {
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, status: 'error', unscorable: true, fingerprint: {
+      ...fingerprint, message: '三题均收到回答，可评分的回答不足三份，本轮无法判定。',
+      probability: null, second_probability: null, used_outputs: 2,
+      samples: [fingerprint.samples[0], fingerprint.samples[1],
+        { expected_count: 310, parsed_numbers: 18, minimum_numbers: 171, accepted: false, answer: '', answer_state: 'withheld' },
+      ],
+    } } } })
+    expect(wrapper.get('dd').text()).toBe('无法判定')
+    expect(wrapper.get('dd').classes()).toContain('text-gray-500')
+    expect(wrapper.text()).not.toContain('降智')
+    expect(wrapper.text()).not.toContain('错误')
+    expect(wrapper.text()).toContain('收到 3 份回答')
+    expect(wrapper.text()).toContain('已检测，解析到 18 个有效数字，最低要求 171 个')
+    expect(wrapper.text()).toContain('未评分')
+    expect(wrapper.text()).not.toContain('指纹不一致')
+    expect(wrapper.find('table').exists()).toBe(false)
+  })
+
+  it('distinguishes checked text from a missing response in an interrupted round', () => {
+    const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: { ...detail, status: 'error', fingerprint: {
+      ...fingerprint, message: '采样未完成，本轮无法判定。', probability: null, second_probability: null, used_outputs: 1,
+      samples: [
+        { expected_count: 310, parsed_numbers: 246, minimum_numbers: 171, accepted: true, answer: '', answer_state: 'withheld' },
+        { expected_count: 298, parsed_numbers: 0, minimum_numbers: 164, accepted: false, answer: '', answer_state: 'withheld' },
+        { expected_count: 315, parsed_numbers: null, minimum_numbers: null, accepted: null, answer: '', answer_state: 'empty', message: '本题响应超过大小限制，未取得完整回答。' },
+      ],
+    } } } })
+    expect(wrapper.text()).toContain('收到 2 份回答')
+    const samples = wrapper.findAll('details')
+    expect(samples[0].text()).toContain('已检测，解析到 246')
+    expect(samples[0].text()).not.toContain('未达到评分要求')
+    expect(samples[1].text()).toContain('已检测，解析到 0')
+    expect(samples[1].text()).toContain('未达到评分要求')
+    expect(samples[2].text()).toContain('响应超过大小限制')
+    expect(samples[2].text()).not.toContain('已检测')
+    expect(wrapper.findAll('pre')).toHaveLength(0)
   })
 
   it('counts a successful retry only once', () => {

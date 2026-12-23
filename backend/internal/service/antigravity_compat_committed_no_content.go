@@ -37,6 +37,13 @@ func (s *GatewayService) ReleaseStickySessionAfterCommittedNoContent(ctx context
 		return false
 	}
 	gid := derefGroupID(groupID)
+	if cas, ok := s.cache.(GatewayStickySessionRollbackCache); ok {
+		removed, delErr := cas.CompareAndRollbackSessionAccountID(ctx, gid, sessionHash, accountID, 0, stickySessionTTL)
+		if delErr != nil {
+			slog.Warn("antigravity_compat_sticky_release_failed", "group_id", gid, "account_id", accountID, "error", delErr)
+		}
+		return delErr == nil && removed
+	}
 	bound, getErr := s.cache.GetSessionAccountID(ctx, gid, sessionHash)
 	if getErr != nil || bound != accountID {
 		return false

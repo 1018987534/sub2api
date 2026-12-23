@@ -326,32 +326,15 @@ func TestFirstTokenPriorityCircuitBrokenAccountEntersSlowPool(t *testing.T) {
 }
 
 func TestFirstTokenPriorityDefaultStickyEligible(t *testing.T) {
-	now := time.Now()
-	reliable := FirstTokenLatencyStats{PredictedMS: 30_000, SampleCount: 3, UpdatedAt: now}
-	require.True(t, firstTokenPriorityDefaultStickyEligible(reliable, now))
-
-	reliable.PredictedMS = 30_001
-	require.False(t, firstTokenPriorityDefaultStickyEligible(reliable, now))
-
-	circuitBroken := FirstTokenLatencyStats{
-		PredictedMS:             30_000,
-		SampleCount:             20,
-		UpdatedAt:               now,
-		ReliableFast:            true,
-		FastConfirmationTracked: true,
-		CircuitBroken:           true,
+	for _, stats := range []FirstTokenLatencyStats{
+		{}, {PredictedMS: 30001, SampleCount: 20, UpdatedAt: time.Now()},
+		{PredictedMS: 2000, SampleCount: 2, UpdatedAt: time.Now().Add(-firstTokenPriorityFreshFor - time.Minute)},
+		{PredictedMS: 5000, SampleCount: 30, UpdatedAt: time.Now(), FastConfirmationTracked: true, ReliableFast: true},
+	} {
+		require.True(t, firstTokenPriorityDefaultStickyEligible(stats))
+		stats.CircuitBroken = true
+		require.False(t, firstTokenPriorityDefaultStickyEligible(stats))
 	}
-	require.False(t, firstTokenPriorityDefaultStickyEligible(circuitBroken, now), "circuit-broken account must not bypass the slow pool through hard session affinity")
-	circuitBroken.CircuitBroken = false
-	require.True(t, firstTokenPriorityDefaultStickyEligible(circuitBroken, now))
-
-	reliable.PredictedMS = 30_000
-	reliable.SampleCount = 2
-	require.False(t, firstTokenPriorityDefaultStickyEligible(reliable, now))
-
-	reliable.SampleCount = 3
-	reliable.UpdatedAt = now.Add(-firstTokenPriorityFreshFor - time.Second)
-	require.False(t, firstTokenPriorityDefaultStickyEligible(reliable, now))
 }
 
 func TestFirstTokenProbeOnlyReordersFreshScheduling(t *testing.T) {

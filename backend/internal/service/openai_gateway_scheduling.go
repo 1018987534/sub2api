@@ -278,6 +278,12 @@ func (s *OpenAIGatewayService) SelectAccountForTokenCount(
 	requiredCapability OpenAIEndpointCapability,
 	platform string,
 ) (*Account, error) {
+	return s.SelectAccountForTokenCountWithExclusions(ctx, groupID, sessionHash, requestedModel, requiredCapability, platform, nil)
+}
+
+// SelectAccountForTokenCountWithExclusions preserves token-count eligibility
+// and skips accounts already tried by this request.
+func (s *OpenAIGatewayService) SelectAccountForTokenCountWithExclusions(ctx context.Context, groupID *int64, sessionHash, requestedModel string, requiredCapability OpenAIEndpointCapability, platform string, excluded map[int64]struct{}) (*Account, error) {
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	return s.selectAccountForModelWithExclusions(
@@ -286,7 +292,7 @@ func (s *OpenAIGatewayService) SelectAccountForTokenCount(
 		platform,
 		sessionHash,
 		requestedModel,
-		nil,
+		excluded,
 		false,
 		0,
 		requiredCapability,
@@ -381,7 +387,8 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 			return false
 		}
 	}
-	if claimModel != requestedModel && supportsOpenAIRequestModelForCapability(account, claimModel, requireCompact, openAIModelSupportCapability(ctx)) {
+	// An ownership claim cannot authorize a different outbound route.
+	if !AutomaticModelSyncEnabled(account) && claimModel != requestedModel && supportsOpenAIRequestModelForCapability(account, claimModel, requireCompact, openAIModelSupportCapability(ctx)) {
 		return true
 	}
 	return supportsOpenAIRequestModelForCapability(account, requestedModel, requireCompact, openAIModelSupportCapability(ctx))
@@ -1100,6 +1107,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	// 检查账号是否需要清理粘性会话
 	// Check if sticky session should be cleared
 	if shouldClearStickySession(account, requestedModel) {
+		markStickyReplaceable(ctx, groupID, s.openAISessionCacheKey(sessionHash), accountID)
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
@@ -1276,12 +1284,6 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			stickyAccountID = accountID
 		}
 	}
-	if s.isFirstTokenPriorityEnabled(ctx) {
-		if stickyAccountID > 0 && sessionHash != "" && s.cache != nil {
-			_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
-		}
-		stickyAccountID = 0
-	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, stickyAccountID)
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {
 		account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
@@ -1350,6 +1352,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				// 不计 spillover，直接落 Layer 2。
 				clearSticky := shouldClearStickySession(account, requestedModel)
 				if clearSticky {
+					markStickyReplaceable(ctx, groupID, s.openAISessionCacheKey(sessionHash), accountID)
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 				}
 				if !clearSticky && isOpenAICompatibleAccountEligibleForRequest(ctx, account, platform, requestedModel, false, requiredCapability) {

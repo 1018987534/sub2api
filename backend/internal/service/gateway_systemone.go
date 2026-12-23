@@ -175,13 +175,8 @@ func IsSystemOneRequestErrorStatus(status int) bool {
 	}
 }
 
-// handleSystemOneErrorResponse applies the shared account error policy to a
-// non-2xx System One response. 400/413/422 describe the caller's own payload, so
-// they never touch account state (a tenant must not be able to disable an
-// account with bad input) and are not retried elsewhere. Every other status
-// goes through the account error policy (custom error codes, temporary
-// unschedulable rules, pool mode) and fails over when the status is retryable
-// or the policy took the account out of rotation.
+// Request compatibility rejections can rotate without affecting account health.
+// Other failures use the account error policy and retryable status rules.
 func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL string, requestedModel string) error {
 	respBody, _ := s.readUpstreamErrorBody(resp)
 	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
@@ -200,6 +195,9 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 		Message:            upstreamMsg,
 	}
 
+	if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, true); failure != nil {
+		return failure
+	}
 	if IsSystemOneRequestErrorStatus(resp.StatusCode) {
 		appendOpsUpstreamError(c, event)
 		return &SystemOneUpstreamError{StatusCode: resp.StatusCode}

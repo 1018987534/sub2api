@@ -40,7 +40,7 @@ func TestInferenceCatalogCapturedIncidentReplay(t *testing.T) {
 				Extra:       map[string]any{"openai_passthrough": true, "openai_responses_mode": "force_responses", UpstreamModelSyncEnabledKey: true}}
 			models := verifiedOpenAIInferenceCatalogModels(input.Catalog)
 			require.NotEmpty(t, models)
-			account.Extra[UpstreamModelSyncSnapshotKey] = UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, ScheduledCatalog: &OpenAIInferenceCatalog{Binding: openAIScheduledModelBinding(account), Models: models}}
+			account.Extra[UpstreamModelSyncSnapshotKey] = UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, ScheduledCatalog: &OpenAIInferenceCatalog{Binding: scheduledModelBinding(account), Models: models}}
 			gateway := &OpenAIGatewayService{}
 			scheduler := &defaultOpenAIAccountScheduler{service: gateway}
 			compatible, reason := scheduler.isAccountRequestCompatibleReason(context.Background(), account, OpenAIAccountScheduleRequest{RequestedModel: input.Model, RequiredCapability: OpenAIEndpointCapabilityResponses})

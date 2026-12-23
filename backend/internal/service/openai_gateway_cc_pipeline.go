@@ -124,6 +124,9 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	if isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, upstreamModel) {
 		return nil
 	}
+	if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false, upstreamModel); failure != nil {
+		return failure
+	}
 	shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 	tempUnscheduled := false
 	if c != nil && account != nil && account.Platform != PlatformGrok && !shouldFailover && !IsResponseCommitted(c) && s.rateLimitService != nil {
@@ -348,6 +351,12 @@ func (s *OpenAIGatewayService) scanCCStream(
 			st.SawDone = true
 			return true
 		}
+		if st.FirstTokenMs == nil && strings.Contains(payload, `"error"`) && canRotateBufferedFailure(c) {
+			if failure := s.preoutputJSONFailure(c, account, resp, []byte(payload), false); failure != nil {
+				st.Err = failure
+				return true
+			}
+		}
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
 		// CC chunk 无 type 字段，按 untyped payload 观察（上游约束：只有终止
 		// 事件与无类型 body 报告实际处理档位）。
@@ -385,7 +394,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 				break
 			}
 		}
-		st.Err = scanner.Err()
+		if st.Err == nil {
+			st.Err = scanner.Err()
+		}
 	} else {
 		pump := newAnthropicNativeLinePump(scanner, streamInterval, s.cfg)
 		defer pump.stop()
@@ -422,6 +433,12 @@ func (s *OpenAIGatewayService) scanCCStream(
 			)
 		}
 	}
+	if st.FirstTokenMs == nil && canRotateBufferedFailure(c) {
+		var failure *UpstreamFailoverError
+		if !errors.As(st.Err, &failure) && (st.Err == nil || shouldClassifyOpenAIUpstreamStreamReadError(st.Err, c.Request.Context())) {
+			st.Err = newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, ErrOpenAIUpstreamStreamTruncated)
+		}
+	}
 	return st
 }
 
@@ -446,6 +463,9 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if canRotateBufferedFailure(c) {
+				return nil, OpenAIUsage{}, s.handleOpenAIUpstreamTransportError(c.Request.Context(), c, account, err, false)
+			}
 			writeError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
@@ -456,8 +476,14 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	// DeepSeek 完全一致的形态。
 	respBody = applyRawChatCompletionsReasoningCompatResponse(account, upstreamModel, respBody)
 
+	if failure := s.preoutputJSONFailure(c, account, resp, respBody, false); failure != nil {
+		return nil, OpenAIUsage{}, failure
+	}
 	var ccResp apicompat.ChatCompletionsResponse
 	if err := json.Unmarshal(respBody, &ccResp); err != nil {
+		if canRotateBufferedFailure(c) {
+			return nil, OpenAIUsage{}, newOpenAIRawStreamTruncatedFailoverError(c, account, resp.Header.Get("x-request-id"), err)
+		}
 		writeError(c, http.StatusBadGateway, "api_error", "Failed to parse upstream response")
 		return nil, OpenAIUsage{}, fmt.Errorf("parse chat completions response: %w", err)
 	}

@@ -18,18 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The same probe compiles on the original revision, where listing never calls
-// the already-existing upstream discovery service.
-type liveModelsBinder interface {
-	SetAccountModelSyncService(*AccountModelSyncService)
-}
-
-func bindLiveModels(target any, syncer *AccountModelSyncService) {
-	if binder, ok := target.(liveModelsBinder); ok {
-		binder.SetAccountModelSyncService(syncer)
-	}
-}
-
 type liveModelsRepo struct {
 	AccountRepository
 	mu       sync.Mutex
@@ -119,7 +107,7 @@ func liveGateway(repo *liveModelsRepo, fetch func(context.Context, *Account) ([]
 	syncer := NewAccountModelSyncService(repo, nil)
 	syncer.fetch = fetch
 	gateway := &GatewayService{accountRepo: repo, cfg: &config.Config{}, modelsListCache: gocache.New(time.Hour, time.Hour), modelsListCacheTTL: time.Hour}
-	bindLiveModels(gateway, syncer)
+	gateway.SetAccountModelSyncService(syncer)
 	return gateway, syncer
 }
 
@@ -130,22 +118,28 @@ func TestLiveUpstreamModelsAllPlatforms(t *testing.T) {
 			calls := 0
 			gateway, syncer := liveGateway(repo, func(context.Context, *Account) ([]string, []string, error) {
 				calls++
-				return []string{fmt.Sprintf("new-%d", calls)}, nil, nil
+				return []string{fmt.Sprintf("new-%d", calls), "custom-target"}, nil, nil
 			})
 			defer syncer.Stop()
 			groupID := int64(9)
 			gateway.modelsListCache.SetDefault(modelsListCacheKey(&groupID, platform), []string{"cached-old"})
+			_, err := syncer.Sync(context.Background(), 1, true)
+			require.NoError(t, err)
 			first := gateway.GetAvailableModels(context.Background(), &groupID, platform)
 			t.Logf("query1 platform=%s models=%v upstream_calls=%d", platform, first, calls)
-			require.Equal(t, []string{"alias", "new-1"}, first)
+			require.Equal(t, []string{"alias", "custom-target", "new-1"}, first)
+			_, err = syncer.Sync(context.Background(), 1, false)
+			require.NoError(t, err)
 			second := gateway.GetAvailableModels(context.Background(), &groupID, platform)
 			t.Logf("query2 platform=%s models=%v upstream_calls=%d", platform, second, calls)
-			require.Equal(t, []string{"alias", "new-2"}, second)
+			require.Equal(t, []string{"alias", "custom-target", "new-2"}, second)
 			require.Equal(t, 2, calls)
 			a, err := repo.GetByID(context.Background(), 1)
 			require.NoError(t, err)
 			require.True(t, a.IsModelSupported("new-2"), "listed model must be schedulable")
-			require.True(t, a.IsModelSupported("old"), "upstream, not a directory snapshot, decides availability")
+			require.False(t, a.IsModelSupported("old"), "leftover identity entries cannot authorize dispatch")
+			require.False(t, a.IsModelSupported("new-1"))
+			require.True(t, a.IsModelSupported("alias"))
 			require.Equal(t, "custom-target", a.GetModelMapping()["alias"])
 			require.Equal(t, float64(123), a.Extra["quota_used"])
 		})
@@ -161,13 +155,15 @@ func TestLiveUpstreamModelsIsolationAndOptOut(t *testing.T) {
 	})
 	defer syncer.Stop()
 	groupID := int64(9)
+	_, err := syncer.Sync(context.Background(), 1, true)
+	require.NoError(t, err)
 	models := gateway.GetAvailableModels(context.Background(), &groupID, PlatformDeepseek)
 	require.Equal(t, []string{"alias", "live", "old"}, models)
 	require.Equal(t, []int64{1}, fetched, "do not query other groups/platforms or opted-out accounts")
 }
 
-func TestLiveUpstreamModelsFailureDoesNotPersistOrReuseCatalog(t *testing.T) {
-	for _, mode := range []string{"network", "empty", "invalid", "canceled"} {
+func TestLiveUpstreamModelsFirstFailureDoesNotEnableAliases(t *testing.T) {
+	for _, mode := range []string{"network", "empty", "invalid", "canceled", "stale-config"} {
 		t.Run(mode, func(t *testing.T) {
 			repo := &liveModelsRepo{accounts: []Account{liveAccount(1, PlatformDeepseek, true)}, groups: map[int64]int64{1: 9}, reject: mode == "stale-config"}
 			calls := 0
@@ -179,7 +175,7 @@ func TestLiveUpstreamModelsFailureDoesNotPersistOrReuseCatalog(t *testing.T) {
 				case "empty":
 					return nil, nil, nil
 				case "invalid":
-					return []string{"*", " "}, nil, nil
+					return []string{"*", " ", "fake?"}, nil, nil
 				case "canceled":
 					return nil, nil, context.Canceled
 				}
@@ -187,8 +183,10 @@ func TestLiveUpstreamModelsFailureDoesNotPersistOrReuseCatalog(t *testing.T) {
 			})
 			defer syncer.Stop()
 			groupID := int64(9)
+			_, err := syncer.Sync(context.Background(), 1, true)
+			require.Error(t, err)
 			got := gateway.GetAvailableModels(context.Background(), &groupID, PlatformDeepseek)
-			require.Equal(t, []string{"alias"}, got)
+			require.Equal(t, []string{}, got)
 			require.Equal(t, 1, calls, "failure still performs a live attempt")
 			a, _ := repo.GetByID(context.Background(), 1)
 			require.True(t, a.Schedulable)
@@ -202,13 +200,15 @@ func TestLiveUpstreamModelsGeminiNative(t *testing.T) {
 	repo := &liveModelsRepo{accounts: []Account{liveAccount(1, PlatformGemini, true)}, groups: map[int64]int64{1: 9}}
 	_, syncer := liveGateway(repo, func(context.Context, *Account) ([]string, []string, error) { return []string{"gemini-live"}, nil, nil })
 	defer syncer.Stop()
+	_, err := syncer.Sync(context.Background(), 1, true)
+	require.NoError(t, err)
 	compat := &GeminiMessagesCompatService{accountRepo: repo, cfg: &config.Config{}}
-	bindLiveModels(compat, syncer)
+	compat.SetAccountModelSyncService(syncer)
 	groupID := int64(9)
 	models, err := compat.DeclaredModelIDs(context.Background(), &groupID)
 	t.Logf("native Gemini models=%v", models)
 	require.NoError(t, err)
-	require.Equal(t, []string{"alias", "gemini-live"}, models)
+	require.Equal(t, []string{"gemini-live"}, models)
 }
 
 func TestLiveUpstreamModelsBoundsFanout(t *testing.T) {
@@ -232,7 +232,18 @@ func TestLiveUpstreamModelsBoundsFanout(t *testing.T) {
 	})
 	defer syncer.Stop()
 	groupID := int64(9)
-	require.Equal(t, []string{"alias", "live"}, gateway.GetAvailableModels(context.Background(), &groupID, PlatformDeepseek))
+	var jobs sync.WaitGroup
+	for id := int64(1); id <= 12; id++ {
+		jobs.Add(1)
+		go func(id int64) {
+			defer jobs.Done()
+			if _, err := syncer.Sync(context.Background(), id, true); err != nil {
+				t.Error(err)
+			}
+		}(id)
+	}
+	jobs.Wait()
+	require.Equal(t, []string{"live"}, gateway.GetAvailableModels(context.Background(), &groupID, PlatformDeepseek))
 	require.EqualValues(t, 12, calls.Load())
 	require.LessOrEqual(t, peak.Load(), int32(4))
 }
@@ -256,12 +267,10 @@ func TestLiveUpstreamModelsRealDiscoveryProtocols(t *testing.T) {
 			syncer := NewAccountModelSyncService(repo, &AccountTestService{httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()})
 			defer syncer.Stop()
 			gateway := &GatewayService{accountRepo: repo}
-			bindLiveModels(gateway, syncer)
+			gateway.SetAccountModelSyncService(syncer)
 			groupID := int64(9)
-			if platform == PlatformOpenAI {
-				_, err := syncer.Sync(context.Background(), 1, true)
-				require.NoError(t, err)
-			}
+			_, err := syncer.Sync(context.Background(), 1, true)
+			require.NoError(t, err)
 			models := gateway.GetAvailableModels(context.Background(), &groupID, platform)
 			require.Contains(t, models, model)
 			require.NotContains(t, models, "old")
@@ -283,7 +292,6 @@ func TestLiveUpstreamModelsOpenAICodexCatalog(t *testing.T) {
 	_, err := syncer.Sync(context.Background(), 1, true)
 	require.NoError(t, err)
 	openAI := &OpenAIGatewayService{accountRepo: repo}
-	bindLiveModels(openAI, syncer)
 	manifest, configured, err := openAI.BuildGroupConfiguredCodexModelsManifest(context.Background(), &Group{ID: 9, Platform: PlatformOpenAI}, "")
 	require.NoError(t, err)
 	require.True(t, configured)
@@ -316,8 +324,10 @@ func TestLiveUpstreamModelsCancellationDoesNotReturnOldCatalog(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	models := gateway.GetAvailableModels(ctx, &groupID, PlatformDeepseek)
-	require.Equal(t, []string{"alias"}, models)
+	_, err := syncer.Sync(ctx, 1, true)
+	require.Error(t, err)
+	models := gateway.GetAvailableModels(context.Background(), &groupID, PlatformDeepseek)
+	require.Equal(t, []string{}, models)
 	require.EqualValues(t, 1, calls.Load())
 	require.Less(t, time.Since(started), time.Second)
 }
@@ -332,6 +342,8 @@ func TestLiveUpstreamModelsConcurrentReads(t *testing.T) {
 	})
 	defer syncer.Stop()
 	groupID := int64(9)
+	_, err := syncer.Sync(context.Background(), 1, true)
+	require.NoError(t, err)
 	var workers sync.WaitGroup
 	start := make(chan struct{})
 	results := make(chan []string, 12)
@@ -347,7 +359,7 @@ func TestLiveUpstreamModelsConcurrentReads(t *testing.T) {
 	workers.Wait()
 	close(results)
 	for models := range results {
-		require.Equal(t, []string{"alias", "live"}, models)
+		require.Equal(t, []string{"live"}, models)
 	}
-	require.EqualValues(t, 1, calls.Load(), "overlapping requests share one upstream query")
+	require.EqualValues(t, 1, calls.Load(), "all readers share one scheduled result")
 }

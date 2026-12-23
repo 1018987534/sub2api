@@ -126,12 +126,13 @@ func TestDubiasOfficialConformance(t *testing.T) {
 			}
 		})
 	}
-	// Former candy and pelican answers cannot satisfy numeric fingerprint samples.
+	// Three completed but unusable replies trigger the local degradation rule.
 	for _, answer := range []string{"21", "<svg>pelican</svg>", "https://example.invalid/private"} {
 		a, e := d.Analyze([]lmfpd.Output{{Text: answer, ExpectedCount: 300}, {Text: answer, ExpectedCount: 301}, {Text: answer, ExpectedCount: 302}}, true)
 		require.NoError(t, e)
-		status, _ := DubiasVerdict("gpt-6.3-astra", a)
-		require.Equal(t, "error", status)
+		status, reason := DubiasVerdict("gpt-6.3-astra", a)
+		require.Equal(t, "degraded", status)
+		require.Equal(t, "unscorable_answers", reason)
 	}
 	require.False(t, strings.Contains(d.BuiltAt(), "fixture"))
 }

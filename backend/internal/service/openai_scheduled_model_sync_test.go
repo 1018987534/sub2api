@@ -11,16 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func seedScheduledOpenAIModels(a *Account, models ...string) {
-	now := time.Now().UTC()
-	a.Extra[UpstreamModelSyncSnapshotKey] = UpstreamModelSyncSnapshot{Status: "ok", LastSuccessAt: &now, ModelCount: len(models), ScheduledCatalog: &OpenAIInferenceCatalog{Binding: openAIScheduledModelBinding(a), Models: models}}
-}
-
 func TestScheduledOpenAIModelSyncDirectoryControlsSelectionAndFallback(t *testing.T) {
 	a := liveAccount(1, PlatformOpenAI, true)
 	a.Extra["openai_passthrough"] = true
 	a.Credentials["model_mapping"] = map[string]any{"gpt-6-luna": "gpt-6.1-sol"}
-	seedScheduledOpenAIModels(&a, "gpt-6.1-sol")
+	seedScheduledModels(&a, "gpt-6.1-sol")
 	repo := &liveModelsRepo{accounts: []Account{a}, groups: map[int64]int64{1: 9}}
 	settings := newRuntimeSettingRepoStub()
 	settings.values[SettingKeyOpenAIModelFallbackEnabled] = "true"
@@ -38,7 +33,7 @@ func TestScheduledOpenAIModelSyncDirectoryControlsSelectionAndFallback(t *testin
 	// A real supporting peer preserves the requested model. An unsupported
 	// passthrough account remains excluded, even in that same group.
 	peer := liveAccount(2, PlatformOpenAI, true)
-	seedScheduledOpenAIModels(&peer, "gpt-6-luna")
+	seedScheduledModels(&peer, "gpt-6-luna")
 	repo.accounts = append(repo.accounts, peer)
 	repo.groups[2] = 10
 	other := int64(10)
@@ -103,7 +98,7 @@ func TestScheduledOpenAIModelSyncPersistenceRefreshFailureAndIdentity(t *testing
 func TestScheduledOpenAIModelSyncListingIsLocalAndAliasesMatchForward(t *testing.T) {
 	a := liveAccount(1, PlatformOpenAI, true)
 	a.Credentials["model_mapping"] = map[string]any{"alias": "gpt-6.1-sol"}
-	seedScheduledOpenAIModels(&a, "gpt-6.1-sol")
+	seedScheduledModels(&a, "gpt-6.1-sol")
 	repo := &liveModelsRepo{accounts: []Account{a}, groups: map[int64]int64{1: 9}}
 	calls := 0
 	gateway, syncer := liveGateway(repo, func(context.Context, *Account) ([]string, []string, error) { calls++; return nil, nil, nil })
@@ -129,7 +124,7 @@ func TestScheduledOpenAIModelSyncListingIsLocalAndAliasesMatchForward(t *testing
 func TestScheduledOpenAIModelSyncHydratesOldOwnerMetadataBeforeSelection(t *testing.T) {
 	full := liveAccount(1, PlatformOpenAI, true)
 	full.Extra["openai_passthrough"] = true
-	seedScheduledOpenAIModels(&full, "gpt-6.1-sol")
+	seedScheduledModels(&full, "gpt-6.1-sol")
 	oldMetadata := cloneLiveAccount(full)
 	delete(oldMetadata.Extra, UpstreamModelSyncSnapshotKey)
 	cache := &snapshotHydrationCache{snapshot: []*Account{&oldMetadata}, accounts: map[int64]*Account{1: &full}}
@@ -141,4 +136,17 @@ func TestScheduledOpenAIModelSyncHydratesOldOwnerMetadataBeforeSelection(t *test
 	require.True(t, accounts[0].IsModelSupported("gpt-6.1-sol"))
 	require.False(t, accounts[0].IsModelSupported("gpt-6-luna"))
 	require.NotContains(t, oldMetadata.Extra, UpstreamModelSyncSnapshotKey, "the shared old metadata is immutable")
+}
+
+func TestScheduledModelHydrationRejectsChangedDirectory(t *testing.T) {
+	a := liveAccount(2, PlatformDeepseek, true)
+	seedScheduledModels(&a, "deepseek-flash")
+	newer := cloneLiveAccount(a)
+	cache := &snapshotHydrationCache{accounts: map[int64]*Account{2: &newer}}
+	snapshot := NewSchedulerSnapshotService(cache, nil, nil, nil, testConfig())
+	_, err := snapshot.hydrateSelectedAccount(context.Background(), nil, &a)
+	require.NoError(t, err)
+	seedScheduledModels(&newer, "deepseek-search")
+	_, err = snapshot.hydrateSelectedAccount(context.Background(), nil, &a)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 }

@@ -728,11 +728,8 @@ func mappingLock(credentials uintptr) *sync.Mutex {
 }
 
 func (a *Account) GetModelMapping() map[string]string {
-	if ScheduledOpenAIModelSyncEnabled(a) {
-		return scheduledOpenAIModelMapping(a)
-	}
 	if AutomaticModelSyncEnabled(a) {
-		return automaticModelAliases(a)
+		return scheduledModelMapping(a)
 	}
 	version := xai.RuntimeModelMappingVersion()
 	credentials := mapPtr(a.Credentials)
@@ -1051,7 +1048,7 @@ func resolveRequestedModelInMapping(mapping map[string]string, requestedModel st
 }
 
 // IsModelSupported 检查模型是否在 model_mapping 中（支持通配符）
-// 如果未配置 mapping，返回 true（允许所有模型）。
+// 自动跟随先按实际出站名查账号目录。手动模式未配置 mapping 时通常允许所有模型。
 //
 // 例外：OpenAI OAuth 账号（Codex 上游）的空映射与透传模式都会排除明确属于
 // 其他厂商家族的模型（claude-*/deepseek-*/glm-* 等）——转发阶段 normalizeOpenAIModelForUpstream
@@ -1067,12 +1064,6 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 }
 
 func (a *Account) isModelMappingSupported(requestedModel string) bool {
-	if ScheduledOpenAIModelSyncEnabled(a) {
-		return scheduledOpenAIRequestModelSupported(a, requestedModel, false)
-	}
-	if AutomaticModelSyncEnabled(a) {
-		return strings.TrimSpace(requestedModel) != ""
-	}
 	// 透传模式仅替换认证、模型语义交由上游决定，因此除下面 OAuth 的异族厂商模型外放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被

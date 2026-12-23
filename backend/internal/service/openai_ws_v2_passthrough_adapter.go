@@ -701,6 +701,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if err := validateOpenAIWSBearerToken(account, token); err != nil {
 		return err
 	}
+	imagesDisabled := groupDisablesImageGeneration(c)
+	if imagesDisabled {
+		cleaned, err := enforceDisabledImageWSRequest(firstClientMessage, account.GetMappedModel(gjson.GetBytes(firstClientMessage, "model").String()))
+		if err != nil {
+			return err
+		}
+		firstClientMessage = cleaned
+	}
 	if isOpenAIResponsesLiteWebSocketPayload(firstClientMessage) {
 		liteFirstMessage, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(firstClientMessage, account)
 		if liteErr != nil {
@@ -929,7 +937,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
 			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
 		}
-		if account.IsOpenAI() && ctx.Err() == nil && (statusCode == 0 || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode >= 500) {
+		if failure := inferenceRejectionFailover(ctx, c, account, statusCode, handshakeHeaders, responseBody, true, capturedSessionModel); failure != nil {
+			return failure
+		}
+		if (account.IsOpenAI() || AccountRotationPreferred(ctx)) && ctx.Err() == nil && (statusCode == 0 || retryableInferenceStatus(statusCode)) {
 			if statusCode == 0 {
 				statusCode = http.StatusBadGateway
 			}
@@ -1021,6 +1032,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
+			if imagesDisabled && (isResponseCreate || eventType == "session.update") {
+				cleaned, err := enforceDisabledImageWSRequest(payload, account.GetMappedModel(usageMeta.requestModelForFrame(payload)))
+				if err != nil {
+					return nil, nil, err
+				}
+				payload = cleaned
+			}
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
 			if isResponseCreate {
@@ -1353,11 +1371,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
-				isPreOutputFailover := !wroteDownstream && (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(payload)
+				isPreOutputFailover := !wroteDownstream && (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(ctx, payload)
 				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit && !isPreOutputFailover {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)
 				}
-				if (eventType == "error" || eventType == "response.failed") && !isPreOutputRateLimit && openAIWSStreamEventShouldFailover(payload) {
+				if (eventType == "error" || eventType == "response.failed") && !isPreOutputRateLimit && openAIWSStreamEventShouldFailover(ctx, payload) {
 					message := extractOpenAISSEErrorMessage(payload)
 					if !wroteDownstream {
 						failoverErr := s.newOpenAIStreamFailoverErrorWithModel(c, account, true, "", payload, message, capturedSessionModel, handshakeHeaders)

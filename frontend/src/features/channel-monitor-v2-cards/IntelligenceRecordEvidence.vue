@@ -1,7 +1,7 @@
 <template>
   <div class="intelligence-evidence space-y-5 text-sm">
     <dl class="grid grid-cols-2 gap-4 rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
-      <div><dt>检测结果</dt><dd :class="statusClass">{{ statusLabels[detail.status] }}</dd></div>
+      <div><dt>检测结果</dt><dd :class="statusClass">{{ publicStatusLabel(detail) }}</dd></div>
       <div><dt>模型与档位</dt><dd>{{ detail.model || '—' }} · {{ detail.reasoning_effort || '—' }}</dd></div>
       <div v-if="detail.checked_at"><dt>检测时间</dt><dd><time :datetime="detail.checked_at">{{ timeLabel(detail.checked_at) }}</time></dd></div>
       <div v-if="detail.duration_ms != null"><dt>检测耗时</dt><dd>{{ (detail.duration_ms / 1000).toFixed(1) }} 秒</dd></div>
@@ -23,7 +23,7 @@
           <div><dt>有效样本</dt><dd>{{ fingerprint.used_outputs == null ? '未评分' : fingerprint.used_outputs + ' / 3' }}</dd></div>
         </dl>
         <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">
-          判定需要三份有效且可评分的样本<span v-if="fingerprint.threshold != null">、最高概率 ≥{{ percent(fingerprint.threshold) }}</span><span v-if="fingerprint.minimum_margin != null">、领先第二名 ≥{{ (fingerprint.minimum_margin * 100).toFixed(1) }} 个百分点</span>，并且参考库覆盖检测型号。
+          指纹比对需要三份有效且可评分的样本<span v-if="fingerprint.threshold != null">、最高概率 ≥{{ percent(fingerprint.threshold) }}</span><span v-if="fingerprint.minimum_margin != null">、领先第二名 ≥{{ (fingerprint.minimum_margin * 100).toFixed(1) }} 个百分点</span>，并且参考库覆盖检测型号。
         </p>
         <div class="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
           <p>概率只适用于参考库内的候选类别，不是模型身份认证或智力结论。</p>
@@ -43,11 +43,11 @@
             <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">逐项凭第一反应选择<span v-if="sample.expected_count"> {{ sample.expected_count }} 个</span> 1 到 355 的整数，允许重复。不使用工具，不排序，不采用规律序列。</p>
             <p v-if="sample.message" class="text-amber-700 dark:text-amber-300">{{ sample.message }}</p>
             <p v-if="sample.parsed_numbers != null && sample.minimum_numbers != null" class="text-xs">
-              {{ sample.accepted == null ? '解析记录' : sample.accepted ? '有效' : '无效' }}：解析到 {{ sample.parsed_numbers }} 个有效数字，最低要求 {{ sample.minimum_numbers }} 个。
+              已检测，解析到 {{ sample.parsed_numbers }} 个有效数字，最低要求 {{ sample.minimum_numbers }} 个。{{ sample.accepted === false ? '本题未达到评分要求。' : '' }}
             </p>
             <p v-else-if="!sample.message" class="text-xs text-gray-500">{{ fingerprint.samples.length < 3 && fingerprint.used_outputs == null && sample.answer_state !== 'empty' ? '本轮采样中断，未进行评分。' : '本次未保存解析详情。' }}</p>
             <pre v-if="sample.answer_state === 'numeric' && sample.answer" class="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 font-mono text-xs leading-relaxed text-gray-800 dark:bg-dark-900 dark:text-gray-200">{{ sample.answer }}</pre>
-            <p v-else-if="sample.answer_state === 'withheld' || !sample.message" class="rounded-lg bg-gray-50 p-3 text-xs text-gray-500 dark:bg-dark-900">{{ sample.answer_state === 'withheld' ? '回答包含非数字内容或不符合展示格式，本页不展示原文。' : '本次采样未返回数字回答。' }}</p>
+            <p v-else-if="sample.answer_state === 'withheld' || !sample.message" class="rounded-lg bg-gray-50 p-3 text-xs text-gray-500 dark:bg-dark-900">{{ sample.answer_state === 'withheld' ? '已收到回答，本页不展示原文。' : '本题未收到回答。' }}</p>
           </div>
         </details>
         <p v-if="!fingerprint.samples.length" class="text-gray-500">本轮尚未取得采样数据。</p>
@@ -64,7 +64,7 @@
 import { computed } from 'vue'
 import type { IntelligenceRecordDetail } from '@/api/intelligence'
 import DubiasPredictions from './DubiasPredictions.vue'
-import { statusLabels } from './presentation'
+import { publicStatusLabel } from './presentation'
 
 const props = defineProps<{ detail: IntelligenceRecordDetail }>()
 const fingerprint = computed(() => props.detail.fingerprint)

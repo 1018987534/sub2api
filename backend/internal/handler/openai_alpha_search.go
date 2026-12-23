@@ -125,6 +125,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 	searchID := strings.TrimSpace(gjson.GetBytes(body, "id").String())
 	sessionHash := h.gatewayService.GenerateSessionHashWithFallback(c, nil, searchID)
 	profitVetoCount := 0
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, requestedModel, sessionHash, c.Request.URL.Path, body)
 	rotation, journalErr := h.gatewayService.NewOpenAIRequestRotation(c.Request.Context(), requestFailoverKey)
 	if journalErr != nil {
@@ -226,6 +227,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 
 		if err == nil {
+			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), true, nil)
 			if result != nil {
@@ -285,6 +287,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			}
 		}
 
+		h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, failoverErr)
 		rotation.RecordFailure(account.ID, failoverErr)
 		lastFailoverErr = failoverErr
 		if switchCount >= h.maxAccountSwitches {

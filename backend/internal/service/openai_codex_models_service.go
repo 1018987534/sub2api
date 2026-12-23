@@ -138,18 +138,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("load group configured Codex models: %w", err)
 	}
-	visible, live := s.accountModelSync.refreshForListing(ctx, visible)
-	// Use the same request-local views for metadata as well as public IDs.
-	if live {
-		for i := range catalog {
-			for j := range visible {
-				if AutomaticModelSyncEnabled(&visible[j]) && catalog[i].ID == visible[j].ID {
-					catalog[i] = visible[j]
-					break
-				}
-			}
-		}
-	}
+	live := hasScheduledModelAccount(visible)
 	configuredModels := openAIConfiguredCodexModelIDsForGroup(visible, group)
 	if len(configuredModels) == 0 && !live {
 		return nil, false, nil
@@ -336,7 +325,7 @@ func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group) []s
 				continue
 			}
 			mappedModel, matched := account.ResolveMappedModel(selectedModel)
-			if !matched || strings.TrimSpace(mappedModel) == "" {
+			if !matched || strings.TrimSpace(mappedModel) == "" || (AutomaticModelSyncEnabled(account) && !account.IsModelSupported(selectedModel)) {
 				continue
 			}
 			if _, exists := seen[selectedModel]; !exists {

@@ -266,12 +266,7 @@ func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
 }
 
 func (s *OpenAIGatewayService) shouldFailoverUpstreamError(statusCode int) bool {
-	switch statusCode {
-	case 401, 402, 403, 405, http.StatusRequestTimeout, 429, 529:
-		return true
-	default:
-		return statusCode >= 500
-	}
+	return retryableInferenceStatus(statusCode)
 }
 
 func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Account, statusCode int, upstreamMsg string, upstreamBody []byte) bool {

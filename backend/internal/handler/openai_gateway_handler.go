@@ -785,6 +785,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	const maxVideoCompatSkips = 64
 	firstOutputTimeoutSwitchCount := 0
 	profitVetoCount := 0
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, reqModel, sessionHash, c.Request.URL.Path, sessionHashBody)
 	rotation, journalErr := h.gatewayService.NewOpenAIRequestRotation(c.Request.Context(), requestFailoverKey)
 	if journalErr != nil {
@@ -1324,6 +1325,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						}
 					}
 
+					h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, failoverErr)
 					rotation.RecordFailure(account.ID, failoverErr)
 					if lastFailoverErr == nil ||
 						lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
@@ -1395,6 +1397,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if err == nil && openAIForwardSucceededForScheduling(result) {
+			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
+			h.gatewayService.RecordIntelligenceSuccess(c.Request.Context(), apiKey, reqModel, "responses", sessionHash, account.ID, result)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
@@ -1729,6 +1733,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
+	c.Request = c.Request.WithContext(service.WithStickySuccessOnly(c.Request.Context()))
 	requestFailoverKey := service.OpenAIRequestFailoverKey(apiKey.ID, apiKey.GroupID, reqModel, sessionHash, c.Request.URL.Path, body)
 	rotation, journalErr := h.gatewayService.NewOpenAIRequestRotation(c.Request.Context(), requestFailoverKey)
 	if journalErr != nil {
@@ -2043,6 +2048,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						}
 					}
 
+					h.gatewayService.RecordStickyFailover(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, failoverErr)
 					rotation.RecordFailure(account.ID, failoverErr)
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
@@ -2087,6 +2093,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 		}
 		if err == nil && openAIForwardSucceededForScheduling(result) {
+			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
+			h.gatewayService.RecordIntelligenceSuccess(c.Request.Context(), apiKey, reqModel, "messages", sessionHash, account.ID, result)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
@@ -3531,6 +3539,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
+	ctx = service.WithWSStickySuccessOnly(ctx, c.Request.Context())
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
@@ -3581,6 +3590,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 
+		h.gatewayService.RecordStickyFailover(ctx, apiKey.GroupID, sessionHash, account.ID, failoverErr)
 		rotation.RecordFailure(account.ID, failoverErr)
 		lastFailoverErr = failoverErr
 		if switchCount >= maxAccountSwitches {
@@ -3934,7 +3944,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if previous := turnChannelMapping.Load(); previous != nil && previous.turn < turn {
 					mappedModelUnchanged = strings.TrimSpace(previous.mapping.MappedModel) == strings.TrimSpace(mapping.MappedModel)
 				}
-				if turn > 1 && !mappedModelUnchanged && !account.IsModelSupported(model) && !account.IsModelSupported(mapping.MappedModel) {
+				if turn > 1 && !mappedModelUnchanged && !account.IsModelSupported(mapping.MappedModel) && (service.AutomaticModelSyncEnabled(account) || !account.IsModelSupported(model)) {
 					return "", newOpenAIWSUnsupportedModelSwitchError(mapping.MappedModel)
 				}
 				turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: turn, mapping: mapping})
@@ -4083,6 +4093,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					scheduleModel = turnRequestedModel
 				}
 				if turnErr == nil && openAIForwardSucceededForScheduling(result) {
+					h.commitStickySuccess(ctx, apiKey.GroupID, sessionHash, account.ID, result, reqLog)
+					h.gatewayService.RecordIntelligenceSuccess(ctx, apiKey, turnRequestedModel, "responses", sessionHash, account.ID, result)
 					h.gatewayService.ClearOpenAIRequestFailures(ctx, requestFailoverKey)
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
@@ -4587,6 +4599,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
+	if failoverErr.IsInferenceRejection() {
+		service.SetOpsUpstreamError(c, statusCode, service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody)), "")
+		h.handleStreamingAwareError(c, statusCode, "invalid_request_error", "The service could not complete this request. Please try again later.", streamStarted)
+		return
+	}
 	if service.IsOpenAIAccountRequestRejection(statusCode, responseBody) && !streamStarted {
 		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody))
 		service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
@@ -4663,7 +4680,7 @@ func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError
 	if failoverErr != nil && failoverErr.Reason == service.AntigravityCredentialRejectedReason {
 		return http.StatusBadGateway, service.AntigravityCredentialRejectedClientMessage
 	}
-	return http.StatusServiceUnavailable, service.GrokCredentialUnavailableClientMessage
+	return http.StatusServiceUnavailable, service.InferenceUnavailableClientMessage
 }
 
 // applyRateLimitRetryAfter forwards an upstream rate-limit cooldown hint to the
@@ -5056,7 +5073,7 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 	intendedStatus := http.StatusBadGateway
 	errorType := "upstream_error"
 	errorCode := "upstream_ws_failover_exhausted"
-	message := "upstream websocket proxy failed"
+	message := service.InferenceUnavailableClientMessage
 	closeStatus := coderws.StatusInternalError
 
 	if failoverErr != nil {
@@ -5066,23 +5083,20 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 		if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
 			intendedStatus = http.StatusServiceUnavailable
 			errorType = "api_error"
-			message = service.GrokCredentialUnavailableClientMessage
 			closeStatus = coderws.StatusTryAgainLater
 		} else {
 			switch failoverErr.StatusCode {
 			case http.StatusTooManyRequests:
 				intendedStatus = http.StatusTooManyRequests
 				errorType = "rate_limit_error"
-				message = "upstream rate limit exceeded, please retry later"
+				message = "Rate limit exceeded, please retry later"
 				closeStatus = coderws.StatusTryAgainLater
 			case 529, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 				intendedStatus = failoverErr.StatusCode
-				message = "upstream service temporarily unavailable"
 				closeStatus = coderws.StatusTryAgainLater
 			case http.StatusUnauthorized, http.StatusForbidden:
 				intendedStatus = failoverErr.StatusCode
 				errorType = "authentication_error"
-				message = "upstream websocket authentication failed"
 				closeStatus = coderws.StatusPolicyViolation
 			}
 		}

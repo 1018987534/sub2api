@@ -211,10 +211,12 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 		selection.ReleaseFunc()
 		if createErr != nil {
 			s.releaseLiveLease(account.ID, identity.UserID, identity.APIKeyID, leaseID)
-			if !s.shouldFailoverLiveCreateError(account, createErr) {
+			if ctx.Err() != nil || !s.shouldFailoverLiveCreateError(account, createErr) {
 				return nil, createErr
 			}
-			rotation.RecordFailure(account.ID)
+			var failure *UpstreamFailoverError
+			errors.As(createErr, &failure)
+			rotation.RecordFailure(account.ID, failure)
 			lastErr = createErr
 			continue
 		}
@@ -266,6 +268,12 @@ func (s *OpenAIGatewayService) shouldFailoverLiveCreateError(account *Account, e
 		// 凭证读取和网络传输错误都可能只影响当前账号或代理。
 		return true
 	}
+	if !upstreamErr.ShouldRetryNextAccount() || inferencePolicyRefusal(upstreamErr.StatusCode, upstreamErr.ResponseBody) {
+		return false
+	}
+	if upstreamErr.IsInferenceRejection() || upstreamErr.IsCredentialFailure() {
+		return true
+	}
 	return s.shouldFailoverOpenAIUpstreamResponse(account,
 		upstreamErr.StatusCode,
 		"",
@@ -282,6 +290,9 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
 		logLiveCreateStageFailure(ctx, account.ID, "access_token", err)
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, err
 	}
 	body, err := json.Marshal(struct {
@@ -326,6 +337,11 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, liveUpstreamBodyLimit+1))
+	// A successful POST may already have created a billable call. A broken
+	// response cannot safely be recovered by sending another create request.
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && (readErr != nil || len(responseBody) > liveUpstreamBodyLimit || len(bytes.TrimSpace(responseBody)) == 0) {
+		return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, NextAccountAction: NextAccountStop, Reason: "live_create_unconfirmed"}
+	}
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -334,6 +350,9 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logLiveUpstreamFailure(ctx, account.ID, resp.StatusCode, resp.Header, responseBody)
+		if AccountRotationPreferred(ctx) && inferenceCompatibilityRejection(resp.StatusCode, responseBody) {
+			return nil, newInferenceCompatibilityFailure(resp.StatusCode, resp.Header, responseBody)
+		}
 		return nil, &UpstreamFailoverError{
 			StatusCode:      resp.StatusCode,
 			ResponseBody:    responseBody,
@@ -342,7 +361,7 @@ func (s *OpenAIGatewayService) createUpstreamLiveCall(
 	}
 	callID, err := liveCallIDFromLocation(resp.Header.Get("Location"))
 	if err != nil {
-		return nil, err
+		return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, NextAccountAction: NextAccountStop, Reason: "live_create_unconfirmed"}
 	}
 	return &LiveCallCreated{
 		SDP:      responseBody,

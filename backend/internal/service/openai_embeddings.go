@@ -52,6 +52,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 
 	apiKey := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if apiKey == "" {
+		if failure := inferenceAccountUnavailable(ctx, errors.New("missing account credential")); failure != nil {
+			return nil, failure
+		}
 		return nil, fmt.Errorf("account %d missing api_key", account.ID)
 	}
 	// 协议感知：Anthropic 协议账号的凭证 base_url 指向 /anthropic 端点，
@@ -59,13 +62,13 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	baseURL := account.GetOpenAIFormatBaseURL()
 	if baseURL == "" {
 		if account.IsMultiProtocolAPIKey() {
-			return nil, fmt.Errorf("account %d has no openai embeddings base url", account.ID)
+			return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("account %d has no openai embeddings base url", account.ID))
 		}
 		baseURL = "https://api.openai.com"
 	}
 	validatedURL, err := s.validateUpstreamBaseURL(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid base_url: %w", err)
+		return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("invalid base_url: %w", err))
 	}
 	targetURL := buildOpenAIEmbeddingsURL(validatedURL)
 
@@ -100,6 +103,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
+		if AccountRotationPreferred(ctx) {
+			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+		}
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -124,6 +130,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+		if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false); failure != nil {
+			return nil, failure
+		}
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 			upstreamDetail := ""
 			if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -165,11 +174,22 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if AccountRotationPreferred(ctx) {
+				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+			}
 			writeOpenAIEmbeddingsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)
 	}
 
+	if canRotateBufferedFailure(c) {
+		if failure := s.preoutputJSONFailure(c, account, resp, respBody, false); failure != nil {
+			return nil, failure
+		}
+		if !gjson.ValidBytes(respBody) || (!gjson.GetBytes(respBody, "error").Exists() && !gjson.GetBytes(respBody, "data.0").Exists()) {
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: "invalid_embeddings_response"}
+		}
+	}
 	writeOpenAIEmbeddingsUpstreamResponse(c, resp, respBody, s.responseHeaderFilter)
 
 	return &OpenAIForwardResult{

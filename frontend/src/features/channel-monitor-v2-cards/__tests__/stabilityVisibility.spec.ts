@@ -73,7 +73,7 @@ describe('stability visibility acceptance', () => {
     expect(wrapper.findAll('.metric')).toHaveLength(3)
     expect(wrapper.get('dl').classes()).toContain('sm:grid-cols-3')
     expect(wrapper.text()).toContain('首 TOKEN')
-    expect(wrapper.find('[aria-label="降智状态"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="指纹检测"]').exists()).toBe(true)
     await wrapper.setProps({ showStability: true })
     expect(wrapper.get('[data-metric="stability"] dd').text()).toBe('90.0%')
     console.log('VISIBILITY=shown(4)->hidden(3)->shown(4); OTHER_METRICS=unchanged')

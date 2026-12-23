@@ -132,7 +132,7 @@ func prepareGeminiUpstreamResponse(ctx context.Context, resp *http.Response, str
 	}
 	inspect := func(payload []byte) (geminiResponseSignal, bool, bool) {
 		if sig, ok := detectGeminiResponseSignalInBody(payload); ok {
-			if sig.Kind == geminiSignalError && geminiResponseStatusCanFailover(sig.Status) {
+			if sig.Kind == geminiSignalError && (geminiResponseStatusCanFailover(sig.Status) || (AccountRotationPreferred(ctx) && !geminiCachedContentBoundFromContext(ctx) && inferenceCompatibilityRejection(sig.Status, payload))) {
 				return sig, true, false
 			}
 			// Request errors and content policy decisions retain their response.
@@ -215,7 +215,7 @@ func prepareGeminiUpstreamResponse(ctx context.Context, resp *http.Response, str
 }
 
 func geminiResponseStatusCanFailover(status int) bool {
-	return status == 401 || status == 403 || status == 429 || status >= 500
+	return retryableInferenceStatus(status)
 }
 
 func isGeminiEmptyPreoutputError(body []byte) bool {
@@ -248,6 +248,9 @@ func (s *AntigravityGatewayService) prepareAntigravityPreoutputResponse(ctx cont
 	} else {
 		body, _ = json.Marshal(map[string]any{"error": map[string]any{"code": status, "message": sanitizeUpstreamErrorMessage(err.Error()), "status": "UNAVAILABLE"}})
 	}
+	if failure := inferenceRejectionFailover(ctx, c, account, status, resp.Header, body, false); failure != nil {
+		return nil, failure
+	}
 	message := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body))
 	setOpsUpstreamError(c, status, message, s.getUpstreamErrorDetail(body))
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: account.ID, AccountName: account.Name,
@@ -275,6 +278,11 @@ func (s *AntigravityGatewayService) antigravityInBandFailure(c *gin.Context, res
 	if stream {
 		markGeminiResponseSignal(c, account, sig, true, resp.Header.Get("x-request-id"), cfg)
 		return nil
+	}
+	if c != nil && c.Request != nil {
+		if failure := inferenceRejectionFailover(c.Request.Context(), c, account, sig.Status, resp.Header, payload, false); failure != nil {
+			return failure
+		}
 	}
 	if geminiResponseStatusCanFailover(sig.Status) {
 		setOpsUpstreamError(c, sig.Status, sanitizeUpstreamErrorMessage(sig.Message), s.getUpstreamErrorDetail(payload))
@@ -305,12 +313,15 @@ func (s *GeminiMessagesCompatService) markGeminiConvertedStreamFailure(c *gin.Co
 // is collected. A later error must therefore fail over before rendering or
 // storing a seemingly successful partial response.
 func (s *GeminiMessagesCompatService) geminiCollectedResponseFailover(ctx context.Context, c *gin.Context, account *Account, requestID string, sig geminiResponseSignal) *UpstreamFailoverError {
-	if sig.Kind != geminiSignalError || !geminiResponseStatusCanFailover(sig.Status) {
+	if sig.Kind != geminiSignalError {
 		return nil
 	}
 	body := []byte(sig.Detail)
 	if !gjson.ValidBytes(body) {
 		body, _ = json.Marshal(map[string]any{"error": map[string]any{"code": sig.Status, "message": sig.Message, "status": sig.Reason}})
+	}
+	if !geminiResponseStatusCanFailover(sig.Status) {
+		return inferenceRejectionFailover(ctx, c, account, sig.Status, http.Header{"X-Request-Id": {requestID}}, body, false)
 	}
 	if isGeminiBoundCacheUpstreamPassthrough(ctx, account, sig.Status) {
 		return s.boundCacheUpstreamPassthroughError(c, account, sig.Status, body, requestID)

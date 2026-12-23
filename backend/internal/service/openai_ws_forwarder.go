@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"strings"
 	"time"
 
@@ -179,7 +180,15 @@ func isOpenAIWSIngressTurnRetryable(err error) bool {
 	}
 }
 
-func openAIWSStreamEventShouldFailover(payload []byte) bool {
+func openAIWSStreamEventShouldFailover(ctx context.Context, payload []byte) bool {
+	if AccountRotationPreferred(ctx) {
+		if ctx.Err() != nil || inferencePolicyRefusal(http.StatusOK, payload) {
+			return false
+		}
+		if isInferenceStreamRejection(payload) {
+			return true
+		}
+	}
 	message := extractOpenAISSEErrorMessage(payload)
 	if eventType, _, _ := parseOpenAIWSEventEnvelope(payload); eventType == "response.failed" {
 		return openAIStreamFailedEventShouldFailover(payload, message)
