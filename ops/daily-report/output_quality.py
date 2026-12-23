@@ -36,6 +36,13 @@ def build(current, evidence=None):
         for field in ('request_id', 'client_request_id'):
             if usage.get(field):
                 index[bare(usage[field])].append(usage)
+    error_index = defaultdict(list)
+    for error in current.get('errors', []):
+        if not at(current['start']) <= at(error['created_at']) < at(current['end']):
+            continue
+        for field in ('request_id', 'client_request_id'):
+            if error.get(field):
+                error_index[bare(error[field])].append(error)
     account_states = {a['id']: a for a in evidence.get('account_states', [])}
     accounts = {a['id']: a for a in current.get('accounts', [])}
     groups = {g['id']: g.get('name', str(g['id'])) for g in current.get('groups', [])}
@@ -54,6 +61,18 @@ def build(current, evidence=None):
             uses = {u['id']: u for field in ('request_id', 'client_request_id')
                     for u in index.get(bare(raw.get(field)), [])
                     if u.get('account_id') == raw['account_id']}
+            source = 'usage'
+            if not uses:
+                failures = [u for field in ('request_id', 'client_request_id')
+                    for u in error_index.get(bare(raw.get(field)), [])
+                    if u.get('account_id') == raw['account_id']]
+                # Repeated error stages may describe one request, but conflicting
+                # key/model/group identities must not be resolved by timestamp.
+                scopes={(u.get('api_key_id'),u.get('requested_model') or u.get('model'),u.get('group_id')) for u in failures}
+                if len(scopes)==1:
+                    usage=sorted(failures,key=lambda u:(u['created_at'],str(u['id'])))[-1]
+                    uses={'error:'+str(usage['id']):usage}
+                    source='error'
             if len(uses) != 1:
                 unmatched += 1
                 continue
@@ -63,10 +82,12 @@ def build(current, evidence=None):
             confirmed = raw.get('first_text_delta_is_whitespace') is True
             candidate = confirmed or (text_bytes == 1 and lines >= 25 and
                 raw.get('first_semantic_event_type') in SEMANTIC_PREAMBLE)
-            key = (usage.get('api_key_id'), bare(usage.get('request_id')) or usage['id'])
+            request_id = usage.get('client_request_id') if source=='error' and usage.get('client_request_id') else usage.get('request_id')
+            key = (usage.get('api_key_id'), bare(request_id) or (source,usage['id']))
             row = {'account_id': raw['account_id'], 'model': usage.get('requested_model') or usage['model'],
                 'group_id': usage.get('group_id'), 'group': groups.get(usage.get('group_id')),
-                'request_id': usage.get('request_id'), 'usage_id': usage['id'], 'at': raw['at'],
+                'request_id': request_id, 'usage_id': usage['id'] if source=='usage' else None,
+                'error_id': usage['id'] if source=='error' else None, 'at': raw['at'],
                 'candidate': candidate, 'confirmed_whitespace': confirmed,
                 'first_text_delta_bytes': text_bytes, 'preamble_pending_lines': lines,
                 'first_semantic_event_type': raw.get('first_semantic_event_type')}

@@ -108,6 +108,16 @@ class OutputQualityTests(unittest.TestCase):
         self.assertEqual(r['candidate_requests'],6)
         self.assertFalse(r['issues'][0]['state_at_read']['schedulable'])
 
+    def test_exact_failed_requests_without_usage_are_not_dropped(self):
+        c,e=self.fixture(6)
+        c['errors']=[dict(u,client_request_id=u['request_id']) for u in c['usage']]
+        c['usage']=[]
+        r=output_quality.build(c,e)
+        self.assertEqual(r['candidate_requests'],6)
+        self.assertEqual(len(r['issues']),1)
+        self.assertIsNone(r['request_evidence'][0]['usage_id'])
+        self.assertIsNotNone(r['request_evidence'][0]['error_id'])
+
     def test_wrong_window_never_healthy(self):
         c,e=self.fixture();e['window']['end']='2026-12-18T24:00:00+08:00'
         r=output_quality.build(c,e);self.assertEqual(r['status'],'unavailable');self.assertFalse(r['issues'])
