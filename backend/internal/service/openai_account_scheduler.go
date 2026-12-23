@@ -106,6 +106,7 @@ type OpenAIAccountScheduleRequest struct {
 }
 
 type OpenAIAccountScheduleDecision struct {
+	stickySkip          string
 	Layer               string
 	StickyPreviousHit   bool
 	StickySessionHit    bool
@@ -511,6 +512,9 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	preferSession := !req.StickyWeighted || (stickyState(ctx) != nil && req.StickyAccountID > 0)
 	if req.FirstTokenPriority {
 		preferSession = s.canPreferSession(ctx, req)
+		if !preferSession && req.StickyAccountID > 0 {
+			decision.stickySkip = "duration_gate"
+		}
 	}
 	if preferSession {
 		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
@@ -525,6 +529,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			return selection, decision, nil
 		}
 		if escapedSticky {
+			decision.stickySkip = "health_or_capacity"
 			req.PreserveStickyBinding = true
 			escapedStickyAccountID = req.StickyAccountID
 		}
@@ -2572,6 +2577,18 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerForGroupSwitch(
 			selected, decision, selectErr = s.selectAccountWithSchedulerBySize(selectCtx, groupID, previousResponseID, sessionHash, requestedModel, exclusions, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 			return selected, selectErr
 		})
+	if err == nil && selection != nil && selection.Account != nil && stickyState(ctx) != nil && sessionHash != "" {
+		var selected int64
+		if decision.Layer == openAIAccountScheduleLayerLoadBalance && !decision.StickyPreviousHit &&
+			(strings.TrimSpace(previousResponseID) == "" || previousResponseCanMove) && requiredImageCapability == "" &&
+			!openAIImageSizeRoutingUsesPreference(ctx) && !preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+			selected = selection.Account.ID
+		}
+		initial := noteStickyCandidate(ctx, groupID, s.openAISessionCacheKey(sessionHash), selected)
+		if trace := OpenAILatencyTraceFromContext(ctx); trace != nil {
+			trace.noteStickySelection(initial, decision.Layer, decision.stickySkip)
+		}
+	}
 	return selection, decision, err
 }
 

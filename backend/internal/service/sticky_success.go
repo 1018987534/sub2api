@@ -19,6 +19,7 @@ type stickyScope struct {
 }
 type stickyObservation struct {
 	initial     int64
+	selected    int64
 	replaceable bool
 }
 type stickySuccessState struct {
@@ -52,6 +53,25 @@ func observeSticky(ctx context.Context, groupID *int64, key string, id int64) {
 	}
 }
 
+// noteStickyCandidate ties a subsequent real failure to the latest ordinary
+// selection, never to the full exclusion set. A protected selection supplies 0.
+func noteStickyCandidate(ctx context.Context, groupID *int64, key string, selected int64) int64 {
+	state := stickyState(ctx)
+	if state == nil || key == "" {
+		return 0
+	}
+	scope := stickyScope{derefGroupID(groupID), key}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	entry, seen := state.routes[scope]
+	if !seen || entry.initial <= 0 {
+		return 0
+	}
+	entry.selected = selected
+	state.routes[scope] = entry
+	return entry.initial
+}
+
 // Only the account observed at the start of this request can be displaced.
 // Never widen the CAS to every ID the scheduler happened to exclude.
 func markStickyReplaceable(ctx context.Context, groupID *int64, key string, id int64) {
@@ -81,8 +101,22 @@ func (s *GatewayService) RecordStickyFailover(ctx context.Context, groupID *int6
 }
 
 func recordStickyFailover(ctx context.Context, groupID *int64, key string, id int64, failure *UpstreamFailoverError) {
-	if failure.ShouldReportAccountScheduleFailure() && failure.ShouldRetryNextAccount() {
-		markStickyReplaceable(ctx, groupID, key, id)
+	if !failure.ShouldReportAccountScheduleFailure() || !failure.ShouldRetryNextAccount() {
+		return
+	}
+	state := stickyState(ctx)
+	if state == nil || id <= 0 {
+		return
+	}
+	scope := stickyScope{derefGroupID(groupID), key}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	entry := state.routes[scope]
+	if entry.initial > 0 && (id == entry.initial || id == entry.selected) {
+		// A real forward failure can authorize replacing the original route even
+		// when the scheduler had already escaped that owner before trying id.
+		entry.replaceable = true
+		state.routes[scope] = entry
 	}
 }
 

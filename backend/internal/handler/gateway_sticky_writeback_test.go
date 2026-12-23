@@ -198,6 +198,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
 			{
+				name: "skipped third owner followed by real failover", bound: 9455, failover: true, profitGate: true,
+				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
+			}, {
 				name: "bound failover without profit gate", bound: 9401, failover: true,
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			}, {
@@ -239,9 +242,11 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				}
 				account := newAccount(9401, 0, true)
 				other := newAccount(9499, 1, tt.failover)
-				// third is only bound by the other request; it only has to resolve
-				// as a known account.
+				// A known third owner is ineligible for this request's margin.
 				third := newAccount(9455, 2, true)
+				if tt.bound == third.ID {
+					*third.RateMultiplier = 1
+				}
 				servedID := account.ID
 				if tt.failover {
 					servedID = other.ID

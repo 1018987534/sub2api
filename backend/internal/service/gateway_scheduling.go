@@ -129,10 +129,17 @@ func (s *GatewayService) selectAccountForModelWithExclusions(ctx context.Context
 // metadataUserID: 用于客户端亲和调度，从中提取客户端 ID
 // sub2apiUserID: 系统用户 ID，用于二维亲和调度
 func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {
-	return selectWithGroupSwitchPreference(ctx, s.cache, groupID, "gateway:"+sessionHash, excludedIDs, sessionHash != "",
+	selection, err := selectWithGroupSwitchPreference(ctx, s.cache, groupID, "gateway:"+sessionHash, excludedIDs, sessionHash != "",
 		func(selectCtx context.Context, exclusions map[int64]struct{}) (*AccountSelectionResult, error) {
 			return s.selectAccountWithLoadAwareness(selectCtx, groupID, sessionHash, requestedModel, exclusions, metadataUserID, sub2apiUserID)
 		})
+	if err == nil && selection != nil && selection.Account != nil && sessionHash != "" && stickyState(ctx) != nil {
+		if selection.EffectiveGroup != nil {
+			groupID = &selection.EffectiveGroup.ID
+		}
+		noteStickyCandidate(ctx, groupID, "gateway:"+sessionHash, selection.Account.ID)
+	}
+	return selection, err
 }
 
 func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, metadataUserID string, sub2apiUserID int64) (*AccountSelectionResult, error) {

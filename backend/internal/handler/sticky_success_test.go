@@ -23,6 +23,16 @@ import (
 // Keep the session, not the turn, stable. Check every outbound attempt, not just
 // the billed account or a cache read immediately after failover.
 func TestStickySuccessAcrossRequests(t *testing.T) {
+	testStickySuccessAcrossRequests(t, 1)
+}
+
+// C is the cached owner but is not in this request's eligible pool. The first
+// actual attempt is A; exercise the real Redis compare-and-bind implementation.
+func TestStickySuccessSkippedOwnerAcrossRequests(t *testing.T) {
+	testStickySuccessAcrossRequests(t, 3)
+}
+
+func testStickySuccessAcrossRequests(t *testing.T, owner int64) {
 	for _, endpoint := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages"} {
 		t.Run(endpoint, func(t *testing.T) {
 			server := miniredis.RunT(t)
@@ -32,7 +42,7 @@ func TestStickySuccessAcrossRequests(t *testing.T) {
 			ctx := context.Background()
 			const session = "stable-success-session"
 			key := "openai:" + service.DeriveSessionHashFromSeed(session)
-			require.NoError(t, cache.SetSessionAccountID(ctx, 3135, key, 1, time.Hour))
+			require.NoError(t, cache.SetSessionAccountID(ctx, 3135, key, owner, time.Hour))
 			upstream := &stickySuccessSequenceUpstream{}
 			rate := 0.1
 			accounts := make([]service.Account, 2)
@@ -48,7 +58,11 @@ func TestStickySuccessAcrossRequests(t *testing.T) {
 				h.maxAccountSwitches = 2
 				c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
 				c.Request.URL.Path = endpoint
-				c.Request.Header.Set("session_id", session)
+				if owner == 1 {
+					c.Request.Header.Set("session_id", session)
+				} else {
+					c.Request.Header.Set("session-id", session)
+				}
 				v, _ := c.Get(string(middleware2.ContextKeyAPIKey))
 				g := v.(*service.APIKey).Group
 				g.Hydrated, g.Status, g.SubscriptionType = true, service.StatusActive, service.SubscriptionTypeStandard

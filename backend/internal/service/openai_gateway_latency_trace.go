@@ -61,7 +61,10 @@ type openAILatencyAttempt struct {
 // It is intentionally request-scoped so account failover attempts can be
 // distinguished without changing the HTTPUpstream interface.
 type OpenAILatencyTrace struct {
-	mu sync.Mutex
+	initialStickyOwner   int64
+	initialScheduleLayer string
+	initialStickySkip    string
+	mu                   sync.Mutex
 
 	requestStart time.Time
 	bodyBytes    int
@@ -221,6 +224,19 @@ func (t *OpenAILatencyTrace) MarkEdgeRouting(waitMs int64, source string) {
 	}
 	t.edgeRoutingSource = strings.TrimSpace(source)
 	t.mu.Unlock()
+}
+
+// Keep only the route that reached the first forward. Rejected preflight
+// candidates can be superseded, but a retry must not rewrite this evidence.
+// No session identifiers, request bodies or headers are recorded here.
+func (t *OpenAILatencyTrace) noteStickySelection(owner int64, layer, skip string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.attemptCount == 0 {
+		t.initialStickyOwner = owner
+		t.initialScheduleLayer = layer
+		t.initialStickySkip = skip
+	}
 }
 
 func (t *OpenAILatencyTrace) BeginAttempt(accountID int64, bodyBytes int, startedAt time.Time) {
@@ -445,6 +461,7 @@ func (t *OpenAILatencyTrace) LogIfSlow(ctx context.Context, threshold time.Durat
 	initialAccountSlotLatencyMs := t.initialAccountSlotLatencyMs
 	edgeRoutingWaitMs := t.edgeRoutingWaitMs
 	edgeRoutingSource := t.edgeRoutingSource
+	owner, layer, skip := t.initialStickyOwner, t.initialScheduleLayer, t.initialStickySkip
 	attemptCount := t.attemptCount
 	hasCurrentAttempt := t.attempt != nil
 	var attempt openAILatencyAttempt
@@ -603,6 +620,9 @@ func (t *OpenAILatencyTrace) LogIfSlow(ctx context.Context, threshold time.Durat
 		zap.String("first_sse_event_type", attempt.firstSSEEventType),
 		zap.String("first_semantic_event_type", attempt.firstSemanticEventType),
 		zap.String("upstream_request_id", strings.TrimSpace(upstreamRequestID)),
+	}
+	if hasCurrentAttempt && layer != "" {
+		fields = append(fields, zap.Int64("sticky_initial_account_id", owner), zap.String("first_schedule_layer", layer), zap.String("first_sticky_skip", skip))
 	}
 	if len(attempts) > 1 {
 		fields = append(fields, zap.Any("attempt_summaries", openAILatencyAttemptSummaries(attempts)))
