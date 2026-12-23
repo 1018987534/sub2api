@@ -426,12 +426,14 @@ def render(report):
     body += '<p><strong>空格/空白前缀专项：</strong>每账号/精确型号跨组合计≤5条仅观察，不列问题；超过5条才列待核特征。该门槛不影响实际终态失败、价格或费用检查。</p>'
     if quality.get('status') in ('collected', 'partial'):
         body += '<p>首刷遥测样本' + str(quality['sampled_requests']) + '个，单字节前缀候选' + str(quality['candidate_requests']) + '个，明确空白内容证据' + str(quality['confirmed_whitespace_requests']) + '个；后者为0不代表已证明没有空格。</p>'
+        if quality.get('checked_at'):
+            body += '<p>账号字段与遥测读取开始时间：' + escape(beijing_time(quality['checked_at'])) + '（北京时间）；schedulable字段不等于完整有效调度资格或已发生实际调度，不据此操作已停账号。</p>'
         if quality.get('issues'):
             body += table(['账号', '精确型号 / 分组命中', '特征命中 / 遥测样本', '已确认空白', '判断'],
                 [[r.get('account') or r['account_id'], r['model'] + '\n' + '、'.join(g + ' ' + str(n) for g,n in r['groups'].items()),
                   str(r['candidate_requests']) + ' / ' + str(r['samples']), r['confirmed_whitespace_requests'],
                   ('读取时已停用/不可调度，仅列窗口内历史命中；' if (r.get('state_at_read') or {}).get('schedulable') is False else
-                   '当前调度状态未核实；' if not r.get('state_at_read') else '读取时状态已留档；') +
+                   '当前调度状态未核实；' if not r.get('state_at_read') else '读取时调度标志true，不证明实际调度；') +
                   '内容证据不足时仅为候选，不等于实际拆组率'] for r in quality['issues']])
         else:
             body += '<p>已取得的遥测样本中，没有单账号/型号超过5条的空白前缀候选；不是全请求正常证明。</p>'
