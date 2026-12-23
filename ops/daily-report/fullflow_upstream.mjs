@@ -81,6 +81,13 @@ async function main(input) {
             if(typeof k.key==='string'&&k.key.length>10&&!k.key.includes('*'))keys.push({...base,key_id:k.id,key_sha256:hash(k.key),group_id:k.group_id});}
           if(seen>=total)break;if(!d.items.length||page===1000)throw new Error('KEY_PAGE_INCOMPLETE');
         }
+        // Key ownership is independently completed before optional slow asset,
+        // ledger and bill-detail reads. A later timeout must not erase identity.
+        if(input.identity_only){
+          checks.push({...base,status:'checked',session_action:ready.action,key_count:seen,
+            observed_at:new Date().toISOString(),identity_only:true});
+          continue;
+        }
         if(!origins.has(source.origin)){try{origins.set(source.origin,discoverReadEndpoints(source.origin));}catch{origins.set(source.origin,{assets:[],ledger_endpoints:[],credit_endpoints:[],discovery_error:'PUBLIC_ASSET_DISCOVERY_FAILED'});}}
         const capability=origins.get(source.origin),ledgers=[],credits=[],reads=[];
         const ownAdminLedger=Number.isSafeInteger(me.id)&&capability.admin_only_ledger_endpoints?.includes('/admin/users/:id/balance-history')

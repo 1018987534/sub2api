@@ -197,6 +197,30 @@ class FollowthroughTests(unittest.TestCase):
         self.assertEqual(d['accounts'],metadata['accounts'])
         self.assertEqual(d['log_coverage']['status'],'unavailable')
 
+    def test_optional_upstream_detail_timeout_preserves_independent_key_identity(self):
+        host={'accounts':[{'account_id':7,'origin':'https://a.example','key_sha256':'private-hash'}],
+              'database':{'upstream_request_ids':0},'log_coverage':{'status':'collected'},'traces':[]}
+        upstream={'keys':[{'origin':'https://a.example','account_ref':'ref','key_id':88,
+                          'key_sha256':'private-hash'}],'checks':[],'refreshed':[]}
+        modes=[]
+        def read(command,payload,**kwargs):
+            request=json.loads(payload);modes.append(request.get('identity_only',False))
+            if request.get('identity_only'):return upstream
+            raise RuntimeError('DETAIL_TIMEOUT_FIXTURE')
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with patch.dict(os.environ,{'SUB2API_BILLING_PRIVATE_ROOT':str(root/'private')}), \
+                 patch.object(f,'collect_host',return_value=host),patch.object(f,'run_json',side_effect=read):
+                result=f.complete_followthrough(project=root,current=context(),bills=envelope(),result={},
+                    skills=root,ssh='unused',output=root/'out',live=True)
+            self.assertEqual(modes,[True,False])
+            self.assertEqual(result['identity']['verified_used_records'],1)
+            self.assertEqual(result['execution_status'],'completed_with_stage_errors')
+            self.assertTrue(any(x['phase']=='upstream_key_identity' and x['status']=='collected' for x in result['stages']))
+            for data in (root/'out').glob('*.json'):
+                self.assertNotIn('private-hash',data.read_text())
+            self.assertEqual(len(list((root/'private').glob('*-upstream-identity-stage.json'))),1)
+
     def test_identity_transport_has_full_snapshot_budget_but_trace_remains_bounded(self):
         metadata={'accounts':[{'account_id':7}], 'database':{'upstream_request_ids':0}}
         with patch.object(f,'run_json',return_value=metadata) as stage:

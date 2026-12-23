@@ -496,9 +496,20 @@ def complete_followthrough(*, project, current, bills, result, skills, ssh, outp
         try:
             upstream=stage_cached(upstream_cache)
             if upstream is None:
-                upstream=run_json(['node',str(HERE/'fullflow_upstream.mjs')],dump({'skills':str(skills),
+                request={'skills':str(skills),
                     'providers':[{k:p.get(k) for k in ('origin','account_ref','status','adapter')} for p in bills['providers']],
-                    'start':current['start'],'end':current['end'],'discrepancy_sources':sources}))
+                    'start':current['start'],'end':current['end'],'discrepancy_sources':sources}
+                identity_cache=private_root/(upstream_key+'-upstream-identity-stage.json')
+                upstream=stage_cached(identity_cache)
+                if upstream is None:
+                    upstream=run_json(['node',str(HERE/'fullflow_upstream.mjs')],
+                        dump({**request,'identity_only':True}))
+                    stage_save(identity_cache,upstream)
+                stages.append({'phase':'upstream_key_identity','status':'collected'})
+                # Assignment happens only after the optional detail call succeeds.
+                # On error the independently verified identity remains available.
+                details=run_json(['node',str(HERE/'fullflow_upstream.mjs')],dump(request))
+                upstream=details
                 stage_save(upstream_cache,upstream)
             stages.append({'phase':'upstream_keys_balances_and_bill_details','status':'collected'})
         except (RuntimeError,subprocess.TimeoutExpired,ValueError) as e:
