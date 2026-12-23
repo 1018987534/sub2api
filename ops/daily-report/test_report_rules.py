@@ -116,7 +116,7 @@ class OutputQualityTests(unittest.TestCase):
         c,e=self.fixture(2);e['rows'][0]['at']=c['end'];e['rows'][1]['request_id']='unknown'
         r=output_quality.build(c,e);self.assertEqual(r['sampled_requests'],0);self.assertEqual(r['unmatched_telemetry_rows'],1)
 
-    def test_read_query_has_fixed_time_chunks_and_no_customer_text_export(self):
+    def test_read_query_uses_exact_logger_index_fixed_window_and_no_customer_text_export(self):
         queries=[]
         def sql(q):
             queries.append(q)
@@ -124,7 +124,10 @@ class OutputQualityTests(unittest.TestCase):
         c,_=self.fixture();params={k:c[k] for k in ('date','start','end')}
         result=fullflow_remote.collect_output_quality(sql,params,'9')
         self.assertEqual(result['status'],'unavailable')
-        self.assertEqual(sum('FROM ops_system_logs WHERE' in q for q in queries),40)
+        telemetry=[q for q in queries if 'FROM ops_system_logs WHERE' in q]
+        self.assertEqual(len(telemetry),1)
+        self.assertIn("component='service.openai_gateway.latency_trace'",telemetry[0])
+        self.assertIn(c['start'],telemetry[0]);self.assertIn(c['end'],telemetry[0])
         self.assertTrue(all('response_body' not in q and 'extra::text' not in q for q in queries))
 
 

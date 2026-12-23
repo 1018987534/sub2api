@@ -94,7 +94,10 @@ def collect_output_quality(sql, params, scope):
             result['status']='partial'
             result['errors'].append({'reason':'OUTPUT_QUALITY_SCAN_TIME_LIMIT','seconds_limit':240})
             break
-        boundary = min(cursor + timedelta(minutes=30), stop)
+        # This exact logger and its (component, created_at) index were verified
+        # read-only on production. Scan its fixed window once, rather than
+        # repeating broad JSON/OR scans over every other component forty times.
+        boundary = stop
         print(json.dumps({'audit_trace_progress':'output_quality_chunk','name':cursor.isoformat(),
             'events':len(result['rows']),'seconds':round(time.monotonic()-began,2)}),file=sys.stderr,flush=True)
         fields = ("'first_text_delta_bytes',extra->'first_text_delta_bytes',"
@@ -105,7 +108,7 @@ def collect_output_quality(sql, params, scope):
         query = ("SELECT json_build_object('request_id',request_id,'client_request_id',client_request_id,"
             "'account_id',coalesce(account_id,CASE WHEN extra->>'account_id_from_attempt' ~ '^[0-9]+$' "
             "THEN (extra->>'account_id_from_attempt')::bigint END),'at',created_at," + fields +
-            ") FROM ops_system_logs WHERE created_at>='" + cursor.isoformat() + "' AND created_at<'" +
+            ") FROM ops_system_logs WHERE component='service.openai_gateway.latency_trace' AND created_at>='" + cursor.isoformat() + "' AND created_at<'" +
             boundary.isoformat() + "' AND extra ? 'first_text_delta_bytes' AND "
             "(account_id IN (" + scope + ") OR extra->>'account_id_from_attempt' IN (" +
             ','.join("'" + value + "'" for value in scope.split(',')) + ")) LIMIT " + str(250001-count) + ';')
@@ -129,6 +132,7 @@ def collect_output_quality(sql, params, scope):
         cursor = boundary
     result['covered_until']=cursor.isoformat()
     result['indexed_rows'] = len(result['rows'])
+    result['collection_seconds']=round(time.monotonic()-began,2)
     if not result['rows'] and result['status'] == 'collected':
         result.update(status='unavailable', reason='no_matching_first_flush_telemetry')
     return result
