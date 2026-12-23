@@ -1398,6 +1398,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		if err == nil && openAIForwardSucceededForScheduling(result) {
 			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
+			h.gatewayService.RecordIntelligenceSuccess(c.Request.Context(), apiKey, reqModel, "responses", sessionHash, account.ID, result)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
@@ -2093,6 +2094,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		}
 		if err == nil && openAIForwardSucceededForScheduling(result) {
 			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
+			h.gatewayService.RecordIntelligenceSuccess(c.Request.Context(), apiKey, reqModel, "messages", sessionHash, account.ID, result)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
@@ -4092,6 +4094,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				if turnErr == nil && openAIForwardSucceededForScheduling(result) {
 					h.commitStickySuccess(ctx, apiKey.GroupID, sessionHash, account.ID, result, reqLog)
+					h.gatewayService.RecordIntelligenceSuccess(ctx, apiKey, turnRequestedModel, "responses", sessionHash, account.ID, result)
 					h.gatewayService.ClearOpenAIRequestFailures(ctx, requestFailoverKey)
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.FirstTokenMs)

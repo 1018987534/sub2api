@@ -596,6 +596,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		if err == nil && openAIForwardSucceededForScheduling(result) {
 			h.commitStickySuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, result, reqLog)
+			h.gatewayService.RecordIntelligenceSuccess(c.Request.Context(), apiKey, reqModel, "chat_completions", sessionHash, account.ID, result)
 			h.gatewayService.ClearOpenAIRequestFailures(c.Request.Context(), requestFailoverKey)
 		}
 		if result != nil {
