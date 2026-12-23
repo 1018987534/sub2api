@@ -161,6 +161,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 			if failoverErr := s.handleVertexServiceAccountNotFound(ctx, c, account, err); failoverErr != nil {
 				return nil, failoverErr
 			}
+			if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+				return nil, failure
+			}
 			return nil, s.writeGeminiOpenAIError(c, opts.protocol, http.StatusBadGateway, "upstream_error", err.Error())
 		}
 		requestIDHeader = idHeader
@@ -240,6 +243,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
+		if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false); failure != nil {
+			return nil, failure
+		}
 		policy := ErrorPolicyNone
 		if s.rateLimitService != nil {
 			policy = s.finalErrorPolicy(ctx, account, resp.StatusCode, respBody, mappedModel, checkedPolicy)

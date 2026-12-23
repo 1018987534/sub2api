@@ -278,6 +278,12 @@ func (s *OpenAIGatewayService) SelectAccountForTokenCount(
 	requiredCapability OpenAIEndpointCapability,
 	platform string,
 ) (*Account, error) {
+	return s.SelectAccountForTokenCountWithExclusions(ctx, groupID, sessionHash, requestedModel, requiredCapability, platform, nil)
+}
+
+// SelectAccountForTokenCountWithExclusions preserves token-count eligibility
+// and skips accounts already tried by this request.
+func (s *OpenAIGatewayService) SelectAccountForTokenCountWithExclusions(ctx context.Context, groupID *int64, sessionHash, requestedModel string, requiredCapability OpenAIEndpointCapability, platform string, excluded map[int64]struct{}) (*Account, error) {
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	return s.selectAccountForModelWithExclusions(
@@ -286,7 +292,7 @@ func (s *OpenAIGatewayService) SelectAccountForTokenCount(
 		platform,
 		sessionHash,
 		requestedModel,
-		nil,
+		excluded,
 		false,
 		0,
 		requiredCapability,

@@ -345,6 +345,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	// Get access token
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, err
 	}
 
@@ -434,7 +437,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// 透传模式默认保持原样代理；容量错误以及 API-key 上游的瞬时
 			// 5xx 应先触发多账号 failover，且此时尚未写入下游响应。
 			// probeBody 已在上方任务探测时读取过一次，直接复用避免重复读取。
-			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody) {
+			if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, probeBody, true); failure != nil {
+				return nil, failure
+			}
+			if shouldRotatePassthrough(ctx, account, resp.StatusCode, probeBody) {
 				return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
 			return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
@@ -468,7 +474,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
 					_ = resp.Body.Close()
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody) {
+					if failure := inferenceRejectionFailover(ctx, c, account, compactResp.StatusCode, compactResp.Header, compactBody, true); failure != nil {
+						return nil, failure
+					}
+					if shouldRotatePassthrough(ctx, account, compactResp.StatusCode, compactBody) {
 						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 					}
 					return nil, s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
@@ -494,7 +503,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
 					_ = resp.Body.Close()
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody) {
+					if failure := inferenceRejectionFailover(ctx, c, account, compactResp.StatusCode, compactResp.Header, compactBody, true); failure != nil {
+						return nil, failure
+					}
+					if shouldRotatePassthrough(ctx, account, compactResp.StatusCode, compactBody) {
 						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 					}
 					return nil, s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
@@ -576,13 +588,13 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		if baseURL != "" {
 			validatedURL, err := s.validateUpstreamBaseURL(baseURL)
 			if err != nil {
-				return nil, err
+				return nil, inferenceAccountPreparationError(ctx, err)
 			}
 			targetURL = buildOpenAIResponsesURLForPlatform(account.Platform, validatedURL)
 		} else if account.IsMultiProtocolAPIKey() {
 			// 多协议网关缺 base 时必须显式失败：targetURL 初值即官方域名，
 			// 回落它会把第三方 key 明文发到 api.openai.com。
-			return nil, fmt.Errorf("account %d has no openai responses base url", account.ID)
+			return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("account %d has no openai responses base url", account.ID))
 		}
 	}
 	targetURL = appendOpenAIResponsesRequestPathSuffix(targetURL, openAIResponsesRequestPathSuffix(c))
@@ -631,7 +643,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	req.Header.Del("x-goog-api-key")
 	authHeaders, err := s.buildOpenAIAuthenticationHeaders(ctx, account, token)
 	if err != nil {
-		return nil, fmt.Errorf("build openai authentication headers: %w", err)
+		return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("build openai authentication headers: %w", err))
 	}
 	for key, values := range authHeaders {
 		for _, value := range values {
@@ -648,7 +660,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		promptCacheKey := strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String())
 		req.Host = "chatgpt.com"
 		if err := resolveAndSetOpenAIChatGPTAccountHeaders(ctx, s.accountRepo, req.Header, account); err != nil {
-			return nil, fmt.Errorf("resolve chatgpt account headers: %w", err)
+			return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("resolve chatgpt account headers: %w", err))
 		}
 		apiKeyID := getAPIKeyIDFromContext(c)
 		// 先保存客户端原始值，再做 compact 补充，避免后续统一隔离时读到已处理的值。
@@ -760,6 +772,20 @@ func stripOpenAILegacyResponsesBeta(headers http.Header) {
 	for _, value := range preserved {
 		headers.Add("OpenAI-Beta", value)
 	}
+}
+
+// A scheduled request can switch credentials even when fixed-account
+// passthrough would normally return the upstream status to its caller.
+func shouldRotatePassthrough(ctx context.Context, account *Account, status int, body []byte) bool {
+	if AccountRotationPreferred(ctx) {
+		if ctx.Err() != nil || inferencePolicyRefusal(status, body) {
+			return false
+		}
+		if retryableInferenceStatus(status) || isOpenAITransientProcessingError(status, "", body) {
+			return !isClaudeSafeguardForAccount(account, status, body) && !isOpenAIContextWindowError("", body)
+		}
+	}
+	return shouldFailoverOpenAIPassthroughResponse(account, status, body)
 }
 
 func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, responseBody []byte) bool {
@@ -2250,6 +2276,10 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 		s.recordOpenAIStreamUpstreamError(c, account, passthrough, upstreamRequestID, "failover", payload, capabilityMessage)
 		return newOpenAIResponsesToolsUnsupportedFailover(capabilityMessage, payload, headers)
 	}
+	if isInferenceStreamRejection(payload) {
+		s.recordOpenAIStreamUpstreamError(c, account, passthrough, upstreamRequestID, "failover", payload, message)
+		return newInferenceCompatibilityFailure(inferenceStreamRejectionStatus(payload), headers, payload)
+	}
 	statusCode, shouldDisable := s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payload, message, headers, canonicalModel)
 	// 流内 failed 事件承载于 HTTP 200；使用事件的语义状态更新账号健康，
 	// 再由 failover 引擎按 StatusCode/RetryableOnSameAccount 决定恢复策略。
@@ -2329,10 +2359,7 @@ func (s *OpenAIGatewayService) nonStreamingTerminalFailureFailover(
 	if account == nil || IsResponseCommitted(c) {
 		return nil
 	}
-	shouldFailover := openAIStreamFailedEventShouldFailover(payload, message)
-	if terminalType == "error" {
-		shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
-	}
+	shouldFailover := shouldRotateOpenAIEvent(c, payload, message, terminalType == "error")
 	if !shouldFailover {
 		return nil
 	}
@@ -2652,11 +2679,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				if !outputStarted {
 					shouldFailover := false
 					if !cyberHit {
-						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
-						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
-						}
+						shouldFailover = shouldRotateOpenAIEvent(c, dataBytes, failedMessage, eventType == "error")
 					}
 					if shouldFailover {
 						return resultWithUsage(),
@@ -2859,7 +2882,18 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 ) (*openaiNonStreamingResultPassthrough, error) {
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		if canRotateBufferedFailure(c) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
+			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
+		}
 		return nil, err
+	}
+	if !bodyHasSSEFraming(body) && canRotateBufferedFailure(c) {
+		if !gjson.ValidBytes(body) {
+			return nil, newOpenAIRawStreamTruncatedFailoverError(c, account, resp.Header.Get("x-request-id"), ErrOpenAIUpstreamStreamTruncated)
+		}
+		if failure := s.preoutputJSONFailure(c, account, resp, body, true); failure != nil {
+			return nil, failure
+		}
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {

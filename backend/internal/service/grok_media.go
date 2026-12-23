@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -682,7 +683,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	targetURL, err := buildGrokMediaURL(account, s.cfg, endpoint, requestID)
 	if err != nil {
-		return nil, err
+		return nil, inferenceAccountPreparationError(ctx, err)
 	}
 
 	body, contentType, err = prepareGrokMediaForwardBody(endpoint, body, contentType)
@@ -756,10 +757,22 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 
 	s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, requestModel), account, resp.Header, resp.StatusCode)
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	imageRequest := endpoint == GrokMediaEndpointImagesGenerations || endpoint == GrokMediaEndpointImagesEdits
 	if err != nil {
+		if imageRequest && canRotateBufferedFailure(c) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
+			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+		}
 		return nil, err
 	}
-	if endpoint == GrokMediaEndpointImagesGenerations || endpoint == GrokMediaEndpointImagesEdits {
+	if imageRequest {
+		if canRotateBufferedFailure(c) && (isGrokContentPolicyRejection(http.StatusForbidden, respBody) || inferencePolicyRefusal(http.StatusOK, respBody)) {
+			MarkResponseCommitted(c)
+			writeGrokMediaErrorResponse(c, http.StatusForbidden, "invalid_request_error", "This request could not be processed under the content policy.", "")
+			return nil, errors.New("image content policy rejection")
+		}
+		if failure := s.preoutputJSONFailure(c, account, resp, respBody, false); failure != nil {
+			return nil, failure
+		}
 		if countOpenAIResponseImageOutputsFromJSONBytes(respBody) <= 0 {
 			setOpsUpstreamError(c, http.StatusBadGateway, "xAI upstream returned no image output", truncateString(string(respBody), 512))
 			return nil, &UpstreamFailoverError{
@@ -1313,6 +1326,9 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 	requestedModel string,
 ) (*OpenAIForwardResult, error) {
 	body := s.readUpstreamErrorBody(resp)
+	if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, body, false, requestedModel); failure != nil {
+		return nil, failure
+	}
 	// Reconcile readiness before configurable passthrough branches can return;
 	// otherwise a Grok 429 can remain schedulable.
 	s.handleGrokAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body)

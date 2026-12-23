@@ -101,7 +101,10 @@ func (s *GatewayService) RecordStickyFailover(ctx context.Context, groupID *int6
 }
 
 func recordStickyFailover(ctx context.Context, groupID *int64, key string, id int64, failure *UpstreamFailoverError) {
-	if !failure.ShouldReportAccountScheduleFailure() || !failure.ShouldRetryNextAccount() {
+	// An actual upstream rejection permits rebinding this conversation on
+	// success, even though it has no impact on global account health. Local
+	// capability checks and admission vetoes still cannot displace a binding.
+	if !failure.ShouldRetryNextAccount() || (!failure.ShouldReportAccountScheduleFailure() && !failure.IsInferenceRejection()) {
 		return
 	}
 	state := stickyState(ctx)

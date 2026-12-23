@@ -620,17 +620,28 @@ func (e *GeminiCachedContentMalformedResponseError) Unwrap() error {
 	return e.Err
 }
 
+// CreationFailover classifies explicit create rejections only. A successful
+// create with an unreadable body, or a reference to an existing cache, must
+// never create a second resource.
+func (e *GeminiCachedContentUpstreamError) CreationFailover(ctx context.Context) *UpstreamFailoverError {
+	if e == nil || ctx.Err() != nil || geminiCachedContentBoundFromContext(ctx) || e.NotFound() || inferencePolicyRefusal(e.StatusCode, e.Body) {
+		return nil
+	}
+	if e.RetryableOnOtherAccount() {
+		return &UpstreamFailoverError{StatusCode: e.StatusCode}
+	}
+	if AccountRotationPreferred(ctx) && inferenceCompatibilityRejection(e.StatusCode, e.Body) {
+		return newInferenceCompatibilityFailure(e.StatusCode, nil, e.Body)
+	}
+	return nil
+}
+
 // RetryableOnOtherAccount 判断创建失败是否值得换一个账号重试（账号凭据、配额或上游可用性问题）。
 func (e *GeminiCachedContentUpstreamError) RetryableOnOtherAccount() bool {
 	if e == nil {
 		return false
 	}
-	switch e.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-		return true
-	default:
-		return e.StatusCode >= 500
-	}
+	return retryableInferenceStatus(e.StatusCode)
 }
 
 // GeminiCachedContentService 管理显式缓存的上游资源与网关绑定。

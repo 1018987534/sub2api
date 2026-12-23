@@ -63,7 +63,7 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 	}
 	targetURL, err := buildGrokVoiceURL(account, s.cfg, endpoint)
 	if err != nil {
-		return nil, err
+		return nil, inferenceAccountPreparationError(ctx, err)
 	}
 	upstreamCtx, release := detachUpstreamContext(ctx)
 	defer release()
@@ -103,8 +103,22 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 		return s.handleGrokMediaErrorResponse(ctx, resp, c, account, resp.Header.Get("x-request-id"), endpoint)
 	}
 	data, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	replayable := baseEndpoint == "tts" || baseEndpoint == "stt"
 	if err != nil {
+		if replayable && canRotateBufferedFailure(c) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
+			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+		}
 		return nil, err
+	}
+	if replayable && canRotateBufferedFailure(c) {
+		if len(data) == 0 {
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Reason: "empty_voice_response"}
+		}
+		if strings.Contains(resp.Header.Get("Content-Type"), "json") {
+			if failure := s.preoutputJSONFailure(c, account, resp, data, false); failure != nil {
+				return nil, failure
+			}
+		}
 	}
 	writeGrokMediaResponse(c, resp, data, s.responseHeaderFilter)
 	audioUsage := estimateGrokVoiceAudioUsage(baseEndpoint, body, contentType, data, time.Since(started))

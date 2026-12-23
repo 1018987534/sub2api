@@ -207,7 +207,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	// Build and send upstream request via the shared CC pipeline
 	apiKey, targetURL, err := s.resolveCCFallbackTarget(account)
 	if err != nil {
-		return nil, err
+		return nil, inferenceAccountPreparationError(ctx, err)
 	}
 	if err := checkForwardModelPricing(ctx, account, originalModel, upstreamModel, billingModel); err != nil {
 		return nil, err

@@ -1374,7 +1374,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					terminateOnRelayedError = true
 				}
 			}
-			if (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(upstreamMessage) {
+			if (eventType == "error" || eventType == "response.failed") && openAIWSStreamEventShouldFailover(ctx, upstreamMessage) {
 				message := extractOpenAISSEErrorMessage(upstreamMessage)
 				if !wroteDownstream {
 					lease.MarkBroken()

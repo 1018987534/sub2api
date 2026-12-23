@@ -248,9 +248,9 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			var upErr *service.GeminiCachedContentUpstreamError
 			if errors.As(err, &upErr) {
 				reqLog.Info("gemini.cached_content.upstream_create_failed", zap.Int64("account_id", account.ID), zap.Int("status", upErr.StatusCode))
-				if upErr.RetryableOnOtherAccount() {
+				if failure := upErr.CreationFailover(c.Request.Context()); failure != nil {
 					lastUpstreamErr = upErr
-					rotation.RecordFailure(account.ID, &service.UpstreamFailoverError{StatusCode: upErr.StatusCode})
+					rotation.RecordFailure(account.ID, failure)
 					continue
 				}
 				h.writeGeminiCachedContentUpstreamError(c, upErr)

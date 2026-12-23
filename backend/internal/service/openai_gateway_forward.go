@@ -929,6 +929,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	// Get access token
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, err
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
@@ -1258,7 +1261,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// request before the first client byte. The same account is still healthy
 			// (the shared connection died), so replay once on a fresh connection
 			// instead of turning the incident into an account failure / 502.
-			if !account.IsOpenAI() && !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+			if !AccountRotationPreferred(ctx) && !account.IsOpenAI() && !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
 				connectionResetRetryUsed = true
@@ -1350,6 +1353,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				continue
 			}
+			if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false, originalModel, billingModel, upstreamModel); failure != nil {
+				return nil, failure
+			}
 			if !isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, originalModel, billingModel, upstreamModel) &&
 				s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 				upstreamDetail := ""
@@ -1415,7 +1421,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				// the same account; the reset is a transport incident, not an account
 				// failure, so no failover/health bookkeeping is involved.
 				var resetFailoverErr *UpstreamFailoverError
-				if !account.IsOpenAI() && !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
+				if !AccountRotationPreferred(ctx) && !account.IsOpenAI() && !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
 					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
 				) {
 					connectionResetRetryUsed = true
@@ -1441,6 +1447,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						_ = resp.Body.Close()
 					}
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
+					if failure := inferenceRejectionFailover(ctx, c, account, compactResp.StatusCode, compactResp.Header, compactBody, false); failure != nil {
+						return nil, failure
+					}
 					if s.shouldFailoverOpenAIUpstreamResponse(account, compactResp.StatusCode, signal.message, compactBody) {
 						appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 							ProxyID:            opsUpstreamProxyID(account),
@@ -1605,13 +1614,13 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 			if account.IsMultiProtocolAPIKey() {
 				// 多协议网关缺 base 时必须显式失败：回落官方域名会把第三方 key
 				// 明文发到 api.openai.com。
-				return nil, fmt.Errorf("account %d has no openai responses base url", account.ID)
+				return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("account %d has no openai responses base url", account.ID))
 			}
 			targetURL = openaiPlatformAPIURL
 		} else {
 			validatedURL, err := s.validateUpstreamBaseURL(baseURL)
 			if err != nil {
-				return nil, err
+				return nil, inferenceAccountPreparationError(ctx, err)
 			}
 			targetURL = buildOpenAIResponsesURLForPlatform(account.Platform, validatedURL)
 		}
@@ -1647,7 +1656,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	// assertion here; OAuth/PAT/API-key keep their existing Bearer behavior.
 	authHeaders, err := s.buildOpenAIAuthenticationHeaders(ctx, account, token)
 	if err != nil {
-		return nil, fmt.Errorf("build openai authentication headers: %w", err)
+		return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("build openai authentication headers: %w", err))
 	}
 	for key, values := range authHeaders {
 		for _, value := range values {
@@ -1660,7 +1669,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		// Required: set Host for ChatGPT API (must use req.Host, not Header.Set)
 		req.Host = "chatgpt.com"
 		if err := resolveAndSetOpenAIChatGPTAccountHeaders(ctx, s.accountRepo, req.Header, account); err != nil {
-			return nil, fmt.Errorf("resolve chatgpt account headers: %w", err)
+			return nil, inferenceAccountPreparationError(ctx, fmt.Errorf("resolve chatgpt account headers: %w", err))
 		}
 	}
 

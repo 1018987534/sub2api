@@ -196,6 +196,9 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 	var checkedPolicy *ErrorPolicyResult
 	finalErrorHandled := false
 	maxAttempts := s.geminiMaxAttemptsPerAccount()
+	if AccountRotationPreferred(ctx) {
+		maxAttempts = 1
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		finalErrorHandled = false
 		upstreamReq, idHeader, err := buildReq(ctx)
@@ -205,6 +208,9 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 			}
 			if failoverErr := s.handleVertexServiceAccountNotFound(ctx, c, account, err); failoverErr != nil {
 				return nil, "", failoverErr
+			}
+			if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+				return nil, "", failure
 			}
 			return nil, "", s.writeGoogleError(c, http.StatusBadGateway, "Gemini Interactions is temporarily unavailable")
 		}
@@ -278,6 +284,9 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
+		if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false); failure != nil {
+			return nil, "", failure
+		}
 		appendFailoverEvent := func() {
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 			upstreamDetail := ""

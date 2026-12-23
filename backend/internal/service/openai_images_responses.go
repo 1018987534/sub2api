@@ -926,6 +926,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
 	body := s.readUpstreamErrorBody(resp)
+	if !IsOpenAIImagesSafetyRefusal(openAIImagesUpstreamErrorFromHTTP(resp.StatusCode, resp.Header, body)) {
+		if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, body, false, requestedModel...); failure != nil {
+			return nil, failure
+		}
+	}
 
 	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(body)))
 	upstreamDetail := ""
@@ -1869,6 +1874,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 
 	token, _, err := s.GetAccessToken(upstreamCtx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, err
 	}
 

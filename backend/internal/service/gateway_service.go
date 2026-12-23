@@ -1643,7 +1643,15 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if AccountRotationPreferred(ctx) && ctx.Err() == nil {
+			if isGrokContentPolicyRejection(resp.StatusCode, respBytes) || inferencePolicyRefusal(resp.StatusCode, respBytes) {
+				return nil, errors.New("search request rejected")
+			}
+			if inferenceCompatibilityRejection(resp.StatusCode, respBytes) {
+				return nil, newInferenceCompatibilityFailure(resp.StatusCode, resp.Header, respBytes)
+			}
+		}
+		if retryableInferenceStatus(resp.StatusCode) {
 			return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBytes}
 		}
 		return nil, fmt.Errorf("grok upstream %d: %s", resp.StatusCode, msg)

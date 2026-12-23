@@ -133,6 +133,9 @@ func (s *GatewayService) ForwardAsResponses(
 	// 8. Get access token
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return nil, failure
+		}
 		return nil, fmt.Errorf("get access token: %w", err)
 	}
 
@@ -190,6 +193,11 @@ func (s *GatewayService) ForwardAsResponses(
 
 		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
 
+		if !safeguardHit {
+			if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false, mappedModel); failure != nil {
+				return nil, failure
+			}
+		}
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false
 		if !safeguardHit && s.rateLimitService != nil {

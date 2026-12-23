@@ -98,11 +98,17 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	}
 	if openai.RequiresResponsesForToolCalls(upstreamModel) && (len(gjson.GetBytes(body, "tools").Array()) > 0 || len(gjson.GetBytes(body, "functions").Array()) > 0) {
 		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
+		if AccountRotationPreferred(ctx) {
+			return nil, newOpenAIResponsesToolsUnsupportedFailover(err.Error(), nil, nil)
+		}
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
 	if openai.IsGPT6SolOrLunaModelSpelling(upstreamModel) && (len(gjson.GetBytes(body, "tools").Array()) > 0 || len(gjson.GetBytes(body, "functions").Array()) > 0) && gjson.GetBytes(body, "reasoning_effort").String() != "none" {
 		err := fmt.Errorf("%s requires Responses for tool calls with reasoning; this account only supports Chat Completions. Use reasoning_effort=none or a Responses-capable account", upstreamModel)
+		if AccountRotationPreferred(ctx) {
+			return nil, newOpenAIResponsesToolsUnsupportedFailover(err.Error(), nil, nil)
+		}
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
@@ -214,7 +220,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	// 5. Build and send upstream request via the shared CC pipeline
 	targetURL, err := s.rawChatCompletionsURL(account)
 	if err != nil {
-		return nil, err
+		return nil, inferenceAccountPreparationError(ctx, err)
 	}
 	upstreamBody, err = normalizeStrictChatDeveloperRoles(account, targetURL, upstreamBody)
 	if err != nil {
@@ -244,6 +250,9 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
 		if account.Platform == PlatformGrok {
 			kind := "http_error"
+			if failure := inferenceRejectionFailover(ctx, c, account, resp.StatusCode, resp.Header, respBody, false); failure != nil {
+				return nil, failure
+			}
 			if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
 				kind = "failover"
 			}
@@ -392,12 +401,19 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 	}
 
+	var earlyFailure *UpstreamFailoverError
 	handleLine := func(line string) {
 		refusalDetector.ObserveSSELine(line)
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
 			terminal.ObserveDataLine(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
+				if !clientOutputStarted && !clientDisconnected && strings.Contains(payload, `"error"`) {
+					earlyFailure = s.preoutputJSONFailure(c, account, resp, []byte(payload), false)
+					if earlyFailure != nil {
+						return
+					}
+				}
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
 				usageOnlyChunk := isOpenAIChatUsageOnlyStreamChunk(payload)
@@ -423,6 +439,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	if streamInterval <= 0 {
 		for scanner.Scan() {
 			handleLine(scanner.Text())
+			if earlyFailure != nil {
+				return nil, earlyFailure
+			}
 		}
 		scanErr = scanner.Err()
 	} else {
@@ -437,6 +456,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				break
 			}
 			handleLine(line)
+			if earlyFailure != nil {
+				return nil, earlyFailure
+			}
 			// 已到达的行处理完、即将等待上游时统一 flush，语义同 flushBeforeUpstreamRead。
 			if len(pump.events) == 0 {
 				flushToClient()
@@ -601,6 +623,9 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			if canRotateBufferedFailure(c) {
+				return nil, s.handleOpenAIUpstreamTransportError(c.Request.Context(), c, account, err, false)
+			}
 			writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)
@@ -608,6 +633,14 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
+	}
+	if canRotateBufferedFailure(c) {
+		if !gjson.ValidBytes(respBody) {
+			return nil, newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, ErrOpenAIUpstreamStreamTruncated)
+		}
+		if failure := s.preoutputJSONFailure(c, account, resp, respBody, false); failure != nil {
+			return nil, failure
+		}
 	}
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
 	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, requestID)

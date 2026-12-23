@@ -4599,6 +4599,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
+	if failoverErr.IsInferenceRejection() {
+		service.SetOpsUpstreamError(c, statusCode, service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody)), "")
+		h.handleStreamingAwareError(c, statusCode, "invalid_request_error", "The service could not complete this request. Please try again later.", streamStarted)
+		return
+	}
 	if service.IsOpenAIAccountRequestRejection(statusCode, responseBody) && !streamStarted {
 		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody))
 		service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
@@ -4675,7 +4680,7 @@ func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError
 	if failoverErr != nil && failoverErr.Reason == service.AntigravityCredentialRejectedReason {
 		return http.StatusBadGateway, service.AntigravityCredentialRejectedClientMessage
 	}
-	return http.StatusServiceUnavailable, service.GrokCredentialUnavailableClientMessage
+	return http.StatusServiceUnavailable, service.InferenceUnavailableClientMessage
 }
 
 // applyRateLimitRetryAfter forwards an upstream rate-limit cooldown hint to the
@@ -5068,7 +5073,7 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 	intendedStatus := http.StatusBadGateway
 	errorType := "upstream_error"
 	errorCode := "upstream_ws_failover_exhausted"
-	message := "upstream websocket proxy failed"
+	message := service.InferenceUnavailableClientMessage
 	closeStatus := coderws.StatusInternalError
 
 	if failoverErr != nil {
@@ -5078,23 +5083,20 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 		if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
 			intendedStatus = http.StatusServiceUnavailable
 			errorType = "api_error"
-			message = service.GrokCredentialUnavailableClientMessage
 			closeStatus = coderws.StatusTryAgainLater
 		} else {
 			switch failoverErr.StatusCode {
 			case http.StatusTooManyRequests:
 				intendedStatus = http.StatusTooManyRequests
 				errorType = "rate_limit_error"
-				message = "upstream rate limit exceeded, please retry later"
+				message = "Rate limit exceeded, please retry later"
 				closeStatus = coderws.StatusTryAgainLater
 			case 529, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 				intendedStatus = failoverErr.StatusCode
-				message = "upstream service temporarily unavailable"
 				closeStatus = coderws.StatusTryAgainLater
 			case http.StatusUnauthorized, http.StatusForbidden:
 				intendedStatus = failoverErr.StatusCode
 				errorType = "authentication_error"
-				message = "upstream websocket authentication failed"
 				closeStatus = coderws.StatusPolicyViolation
 			}
 		}

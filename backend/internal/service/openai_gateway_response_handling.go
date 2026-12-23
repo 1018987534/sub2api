@@ -671,11 +671,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if !outputStarted {
 					shouldFailover := false
 					if !cyberHit {
-						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
-						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
-						}
+						shouldFailover = shouldRotateOpenAIEvent(c, dataBytes, failedMessage, eventType == "error")
 					}
 					if shouldFailover {
 						sawFailedEvent = true
@@ -1945,7 +1941,18 @@ func openAICacheCreationTTLTokensFromUsage(value gjson.Result, aggregate int) (i
 func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, originalModel, mappedModel string) (*openaiNonStreamingResult, error) {
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		if canRotateBufferedFailure(c) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
+			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+		}
 		return nil, err
+	}
+	if !bodyHasSSEFraming(body) && canRotateBufferedFailure(c) {
+		if !gjson.ValidBytes(body) {
+			return nil, newOpenAIRawStreamTruncatedFailoverError(c, account, resp.Header.Get("x-request-id"), ErrOpenAIUpstreamStreamTruncated)
+		}
+		if failure := s.preoutputJSONFailure(c, account, resp, body, false); failure != nil {
+			return nil, failure
+		}
 	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {

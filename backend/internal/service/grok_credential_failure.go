@@ -21,7 +21,7 @@ const (
 	grokCredentialMutationConfirmWait = 250 * time.Millisecond
 	grokCredentialCacheCleanupTimeout = 500 * time.Millisecond
 
-	GrokCredentialUnavailableClientMessage = "No healthy Grok OAuth account is currently available"
+	GrokCredentialUnavailableClientMessage = InferenceUnavailableClientMessage
 
 	GrokCredentialReasonRevoked          GatewayFailureReason = "grok_oauth_credential_revoked"
 	GrokCredentialReasonMissing          GatewayFailureReason = "grok_oauth_credentials_missing"
@@ -104,7 +104,11 @@ func (s *OpenAIGatewayService) getRequestCredential(ctx context.Context, c *gin.
 		return "", "", errors.New("account is nil")
 	}
 	if !account.IsGrokOAuth() {
-		return s.GetAccessToken(ctx, account)
+		token, kind, err := s.GetAccessToken(ctx, account)
+		if failure := inferenceAccountUnavailable(ctx, err); failure != nil {
+			return "", "", failure
+		}
+		return token, kind, err
 	}
 	if err := ctx.Err(); err != nil {
 		return "", "", err

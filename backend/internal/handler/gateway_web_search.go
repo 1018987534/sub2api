@@ -218,11 +218,7 @@ func (h *GatewayHandler) WebSearch(c *gin.Context) {
 		account = nil
 	}
 	if err != nil || nativeResp == nil {
-		msg := "web search failed"
-		if err != nil {
-			msg = err.Error()
-		}
-		c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"type": "web_search_error", "message": msg}})
+		c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"type": "web_search_error", "message": "Web search failed. Please try again later."}})
 		return
 	}
 	if account == nil {

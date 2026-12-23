@@ -23,16 +23,20 @@ import (
 // Keep the session, not the turn, stable. Check every outbound attempt, not just
 // the billed account or a cache read immediately after failover.
 func TestStickySuccessAcrossRequests(t *testing.T) {
-	testStickySuccessAcrossRequests(t, 1)
+	testStickySuccessAcrossRequests(t, 1, false)
 }
 
 // C is the cached owner but is not in this request's eligible pool. The first
 // actual attempt is A; exercise the real Redis compare-and-bind implementation.
 func TestStickySuccessSkippedOwnerAcrossRequests(t *testing.T) {
-	testStickySuccessAcrossRequests(t, 3)
+	testStickySuccessAcrossRequests(t, 3, false)
 }
 
-func testStickySuccessAcrossRequests(t *testing.T, owner int64) {
+func TestPreoutputRotationStickyToolConflict(t *testing.T) {
+	testStickySuccessAcrossRequests(t, 1, true)
+}
+
+func testStickySuccessAcrossRequests(t *testing.T, owner int64, conflict bool) {
 	for _, endpoint := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages"} {
 		t.Run(endpoint, func(t *testing.T) {
 			server := miniredis.RunT(t)
@@ -43,7 +47,7 @@ func testStickySuccessAcrossRequests(t *testing.T, owner int64) {
 			const session = "stable-success-session"
 			key := "openai:" + service.DeriveSessionHashFromSeed(session)
 			require.NoError(t, cache.SetSessionAccountID(ctx, 3135, key, owner, time.Hour))
-			upstream := &stickySuccessSequenceUpstream{}
+			upstream := &stickySuccessSequenceUpstream{conflict: conflict}
 			rate := 0.1
 			accounts := make([]service.Account, 2)
 			for i := range accounts {
@@ -58,6 +62,9 @@ func testStickySuccessAcrossRequests(t *testing.T, owner int64) {
 				h.maxAccountSwitches = 2
 				c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
 				c.Request.URL.Path = endpoint
+				if conflict {
+					c.Request = c.Request.WithContext(service.WithAccountRotation(c.Request.Context()))
+				}
 				if owner == 1 {
 					c.Request.Header.Set("session_id", session)
 				} else {
@@ -98,7 +105,8 @@ func testStickySuccessAcrossRequests(t *testing.T, owner int64) {
 
 type stickySuccessSequenceUpstream struct {
 	service.HTTPUpstream
-	calls []int64
+	calls    []int64
+	conflict bool
 }
 
 func (u *stickySuccessSequenceUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
@@ -108,6 +116,9 @@ func (u *stickySuccessSequenceUpstream) Do(req *http.Request, _ string, accountI
 	}
 	u.calls = append(u.calls, accountID)
 	fail := strings.Contains(string(body), "one") && accountID == 1 || strings.Contains(string(body), "three") && accountID == 2
+	if fail && u.conflict {
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(toolHistoryConflict))}, nil
+	}
 	if fail {
 		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"upstream unavailable"}}`))}, nil
 	}
