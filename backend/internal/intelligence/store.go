@@ -383,7 +383,65 @@ func (s *SQLStore) History(ctx context.Context, key ProbeKey, since time.Time, b
 		}
 		results = append(results, r)
 	}
-	return results, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fillHistoryAccountNames(ctx, results); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// Only admin history resolves names. Public timelines and individual detail
+// reads must not load them. Historical samples may belong to different accounts.
+func (s *SQLStore) fillHistoryAccountNames(ctx context.Context, records []Record) error {
+	ids := make([]int64, 0, len(records))
+	names := make(map[int64]string)
+	add := func(id int64) {
+		if _, present := names[id]; id > 0 && !present {
+			ids = append(ids, id)
+			names[id] = ""
+		}
+	}
+	for i := range records {
+		r := &records[i]
+		add(r.AccountID)
+		if r.Fingerprint != nil {
+			for _, sample := range r.Fingerprint.Samples {
+				add(sample.AccountID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT id, name FROM accounts WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL", pq.Array(ids))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		names[id] = strings.TrimSpace(name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range records {
+		r := &records[i]
+		r.AccountName = names[r.AccountID]
+		if r.Fingerprint != nil {
+			for j := range r.Fingerprint.Samples {
+				sample := &r.Fingerprint.Samples[j]
+				sample.AccountName = names[sample.AccountID]
+			}
+		}
+	}
+	return nil
 }
 
 func (s *SQLStore) Record(ctx context.Context, groupID, recordID int64, since time.Time) (Record, error) {

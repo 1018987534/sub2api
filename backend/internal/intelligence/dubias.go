@@ -64,6 +64,7 @@ const maxStoredAnswerBytes = 64 << 10
 type DubiasSample struct {
 	LimitReason   string        `json:"limit_reason,omitempty"`
 	AccountID     int64         `json:"account_id,omitempty"`
+	AccountName   string        `json:"account_name,omitempty"` // Populated only for administrator history.
 	Prompt        string        `json:"prompt"`
 	Answer        string        `json:"answer"`
 	AnswerOmitted bool          `json:"answer_omitted,omitempty"`

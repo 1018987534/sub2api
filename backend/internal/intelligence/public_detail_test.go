@@ -18,11 +18,11 @@ func publicDetailFixture() Record {
 	p, q, scope := .999, .0005, "reference-closed-set"
 	return Record{ID: 42, GroupID: c.GroupID, Status: "normal", Config: &c,
 		CheckedAt: time.Date(2026, 12, 21, 9, 16, 43, 0, time.UTC), DurationMS: 96987,
-		AccountID: 99876, RequestID: "private-request", Paused: true, Error: "private-error",
+		AccountID: 99876, AccountName: "private-account", RequestID: "private-request", Paused: true, Error: "private-error",
 		Fingerprint: &DubiasResult{Detector: DetectorDubias, SDKRevision: "private-sdk", DataSHA256: "private-digest",
 			BuiltAt: "2026-12-18T17:45:14.810Z", ExpectedModel: "private-expected", Reason: "fingerprint_match", Threshold: .9, Margin: .2,
 			Samples: []DubiasSample{
-				{AccountID: 99876, Prompt: "https://private.example/provider", Answer: "[355, 1, 23, 23]", ExpectedCount: 315, RequestID: "private-sample-request"},
+				{AccountID: 99876, AccountName: "private-sample-account", Prompt: "https://private.example/provider", Answer: "[355, 1, 23, 23]", ExpectedCount: 315, RequestID: "private-sample-request"},
 				{Prompt: "private-prompt", Answer: "provider https://private.example sk-secret 23 24 25", ExpectedCount: 316},
 				{Answer: "", ExpectedCount: 307, ErrorCode: "private-http-error", HTTPStatus: 429},
 			},
@@ -63,7 +63,7 @@ func TestNewPublicRecordDetailExposesEvidenceWithoutPrivateData(t *testing.T) {
 	require.NotEmpty(t, f.Samples[2].Message)
 	encoded, err := json.Marshal(d)
 	require.NoError(t, err)
-	for _, private := range []string{"private", "account_id", "request_id", "http_status", "error_code", "prompt", "config", "sdk_revision", "data_sha256", "expected_model", "results", "prediction", "gpt-6-astra/6.1-sol", "sk-secret", "99876", "99123", "99456"} {
+	for _, private := range []string{"private", "account_id", "account_name", "request_id", "http_status", "error_code", "prompt", "config", "sdk_revision", "data_sha256", "expected_model", "results", "prediction", "gpt-6-astra/6.1-sol", "sk-secret", "99876", "99123", "99456"} {
 		require.NotContains(t, string(encoded), private)
 	}
 	// Building customer evidence must never rewrite historical verdicts or samples.

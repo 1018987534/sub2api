@@ -59,6 +59,7 @@ type Record struct {
 	SampleRetries     []DubiasRetry `json:"-"` // Transient, copied into the current sample only.
 	Fingerprint       *DubiasResult `json:"fingerprint,omitempty"`
 	AccountID         int64         `json:"account_id,omitempty"`
+	AccountName       string        `json:"account_name,omitempty"` // Populated only for administrator history.
 	RequestID         string        `json:"-"`
 	Paused            bool          `json:"paused,omitempty"`
 	ID                int64         `json:"id"`

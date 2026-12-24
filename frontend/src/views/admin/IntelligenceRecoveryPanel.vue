@@ -10,7 +10,7 @@
     <div class="recovery-table-scroll">
       <table aria-label="恢复检测调度"><thead><tr><th>被测账号</th><th>状态</th><th>最近检测</th><th>下一次检测</th><th>重试间隔</th></tr></thead>
         <tbody><tr v-for="entry in queue" :key="entry.account_id">
-          <td class="account-cell">{{ entry.account_name }} <span class="muted">#{{ entry.account_id }}</span></td>
+          <td class="account-cell">{{ entry.account_name?.trim() || '账号名称不可用' }}</td>
           <td>{{ entry.running ? '检测中' : entry.last_status ? '等待重试' : '等待首次检测' }}</td>
           <td>{{ entry.last_status ? statusLabel(entry.last_status) : '未检测' }}<small v-if="entry.last_checked_at">{{ formatTime(entry.last_checked_at) }}</small></td>
           <td>{{ entry.running ? '检测中' : formatTime(entry.next_run_at) }}</td><td>{{ entry.interval_minutes }} 分钟</td>
@@ -21,7 +21,7 @@
     <div class="recovery-table-scroll">
       <table aria-label="账号恢复检测记录"><thead><tr><th>被测账号</th><th>检测时间</th><th>结果</th><th>处理状态</th><th>配置来源 / 模型</th><th>耗时</th></tr></thead>
         <tbody><tr v-for="record in records" :key="record.id">
-          <td class="account-cell">{{ record.account_name }} <span class="muted">#{{ record.account_id }}</span></td>
+          <td class="account-cell">{{ record.account_name?.trim() || '账号名称不可用' }}</td>
           <td>{{ formatTime(record.started_at) }}<small v-if="record.finished_at">完成 {{ formatTime(record.finished_at) }}</small></td>
           <td><span class="status-badge" :class="'status-' + record.status">{{ statusLabel(record.status) }}</span></td>
           <td>{{ outcomeLabel(record.outcome) }}<small>第 {{ record.retry_step + 1 }} 档</small></td>

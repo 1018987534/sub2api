@@ -4,6 +4,37 @@ type Sample = DubiasResult['samples'][number]
 const percent = (value: number) => (value * 100).toFixed(1) + '%'
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
+type AccountRef = Pick<IntelligenceRecord, 'account_id' | 'account_name'>
+
+export function accountLabel(account: AccountRef, prefix = '账号'): string {
+  if (account.account_name?.trim()) return prefix + ' ' + account.account_name.trim()
+  return account.account_id ? '账号名称不可用' : '未记录被测账号'
+}
+
+// The archived answer also contains account_id in each sample. Keep it intact
+// in storage and project just those fields when expanding administrator evidence.
+export function adminEvidence(record: IntelligenceRecord): string {
+  if (!record.answer) return '未保存原始数据'
+  const names = new Map<number, string>()
+  for (const ref of [record, ...(record.fingerprint?.samples ?? [])]) {
+    if (ref.account_id && ref.account_name?.trim()) names.set(ref.account_id, ref.account_name.trim())
+  }
+  try {
+    let changed = false
+    const data = JSON.parse(record.answer, (_, value) => {
+      if (value && typeof value === 'object' && 'account_id' in value) {
+        changed = true
+        value.account_name = names.get(value.account_id) ?? '账号名称不可用'
+        delete value.account_id
+      }
+      return value
+    })
+    return changed ? JSON.stringify(data, null, 2) : record.answer
+  } catch {
+    return '检测数据格式异常，无法展示'
+  }
+}
+
 export function intelligenceSelection(selection: NonNullable<DubiasResult['selection']>): string {
   if (selection.source === 'scheduler') return '常规调度（未命中可用的会话账号）'
   const source = selection.source === 'traffic' ? '普通用户请求' : '管理员实际请求'
@@ -58,12 +89,14 @@ export function intelligenceReason(record: IntelligenceRecord): string {
     if (record.status !== 'degraded') return message
     return message + '。未取得完整指纹，按降智计数' + (record.paused ? '，已转备用' : '')
   }
+  if (reason === 'unscorable_answers' || reason === 'unscorable_sequence') {
+    const why = reason === 'unscorable_answers' ? '回答未达到评分要求' : '数字序列不符合指纹评分条件'
+    return '三题均成功返回，' + why + '，渠道状态显示无法判定，账号保护按降智计数' + (record.paused ? '，已转备用' : '')
+  }
   return ({
     fingerprint_match: '指纹类别一致', fingerprint_mismatch: '指纹类别不一致',
-    unscorable_answers: '三题均成功返回，回答未达到评分要求，渠道状态显示无法判定，账号保护按降智计数',
-    unscorable_sequence: '三题均成功返回，数字序列不符合指纹评分条件，渠道状态显示无法判定，账号保护按降智计数',
-    model_not_in_reference: '配置型号未匹配到固定参考库的指纹类别',
-    uncalibrated: '评分未完成概率校准，无法判定', reference_unavailable: '固定参考库加载失败',
+    model_not_in_reference: '配置型号未匹配到本轮参考库的指纹类别',
+    uncalibrated: '评分未完成概率校准，无法判定', reference_unavailable: '本轮参考库加载失败',
     challenge_failed: '未能生成采样题目', cancelled_or_timeout: '本轮检测已取消或超时',
     analysis_failed: '样本评分失败', fixed_account_configuration_unavailable: '固定账号检测配置不可用',
     fixed_account_selection_unavailable: '没有符合检测配置的账号', fixed_account_busy: '被测账号并发已满',
