@@ -401,131 +401,59 @@ func (s *SQLStore) DegradedHistory(ctx context.Context, beforeID int64, limit in
 	if limit < 1 || limit > 1000 {
 		limit = 1000
 	}
-	// The smooth-release candidate serves traffic before its deferred migration
-	// runs. Until the permanent table becomes visible at migration commit, read
-	// the same transition projection from the retained check history.
+	// A warm candidate may serve traffic before the migration commits. Group
+	// before applying the cursor so an older page cannot repeat a later episode.
 	var permanent bool
 	if err := s.DB.QueryRowContext(ctx, "SELECT to_regclass('intelligence_degraded_events') IS NOT NULL").Scan(&permanent); err != nil {
 		return nil, err
 	}
+	query := `SELECT run_id,group_id,checked_at,duration_ms,answer,error,config_snapshot,account_id,
+ account_name,group_name,entered_at,backfilled FROM intelligence_degraded_events
+ WHERE ($1=0 OR run_id<$1) ORDER BY run_id DESC LIMIT $2`
 	if !permanent {
-		return s.degradedHistoryFromRuns(ctx, beforeID, limit)
-	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT e.id,e.group_id,e.checked_at,e.duration_ms,e.status,e.answer,e.error,e.config_snapshot,e.account_id,TRUE,e.account_name,e.group_name
- FROM intelligence_degraded_events e
- WHERE ($1=0 OR e.id<$1)
- ORDER BY e.id DESC LIMIT $2`, beforeID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	results := []Record{}
-	for rows.Next() {
-		var r Record
-		var raw []byte
-		err := rows.Scan(&r.ID, &r.GroupID, &r.CheckedAt, &r.DurationMS, &r.Status, &r.Answer, &r.Error, &raw, &r.AccountID, &r.Paused, &r.AccountName, &r.GroupName)
-		if err == nil {
-			err = json.Unmarshal(raw, &r.Config)
-		}
-		if err != nil {
-			return nil, err
-		}
-		r.Fingerprint = DecodeDubias(r.Answer)
-		results = append(results, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	accountNames := make([]string, len(results))
-	groupNames := make([]string, len(results))
-	for i := range results {
-		accountNames[i], groupNames[i] = results[i].AccountName, results[i].GroupName
-	}
-	if err := s.fillHistoryAccountNames(ctx, results); err != nil {
-		return nil, err
-	}
-	for i := range results {
-		if accountNames[i] != "" {
-			results[i].AccountName = accountNames[i]
-		}
-		if groupNames[i] != "" {
-			results[i].GroupName = groupNames[i]
-		}
-		if results[i].Fingerprint != nil && results[i].AccountName != "" {
-			for j := range results[i].Fingerprint.Samples {
-				if results[i].Fingerprint.Samples[j].AccountID == results[i].AccountID {
-					results[i].Fingerprint.Samples[j].AccountName = results[i].AccountName
-				}
-			}
-		}
-	}
-	return results, nil
-}
-
-// degradedHistoryFromRuns is a release-overlap fallback used only before
-// migration 270 commits. Existing check history is pruned later, so it can
-// bridge the short staged interval while permanent event capture is installed.
-func (s *SQLStore) degradedHistoryFromRuns(ctx context.Context, beforeID int64, limit int) ([]Record, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT r.id,r.group_id,r.checked_at,r.duration_ms,r.status,r.answer,r.error,r.config_snapshot,r.account_id,TRUE,COALESCE(a.name,''),COALESCE(g.name,'')
+		query = `WITH marked AS (
+ SELECT r.id,r.account_id,(SELECT min(rr.finished_at) FROM intelligence_recovery_runs rr
+  WHERE rr.account_id=r.account_id AND rr.outcome='recovered' AND rr.finished_at>=r.checked_at) AS recovery
  FROM intelligence_check_runs r
- LEFT JOIN accounts a ON a.id=r.account_id
- LEFT JOIN groups g ON g.id=r.group_id
  WHERE r.account_id IS NOT NULL AND r.paused AND r.status='degraded'
-   AND ($1=0 OR r.id<$1)
-   AND NOT EXISTS (
-     SELECT 1 FROM intelligence_check_runs p
-     WHERE p.account_id=r.account_id AND p.paused AND p.status='degraded' AND p.id<r.id
-       AND p.checked_at > COALESCE((
-         SELECT MAX(rr.finished_at) FROM intelligence_recovery_runs rr
-         WHERE rr.account_id=r.account_id AND rr.outcome='recovered'
-           AND rr.finished_at IS NOT NULL AND rr.finished_at<=r.checked_at
-       ), 'epoch'::timestamptz)
-   )
- ORDER BY r.id DESC LIMIT $2`, beforeID, limit)
+), episodes AS (
+ SELECT min(id) AS run_id FROM marked GROUP BY account_id,recovery
+)
+SELECT r.id,r.group_id,r.checked_at,r.duration_ms,r.answer,r.error,r.config_snapshot,r.account_id,
+ COALESCE(a.name,''),COALESCE(g.name,''),r.checked_at + r.duration_ms * INTERVAL '1 millisecond',TRUE
+FROM episodes e JOIN intelligence_check_runs r ON r.id=e.run_id
+LEFT JOIN accounts a ON a.id=r.account_id LEFT JOIN groups g ON g.id=r.group_id
+WHERE ($1=0 OR r.id<$1) ORDER BY r.id DESC LIMIT $2`
+	}
+	rows, err := s.DB.QueryContext(ctx, query, beforeID, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	results := []Record{}
 	for rows.Next() {
-		var r Record
+		r := Record{Status: "degraded", Paused: true}
 		var raw []byte
-		if err := rows.Scan(&r.ID, &r.GroupID, &r.CheckedAt, &r.DurationMS, &r.Status, &r.Answer, &r.Error, &raw, &r.AccountID, &r.Paused, &r.AccountName, &r.GroupName); err != nil {
+		if err := rows.Scan(&r.ID, &r.GroupID, &r.CheckedAt, &r.DurationMS, &r.Answer, &r.Error, &raw, &r.AccountID,
+			&r.AccountName, &r.GroupName, &r.EnteredAt, &r.Backfilled); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &r.Config); err != nil {
 			return nil, err
 		}
 		r.Fingerprint = DecodeDubias(r.Answer)
-		results = append(results, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	accountNames := make([]string, len(results))
-	groupNames := make([]string, len(results))
-	for i := range results {
-		accountNames[i], groupNames[i] = results[i].AccountName, results[i].GroupName
-	}
-	if err := s.fillHistoryAccountNames(ctx, results); err != nil {
-		return nil, err
-	}
-	for i := range results {
-		if accountNames[i] != "" {
-			results[i].AccountName = accountNames[i]
-		}
-		if groupNames[i] != "" {
-			results[i].GroupName = groupNames[i]
-		}
-		if results[i].Fingerprint != nil && results[i].AccountName != "" {
-			for j := range results[i].Fingerprint.Samples {
-				if results[i].Fingerprint.Samples[j].AccountID == results[i].AccountID {
-					results[i].Fingerprint.Samples[j].AccountName = results[i].AccountName
+		// The evidence is a snapshot: renaming/deleting the account cannot change it.
+		if r.Fingerprint != nil {
+			for i := range r.Fingerprint.Samples {
+				sample := &r.Fingerprint.Samples[i]
+				if sample.AccountID == r.AccountID {
+					sample.AccountName = r.AccountName
 				}
 			}
 		}
+		results = append(results, r)
 	}
-	return results, nil
+	return results, rows.Err()
 }
 
 // Only admin history resolves names. Public timelines and individual detail

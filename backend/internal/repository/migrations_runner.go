@@ -142,6 +142,7 @@ func validateMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 // process drains. Candidate promotion applies them through the normal runner.
 // No other missing migration or checksum mismatch is skipped.
 var deferredCandidateMigrations = map[string]struct{}{
+	"270_intelligence_degraded_events.sql":   {}, // Read-through until prepare; independent audit storage.
 	"253_group_image_price_8k.sql":           {},
 	"266_stateless_live_model_following.sql": {},
 }

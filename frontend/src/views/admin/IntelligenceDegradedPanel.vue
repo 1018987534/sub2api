@@ -7,7 +7,7 @@
       </div>
       <button type="button" class="btn-secondary inline-flex items-center gap-2" :disabled="loading" @click="load()"><Icon name="refresh" size="sm" />刷新</button>
     </header>
-    <p class="muted">每条记录代表账号从正常状态进入降智备用的一次触发事件；同一隔离周期内的后续降智检测会合并。上线前仅能补录仍保留的检测记录，之后永久保存。点击记录可查看触发原因、三题样本和实际配置。</p>
+      <p class="muted">每条记录代表一次进入降智备用的触发事件；同一保护周期内的重复检测会合并。上线前只能补录仍保留的记录，之后会永久保存。点击查看触发原因、三题样本和实际配置。</p>
     <p v-if="error" role="alert" class="degraded-error">{{ error }}</p>
     <div class="degraded-table-scroll">
       <table aria-label="进入降智记录">
@@ -15,7 +15,7 @@
         <tbody>
           <tr v-for="record in records" :key="record.id" class="degraded-row" @click="detail = record">
             <td class="account-cell">{{ accountLabel(record) }}</td>
-            <td>{{ formatTime(record.checked_at) }}<small>#{{ record.id }}</small></td>
+            <td>{{ formatTime(record.entered_at || record.checked_at) }}<small v-if="record.backfilled">上线前历史补录 · 检测 #{{ record.id }}</small><small v-else>检测 #{{ record.id }}</small></td>
             <td class="reason-cell">{{ intelligenceReason(record) }}</td>
             <td class="model-cell">{{ record.config?.model || '历史配置' }}<small>{{ record.config?.reasoning_effort || '-' }} · {{ record.config?.protocol || '-' }} · {{ record.group_name || ('分组 #' + record.group_id) }}</small></td>
             <td><span class="status-badge status-degraded">{{ record.paused ? '已转备用' : '降智' }}</span></td>
@@ -29,7 +29,7 @@
 
     <BaseDialog :show="!!detail" title="进入降智详情" width="wide" @close="detail = null">
       <div v-if="detail" class="space-y-4 text-sm">
-        <p>降智 · {{ formatTime(detail.checked_at) }} · {{ (detail.duration_ms / 1000).toFixed(1) }}s · 记录 #{{ detail.id }}</p>
+        <p>进入备用 {{ formatTime(detail.entered_at || detail.checked_at) }} · 检测 {{ formatTime(detail.checked_at) }} · {{ (detail.duration_ms / 1000).toFixed(1) }}s · 记录 #{{ detail.id }}</p>
         <p class="break-all">{{ accountLabel(detail, '固定被测账号') }}{{ detail.paused ? ' · 已转备用' : '' }} · {{ detail.group_name || ('分组 #' + detail.group_id) }}</p>
         <section class="cause-box"><h3>进入原因</h3><p class="mt-2">{{ intelligenceReason(detail) }}</p></section>
         <p v-if="detail.fingerprint?.selection">选号依据 · {{ intelligenceSelection(detail.fingerprint.selection) }}</p>

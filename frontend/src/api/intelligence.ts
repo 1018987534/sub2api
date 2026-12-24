@@ -47,6 +47,8 @@ export interface IntelligenceRecord {
  account_name?: string
  group_name?: string
  paused?: boolean
+ entered_at?: string
+ backfilled?: boolean
  id: number
  group_id: number
  checked_at: string
