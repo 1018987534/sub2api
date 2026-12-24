@@ -353,6 +353,39 @@ func (h *IntelligenceHandler) History(c *gin.Context) {
 	}
 	response.Success(c, gin.H{"items": rows, "has_more": more})
 }
+
+// DegradedHistory is an administrator-only view of every persisted transition
+// into the intelligence standby state. The store returns the complete admin
+// evidence so the existing diagnostic fields can explain the trigger.
+func (h *IntelligenceHandler) DegradedHistory(c *gin.Context) {
+	if _, ok := middleware.GetAuthSubjectFromContext(c); !ok {
+		response.Unauthorized(c, "unauthorized")
+		return
+	}
+	if role, ok := middleware.GetUserRoleFromContext(c); !ok || role != service.RoleAdmin {
+		response.Forbidden(c, "administrator required")
+		return
+	}
+	before := int64(0)
+	if raw := c.Query("before_id"); raw != "" {
+		var err error
+		before, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || before < 0 {
+			response.BadRequest(c, "invalid history cursor")
+			return
+		}
+	}
+	rows, err := h.store.DegradedHistory(c.Request.Context(), before, 25)
+	if err != nil {
+		response.InternalError(c, "无法读取进入降智状态记录")
+		return
+	}
+	more := len(rows) > 24
+	if more {
+		rows = rows[:24]
+	}
+	response.Success(c, gin.H{"items": rows, "has_more": more, "server_time": time.Now().UTC()})
+}
 func (h *IntelligenceHandler) statusGroupScope(c *gin.Context, userID int64) (map[int64]bool, bool) {
 	groups, err := h.access.GetAvailableGroups(c.Request.Context(), userID)
 	if err != nil {

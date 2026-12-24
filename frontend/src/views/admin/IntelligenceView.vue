@@ -8,8 +8,10 @@
       <div class="flex gap-5 border-b border-gray-200 pb-3 dark:border-dark-700" role="tablist" aria-label="检测类型">
         <button type="button" role="tab" :aria-selected="view === 'groups'" :class="view === 'groups' ? 'font-semibold text-emerald-600' : 'text-gray-500'" @click="view = 'groups'">分组检测</button>
         <button type="button" role="tab" :aria-selected="view === 'recovery'" :class="view === 'recovery' ? 'font-semibold text-emerald-600' : 'text-gray-500'" @click="view = 'recovery'">账号恢复检测</button>
+        <button type="button" role="tab" :aria-selected="view === 'degraded'" :class="view === 'degraded' ? 'font-semibold text-emerald-600' : 'text-gray-500'" @click="view = 'degraded'">进入降智记录</button>
       </div>
       <IntelligenceRecoveryPanel v-if="view === 'recovery'" />
+      <IntelligenceDegradedPanel v-if="view === 'degraded'" />
       <form v-if="pauseThreshold !== null" v-show="view === 'groups'" class="panel px-5 py-4" aria-labelledby="pause-threshold-heading" @submit.prevent="savePauseThreshold">
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div class="min-w-0 flex-1 basis-72">
@@ -156,6 +158,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import IntelligenceRecoveryPanel from './IntelligenceRecoveryPanel.vue'
+import IntelligenceDegradedPanel from './IntelligenceDegradedPanel.vue'
 import { statusLabels } from '@/features/channel-monitor-v2-cards/presentation'
 import DubiasPredictions from '@/features/channel-monitor-v2-cards/DubiasPredictions.vue'
 import { accountLabel, adminEvidence, intelligenceReason, intelligenceSelection, limitReason, sampleDiagnostic } from './intelligenceDiagnostics'
@@ -165,7 +168,7 @@ import type { AdminGroup } from '@/types'
 import { formatIntelligenceModelLabel, INTELLIGENCE_CAPTION } from '@/features/channel-monitor-v2-cards/constants'
 
 const groups = ref<AdminGroup[]>([])
-const view = ref<'groups' | 'recovery'>('groups')
+const view = ref<'groups' | 'recovery' | 'degraded'>('groups')
 const selected = ref<AdminGroup | null>(null)
 const configs = ref<IntelligenceConfig[]>([])
 const defaults = ref<IntelligenceConfig | null>(null)

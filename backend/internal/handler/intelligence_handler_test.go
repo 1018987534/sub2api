@@ -29,13 +29,21 @@ func (r *intelligenceMonitorRepo) GetConfig(context.Context) (*service.ChannelMo
 
 type intelligenceHistoryStore struct {
 	intelligence.Store
-	requested []int64
-	keys      []intelligence.ProbeKey
-	limit     int
-	since     time.Time
-	recordID  int64
-	record    *intelligence.Record
-	err       error
+	requested      []int64
+	keys           []intelligence.ProbeKey
+	limit          int
+	since          time.Time
+	recordID       int64
+	record         *intelligence.Record
+	degraded       []intelligence.Record
+	degradedBefore int64
+	degradedLimit  int
+	err            error
+}
+
+func (s *intelligenceHistoryStore) DegradedHistory(_ context.Context, before int64, limit int) ([]intelligence.Record, error) {
+	s.degradedBefore, s.degradedLimit = before, limit
+	return s.degraded, s.err
 }
 
 func (s *intelligenceHistoryStore) Configs(context.Context) ([]intelligence.Config, error) {
@@ -70,6 +78,44 @@ func (s *intelligenceHistoryStore) Record(_ context.Context, groupID, id int64, 
 		return *s.record, nil
 	}
 	return intelligence.Record{}, sql.ErrNoRows
+}
+
+func TestIntelligenceDegradedHistoryAdminOnlyAndPaged(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		auth        bool
+		role, query string
+		code        int
+	}{
+		{false, "", "", 401},
+		{true, service.RoleUser, "", 403},
+		{true, service.RoleAdmin, "?before_id=-1", 400},
+		{true, service.RoleAdmin, "?before_id=oops", 400},
+		{true, service.RoleAdmin, "?before_id=400", 200},
+	} {
+		s := &intelligenceHistoryStore{}
+		for i := 0; i < 25; i++ {
+			s.degraded = append(s.degraded, intelligence.Record{ID: int64(500 - i), GroupID: 7, AccountID: 88, AccountName: "fixture-account", Status: "degraded", Paused: true, CheckedAt: time.Now()})
+		}
+		h := &IntelligenceHandler{store: s}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/degraded/history"+tc.query, nil)
+		if tc.auth {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		}
+		c.Set(string(middleware.ContextKeyUserRole), tc.role)
+		h.DegradedHistory(c)
+		require.Equal(t, tc.code, w.Code)
+		if tc.code == 200 {
+			require.EqualValues(t, 400, s.degradedBefore)
+			require.Equal(t, 25, s.degradedLimit)
+			require.Contains(t, w.Body.String(), "fixture-account")
+			require.Contains(t, w.Body.String(), "has_more")
+		} else {
+			require.Equal(t, int64(0), s.degradedBefore)
+		}
+	}
 }
 
 type intelligencePauseSettingsRepo struct {

@@ -43,6 +43,7 @@ func recoveryTestDB(t *testing.T) *sql.DB {
  schedulable BOOLEAN DEFAULT true,deleted_at TIMESTAMPTZ,extra JSONB);
  CREATE TABLE groups(id BIGINT PRIMARY KEY,name TEXT); INSERT INTO groups VALUES(5,'fixture-group'),(79,'protected-group');
  CREATE TABLE intelligence_check_runs(id BIGSERIAL PRIMARY KEY,status TEXT);
+CREATE TABLE intelligence_degraded_events(account_id BIGINT,recovered_at TIMESTAMPTZ);
  INSERT INTO accounts(id,extra) VALUES(1,jsonb_build_object('intelligence_pause_until',(NOW()+INTERVAL '20 minutes')::text,'intelligence_recovery_required',true));
  INSERT INTO intelligence_check_runs(status) VALUES('degraded');`)
 	require.NoError(t, err)

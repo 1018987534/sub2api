@@ -45,6 +45,7 @@ export interface IntelligenceRecord {
  fingerprint?: DubiasResult
  account_id?: number
  account_name?: string
+ group_name?: string
  paused?: boolean
  id: number
  group_id: number
@@ -179,6 +180,12 @@ export async function runIntelligenceCheck(groupId: number, probeId?: number) {
 }
 export async function getIntelligenceHistory(groupId: number, beforeId = 0, probeId?: number) {
  return (await apiClient.get<{ items: IntelligenceRecord[]; has_more: boolean }>('/admin/intelligence-checks/' + groupId + '/history', { params: { before_id: beforeId, probe_id: probeId } })).data
+}
+
+export async function getIntelligenceDegradedHistory(beforeId = 0, signal?: AbortSignal) {
+ return (await apiClient.get<{ items: IntelligenceRecord[]; has_more: boolean; server_time: string }>(
+  '/admin/intelligence-checks/degraded/history', { params: { before_id: beforeId }, signal }
+ )).data
 }
 
 // Safe metadata only: no API credential is returned by this endpoint.
