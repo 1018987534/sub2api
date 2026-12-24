@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "confirmed_at": "2026-12-23",
-  "authority": "用户确认2026-12-22报告六项不是问题；仅解释已确认的具体报价，不修改账单或计费配置",
+  "confirmed_at": "2026-12-24",
+  "authority": "用户确认2026-12-22报告六项及2026-12-24聪明AI三个精确型号的长上下文档位差不是问题；仅解释匹配的报价与标志，不修改账单或计费配置",
   "rules": [
     {
       "id": "ht-deepseek-peak-valley",
@@ -49,6 +49,32 @@
       "local_rates": ["1.75", "14", null, null],
       "supplier_rates": ["2", "10", null, null],
       "explanation": "用户确认12月22日该型号映射报价差不算问题；不是长上下文或峰谷证据，不扩展为其它映射豁免。"
+    },
+    {
+      "id": "congming-sol-free-long-context",
+      "kind": "free_long_context",
+      "supplier": "聪明AI",
+      "models": ["gpt-6.1-sol", "gpt-6.2-sol"],
+      "effective_from": "2026-12-24",
+      "confirmed_at": "2026-12-24",
+      "local_long_context": true,
+      "supplier_long_context": false,
+      "local_rates": ["4", "15", "0.2", null],
+      "supplier_rates": ["2", "10", "0.1", null],
+      "explanation": "用户已确认该精确型号的长上下文档与对方普通档属于正常政策差，不作为单价或基础费用问题。"
+    },
+    {
+      "id": "congming-astra-free-long-context",
+      "kind": "free_long_context",
+      "supplier": "聪明AI",
+      "models": ["gpt-6.3-astra"],
+      "effective_from": "2026-12-24",
+      "confirmed_at": "2026-12-24",
+      "local_long_context": true,
+      "supplier_long_context": false,
+      "local_rates": ["16", "60", "0.8", null],
+      "supplier_rates": ["8", "40", "0.4", null],
+      "explanation": "用户已确认该精确型号的长上下文档与对方普通档属于正常政策差，不作为单价或基础费用问题。"
     }
   ]
 }

@@ -67,6 +67,36 @@ class PricingPolicyTests(unittest.TestCase):
         result=pricing_brief.build(current,bills,proof,{}, {})
         self.assertEqual(len(result['price_differences']),1);self.assertFalse(result['expected_pricing_differences'])
 
+    def test_congming_confirmed_exact_long_context_models_from_dec24(self):
+        self.local['created_at']='2026-12-24T10:00:00+08:00'
+        for model in ('gpt-6.1-sol','gpt-6.2-sol'):
+            matched=self.match(supplier='聪明AI',model=model)
+            self.assertEqual(matched['kind'],'free_long_context')
+            self.assertEqual(matched['authority'],'user_confirmed_2026-12-24')
+        self.assertEqual(self.match(supplier='聪明AI',model='gpt-6.3-astra',
+            own=('16','60','.8',None),up=('8','40','.4',None))['kind'],'free_long_context')
+
+    def test_congming_rule_does_not_waive_changed_prices_models_flags_or_unknown_cache(self):
+        self.local['created_at']='2026-12-24T10:00:00+08:00'
+        self.assertIsNone(self.match(supplier='聪明AI',model='gpt-6.2-sol-new'))
+        self.assertIsNone(self.match(supplier='聪明AI',up=('3','10','.1',None)))
+        self.assertIsNone(self.match(supplier='聪明AI',own=('4','15','.2','0'),up=('2','10','.1','0')))
+        self.local['long_context_billing_applied']=False
+        self.assertIsNone(self.match(supplier='聪明AI'))
+        self.local['long_context_billing_applied']=True
+        self.up['long_context_billing_applied']=True
+        self.assertIsNone(self.match(supplier='聪明AI'))
+
+    def test_confirmed_policies_are_attachment_only_not_rendered_as_tables(self):
+        current,bills,proof=fixture()
+        current.update(date='2026-12-24',start='2026-12-24T00:00:00+08:00',end='2026-12-24T20:00:00+08:00')
+        report=pricing_brief.build(current,bills,proof,{}, {})
+        report['expected_pricing_differences']=[{'supplier':'POLICY_ONLY_MARKER'}]
+        html=pricing_brief.render(report)
+        self.assertNotIn('POLICY_ONLY_MARKER',html)
+        self.assertNotIn('非问题的政策差',html)
+        self.assertIn('expected-pricing.csv',html)
+
 
 class OutputQualityTests(unittest.TestCase):
     def fixture(self,n=6):

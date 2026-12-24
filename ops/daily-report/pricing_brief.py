@@ -386,13 +386,6 @@ def render(report):
     gap_notice = '<p>价格核验未完成：' + str(incomplete) + '条本站记录缺已验证Key身份或可查账单范围；未知不当作正常。</p>' if incomplete else ''
     body += gap_notice
     body += table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], rows) if rows else '<p>尚无足够证据判断单价是否一致。</p>' if incomplete else '<p>可对照样本未发现单价差异。</p>'
-    expected = report.get('expected_pricing_differences', [])
-    if expected:
-        body += '<p>另有' + str(len(expected)) + '组已确认的定价政策或历史特例，保留数值但不列价费问题；不扩展为整家供应商或所有型号豁免。</p>'
-        body += table(['非问题的政策差', '模型 / 本站分组', '上游单价', '本站单价', '本站 / 上游条数', '确认口径'],
-            [[r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), price_text(r['supplier_units']),
-              price_text(r['local_units']), str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']), r['reason']]
-             for r in expected])
     for notice in report.get('notices', []):
         body += '<p>' + escape(notice) + '</p>'
     body += '</section><section id="fee"><h2>2. 哪些模型基础费用不同</h2>'

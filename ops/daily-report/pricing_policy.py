@@ -39,6 +39,7 @@ def match(supplier, model, local, upstream, local_rates, supplier_rates, policie
                 if allowed is None or abs(value - Decimal(allowed)) > Decimal('.0001'):
                     valid = False
         if valid and observed:
+            confirmed_at = rule.get('confirmed_at', '2026-12-23')
             return {key: rule[key] for key in ('id', 'kind', 'explanation')} | {
-                'authority': 'user_confirmed_2026-12-23', 'effective_from': rule['effective_from']}
+                'authority': 'user_confirmed_' + confirmed_at, 'effective_from': rule['effective_from']}
     return None
