@@ -11,12 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 func TestOpenAIRequestFailoverCompatibilityEntrypoints(t *testing.T) {
@@ -278,5 +281,114 @@ func TestGlobalCyclicRotationOpenAIRealHandlers(t *testing.T) {
 				t.Logf("cyclic endpoint=%s accounts=%v", endpoint, upstream.calls)
 			})
 		}
+	}
+}
+
+type intelligenceQueueAtCapacity struct{ *concurrencyCacheMock }
+
+func (*intelligenceQueueAtCapacity) IncrementAccountWaitCount(context.Context, int64, int) (bool, error) {
+	return false, nil
+}
+func (*intelligenceQueueAtCapacity) GetAccountWaitingCount(context.Context, int64) (int, error) {
+	return 10, nil
+}
+
+func TestOpenAIRequestFailoverIntelligenceStandby(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		normal, standby, failures, budget int
+		busy, partial                     bool
+		want                              string
+		status                            int
+	}{
+		{"normal_pool_first", 5, 5, 5, 50, false, false, "NNNNNB", 200},
+		{"all_standby", 0, 2, 0, 50, false, false, "B", 200},
+		{"busy_queue_full", 1, 1, 0, 50, true, false, "B", 200},
+		{"busy_after_failure", 2, 1, 1, 50, true, false, "NB", 200},
+		{"two_standbys", 0, 2, 5, 5, false, false, "BBBBBB", 200},
+		{"one_standby", 0, 1, 5, 5, false, false, "BBBBBB", 200},
+		{"mixed_rounds", 1, 1, 5, 5, false, false, "NBNBNB", 200},
+		{"budget", 2, 1, 2, 1, false, false, "NN", 502},
+		{"committed_output", 1, 1, 1, 50, false, true, "N", 200},
+		{"count_tokens", 1, 1, 1, 1, false, false, "NB", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+			key, _ := c.Get(string(middleware2.ContextKeyAPIKey))
+			apiKey := key.(*service.APIKey)
+			group := apiKey.Group
+			group.Name, group.Status, group.Hydrated, group.RateMultiplier = "不降智-测试", service.StatusActive, true, 1
+			c.Request = c.Request.WithContext(service.WithAccountRotation(context.WithValue(c.Request.Context(), ctxkey.Group, group)))
+			c.Request.URL.Path = "/v1/responses"
+			c.Request.Body = io.NopCloser(strings.NewReader(requestFailoverBody))
+			repo := openAIImagesFailoverAccountRepo{}
+			for i := 1; i <= tc.normal+tc.standby; i++ {
+				a := service.Account{ID: int64(i), Name: "fixture", GroupIDs: []int64{group.ID}, Groups: []*service.Group{group},
+					Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: i,
+					Credentials: map[string]any{"api_key": "test-token", "base_url": "https://upstream.example"},
+					Extra:       map[string]any{"openai_passthrough": true, "openai_responses_mode": "force_responses"}}
+				if i > tc.normal {
+					a.Extra[service.IntelligenceRecoveryRequiredExtraKey] = true
+				}
+				repo.accounts = append(repo.accounts, a)
+			}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
+			cfg.Gateway.Scheduling.LoadBatchEnabled = true
+			cfg.Gateway.Scheduling.FallbackMaxWaiting = 1
+			cfg.Gateway.Scheduling.FallbackWaitTimeout = 10 * time.Millisecond
+			cache := &intelligenceQueueAtCapacity{&concurrencyCacheMock{
+				acquireAccountSlotFn: func(_ context.Context, id int64, _ int, _ string) (bool, error) {
+					return !tc.busy || id != int64(tc.normal), nil
+				},
+				acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+			}}
+			slots := service.NewConcurrencyService(cache)
+			upstream := &unavailableRetryUpstream{}
+			for i := 0; i < tc.failures; i++ {
+				upstream.bodies = append(upstream.bodies, requestFailoverHTTP2)
+			}
+			if tc.partial {
+				upstream.bodies[0] = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n" + requestFailoverHTTP2
+			}
+			upstream.bodies = append(upstream.bodies, openAIPassthroughKeepaliveSuccessSSE)
+			rate := service.NewRateLimitService(repo, nil, cfg, nil, nil)
+			rate.SetSettingService(service.NewSettingService(&contentModerationHandlerSettingRepo{values: map[string]string{service.SettingKeyTotalDurationPriorityEnabled: "true"}}, cfg))
+			gate := service.NewOpenAIGatewayService(repo, nil, nil, nil, nil, nil, nil, cfg, nil, slots, nil, rate, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+			billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billing.Stop)
+			h := NewOpenAIGatewayHandler(gate, slots, billing, service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+			h.maxAccountSwitches = tc.budget
+			if tc.name == "count_tokens" {
+				h.runTokenCount(c, apiKey, "", "gpt-5.1", "gpt-5.1", service.PlatformOpenAI, zap.NewNop(), false, func(a *service.Account) error {
+					upstream.calls = append(upstream.calls, a.ID)
+					if len(upstream.calls) <= tc.failures {
+						return &service.UpstreamFailoverError{StatusCode: 502}
+					}
+					return nil
+				})
+			} else {
+				h.Responses(c)
+				require.Equal(t, tc.status == 200 && !tc.partial, strings.Contains(rec.Body.String(), "response.completed"))
+				require.Equal(t, tc.partial, strings.Contains(rec.Body.String(), "partial"))
+			}
+			require.Equal(t, tc.status, rec.Code)
+			var route string
+			seen := map[int64]bool{}
+			for i, id := range upstream.calls {
+				if id > int64(tc.normal) {
+					route += "B"
+				} else {
+					route += "N"
+				}
+				if i > 0 && tc.normal+tc.standby > 1 {
+					require.NotEqual(t, upstream.calls[i-1], id)
+				}
+				if tc.name == "normal_pool_first" {
+					require.False(t, seen[id])
+				}
+				seen[id] = true
+			}
+			require.Equal(t, tc.want, route)
+		})
 	}
 }
