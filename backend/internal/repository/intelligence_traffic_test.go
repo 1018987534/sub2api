@@ -24,7 +24,7 @@ func TestGatewayIntelligenceTraffic(t *testing.T) {
 	got, err := cache.RecentIntelligenceSuccesses(ctx, k)
 	require.NoError(t, err)
 	require.Equal(t, []service.IntelligenceSuccess{e}, got)
-	for _, other := range []service.IntelligenceScope{{GroupID: 79, Model: k.Model, Protocol: "messages"}, {GroupID: 79, Model: "other", Protocol: k.Protocol}, {GroupID: 78, Model: k.Model, Protocol: k.Protocol}} {
+	for _, other := range []service.IntelligenceScope{{GroupID: 79, Model: k.Model, Protocol: k.Protocol, Admin: true}, {GroupID: 79, Model: k.Model, Protocol: "messages"}, {GroupID: 79, Model: "other", Protocol: k.Protocol}, {GroupID: 78, Model: k.Model, Protocol: k.Protocol}} {
 		got, err = cache.RecentIntelligenceSuccesses(ctx, other)
 		require.NoError(t, err)
 		require.Empty(t, got)

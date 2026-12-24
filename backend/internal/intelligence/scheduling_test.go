@@ -130,6 +130,7 @@ func TestIntelligenceScheduledRunnerDoesNotBurst(t *testing.T) {
 	s := &scheduledRunnerStore{configs: scheduledConfigs(), claimed: make(chan struct{}, 4)}
 	r := NewRunner(s, blockingProbe{}, nil)
 	defer r.Stop()
+	r.refreshReference = func(context.Context) error { return nil }
 	r.Start()
 	select {
 	case <-s.claimed:

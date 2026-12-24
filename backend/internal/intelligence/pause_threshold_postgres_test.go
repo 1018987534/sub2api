@@ -75,7 +75,26 @@ func TestIntelligencePauseThresholdPostgres(t *testing.T) {
 		require.Equal(t, previousPauses, pauses.Load())
 	}
 
+	// Attributed sampling failures count toward the same threshold as a
+	// fingerprint mismatch. A historical error must still break the sequence.
 	now := time.Now()
+	threshold = 2
+	finish(79, 8, 99, "error", now, false)
+	for i := 0; i < 2; i++ {
+		before := pauses.Load()
+		record := Record{GroupID: 79, AccountID: 99, Status: "degraded", Error: "sample_failed", CheckedAt: now, Answer: `{"detector":"dubias-v1","reason":"sample_failed","samples":[{"account_id":99,"error_code":"http_error","http_status":429}]}`}
+		require.NoError(t, store.Finish(ctx, claim(79, 8), record))
+		saved, err := store.History(ctx, ProbeKey{GroupID: 79, ProbeID: 8}, now.Add(-time.Minute), 0, 1)
+		require.NoError(t, err)
+		require.Len(t, saved, 1)
+		require.Equal(t, "degraded", saved[0].Status)
+		require.Equal(t, "sample_failed", saved[0].Error)
+		require.Equal(t, i == 1, saved[0].Paused)
+		require.Equal(t, before+int32(i), pauses.Load())
+		require.True(t, NewPublicRecordDetail(saved[0]).Unscorable)
+	}
+	threshold = 3
+	pauses.Store(0)
 	finish(5, 0, 1, "degraded", now, false)
 	finish(5, 0, 2, "degraded", now, false)
 	finish(107, 0, 1, "normal", now, false)

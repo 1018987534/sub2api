@@ -43,17 +43,20 @@ func TestIntelligenceTrafficSuccessScope(t *testing.T) {
 		record(r)
 	}
 	key.User.Role = RoleAdmin
-	record(&OpenAIForwardResult{})
+	s.RecordIntelligenceSuccess(context.WithValue(ctx, intelligenceRecoveryContextKey{}, true), key, c.Model, c.Protocol, "internal", 2, &OpenAIForwardResult{})
 	key.User.Role = RoleUser
 	group.Status = "disabled"
 	record(&OpenAIForwardResult{})
 	group.Status = StatusActive
 	require.Empty(t, cache.hits)
 	record(&OpenAIForwardResult{})
-	require.Zero(t, s.intelligenceTarget(ctx, c).accountID)
+	targets, _ := s.intelligenceTargets(ctx, c)
+	require.Empty(t, targets)
 	record(&OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"})
-	require.Equal(t, int64(2), s.intelligenceTarget(ctx, c).accountID)
-	require.NotContains(t, cache.hits[IntelligenceScope{group.ID, c.Model, c.Protocol}][0].Session, "do-not-store-session")
+	targets, source := s.intelligenceTargets(ctx, c)
+	require.Equal(t, "traffic", source)
+	require.Equal(t, int64(2), targets[0].accountID)
+	require.NotContains(t, cache.hits[IntelligenceScope{GroupID: group.ID, Model: c.Model, Protocol: c.Protocol}][0].Session, "do-not-store-session")
 	for _, field := range []string{"group", "protocol", "model"} {
 		other := c
 		switch field {
@@ -64,11 +67,13 @@ func TestIntelligenceTrafficSuccessScope(t *testing.T) {
 		case "model":
 			other.Model += "-other"
 		}
-		require.Zero(t, s.intelligenceTarget(ctx, other).accountID)
+		otherTargets, _ := s.intelligenceTargets(ctx, other)
+		require.Empty(t, otherTargets)
 	}
 	key.ID++
 	record(&OpenAIForwardResult{})
-	require.Equal(t, 2, s.intelligenceTarget(ctx, c).sessions)
+	targets, _ = s.intelligenceTargets(ctx, c)
+	require.Equal(t, 2, targets[0].sessions)
 	require.Empty(t, cache.sessionBindings)
 }
 
@@ -78,18 +83,18 @@ func TestIntelligenceTrafficMigration(t *testing.T) {
 	a := IntelligenceSuccess{1, n - 3, "conversation"}
 	b := IntelligenceSuccess{2, n - 1, "conversation"}
 	occasional := IntelligenceSuccess{1, n, "other"}
-	require.Equal(t, int64(2), intelligenceTrafficTarget([]IntelligenceSuccess{occasional, b, b, a, a, a, a}, now).accountID)
-	require.Zero(t, intelligenceTrafficTarget([]IntelligenceSuccess{b, a, a, a}, now).accountID)
-	require.Zero(t, intelligenceTrafficTarget([]IntelligenceSuccess{b, b}, now.Add(IntelligenceTrafficWindow)).accountID)
+	require.Equal(t, int64(2), intelligenceTrafficTargets([]IntelligenceSuccess{occasional, b, b, a, a, a, a}, now)[0].accountID)
+	require.Empty(t, intelligenceTrafficTargets([]IntelligenceSuccess{b, a, a, a}, now))
+	require.Empty(t, intelligenceTrafficTargets([]IntelligenceSuccess{b, b}, now.Add(IntelligenceTrafficWindow)))
 	anon := IntelligenceSuccess{2, n, ""}
-	target := intelligenceTrafficTarget([]IntelligenceSuccess{anon, anon}, now)
+	target := intelligenceTrafficTargets([]IntelligenceSuccess{anon, anon}, now)[0]
 	require.Equal(t, int64(2), target.accountID)
 	require.Zero(t, target.sessions)
-	require.Equal(t, int64(1), intelligenceTrafficTarget([]IntelligenceSuccess{b, b, b, {1, n, "one"}, {1, n, "two"}}, now).accountID)
+	require.Equal(t, int64(1), intelligenceTrafficTargets([]IntelligenceSuccess{b, b, b, {1, n, "one"}, {1, n, "two"}}, now)[0].accountID)
 }
 
 func TestIntelligenceTrafficFollowsServedAccount(t *testing.T) {
-	for _, mode := range []string{"served", "unavailable", "busy", "isolated", "cooldown", "cache_error", "expired", "single"} {
+	for _, mode := range []string{"served", "unavailable", "busy", "isolated", "cooldown", "cache_error", "expired", "single", "admin", "user_first", "second_choice"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				resetOpenAIAdvancedSchedulerSettingCacheForTest()
@@ -112,6 +117,9 @@ func TestIntelligenceTrafficFollowsServedAccount(t *testing.T) {
 				record := func(id int64, session string) {
 					s.RecordIntelligenceSuccess(ctx, key, c.Model, c.Protocol, session, id, &OpenAIForwardResult{})
 				}
+				if mode == "admin" {
+					key.User.Role = RoleAdmin
+				}
 				record(1, "moved")
 				record(1, "moved")
 				record(1, "moved")
@@ -123,7 +131,17 @@ func TestIntelligenceTrafficFollowsServedAccount(t *testing.T) {
 				record(1, "occasional")
 				want := int64(1)
 				switch mode {
-				case "served":
+				case "user_first":
+					key.User.Role = RoleAdmin
+					for _, session := range []string{"a", "b", "c", "d"} {
+						record(1, session)
+					}
+					want = 2
+				case "second_choice":
+					record(1, "occasional")
+					record(2, "more")
+					slots[2] = false
+				case "served", "admin":
 					want = 2
 				case "unavailable":
 					repo.accounts = accounts[:1]
@@ -142,6 +160,16 @@ func TestIntelligenceTrafficFollowsServedAccount(t *testing.T) {
 				r := s.runIntelligenceCheck(ctx, c, &group, func(context.Context) (intelligence.DubiasScorer, error) { return fixedFingerprintScorer{"normal"}, nil })
 				require.Equal(t, "normal", r.Status, r.Error)
 				require.Equal(t, want, r.AccountID)
+				selected := intelligence.DecodeDubias(r.Answer).Selection
+				require.NotNil(t, selected)
+				switch mode {
+				case "admin":
+					require.Equal(t, "admin_traffic", selected.Source)
+				case "served", "user_first", "second_choice":
+					require.Equal(t, "traffic", selected.Source)
+				default:
+					require.Equal(t, "scheduler", selected.Source)
+				}
 				require.Equal(t, []int64{want, want, want}, upstream.ids)
 				require.Equal(t, []int64{want}, released)
 				require.Empty(t, cache.sessionBindings)

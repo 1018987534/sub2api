@@ -34,16 +34,22 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 	if config.Protocol == "chat_completions" {
 		capability = OpenAIEndpointCapabilityChatCompletions
 	}
-	target := s.intelligenceTarget(ctx, config)
+	targets, trafficSource := s.intelligenceTargets(ctx, config)
 	var account *Account
 	var release func()
-	source := "scheduler"
-	if target.accountID > 0 {
+	selectionInfo := &intelligence.DubiasSelection{Source: "scheduler"}
+	var preferredID int64
+	for _, target := range targets {
+		if preferredID == 0 {
+			preferredID = target.accountID
+		}
 		account, release = s.selectIntelligenceTarget(ctx, config, capability, target.accountID)
+		if account != nil {
+			selectionInfo.Source, selectionInfo.Sessions, selectionInfo.Successes = trafficSource, target.sessions, target.successes
+			break
+		}
 	}
-	if account != nil {
-		source = "traffic"
-	} else {
+	if account == nil {
 		selection, _, err := s.SelectAccountWithSchedulerForCapability(ctx, &config.GroupID, "", "", config.Model, nil, OpenAIUpstreamTransportHTTPSSE, capability, false, false, true)
 		if err != nil || selection == nil || selection.Account == nil {
 			return failed("fixed_account_selection_unavailable")
@@ -66,10 +72,32 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 	if release != nil {
 		defer release()
 	}
-	slog.Info("intelligence_probe_selected", "group_id", config.GroupID, "probe_id", config.ProbeID, "source", source, "account_id", account.ID, "preferred_id", target.accountID, "sessions", target.sessions, "successes", target.successes)
-	result := s.runIntelligenceFixedAccount(ctx, cancel, account, config, loader)
+	slog.Info("intelligence_probe_selected", "group_id", config.GroupID, "probe_id", config.ProbeID, "source", selectionInfo.Source, "account_id", account.ID, "preferred_id", preferredID, "sessions", selectionInfo.Sessions, "successes", selectionInfo.Successes)
+	result := s.runIntelligenceFixedAccount(ctx, cancel, account, config, loader, selectionInfo)
+	// Only this trusted group adapter owns an account. Preserve the failed sample
+	// and the lack of a fingerprint verdict, but count it for standby protection.
+	if parent.Err() == nil && failedIntelligenceSample(result, account.ID) {
+		result.Status = "degraded"
+	}
 	result.AccountID = account.ID
 	result.CheckedAt = start.UTC()
 	result.DurationMS = time.Since(start).Milliseconds()
 	return result
+}
+
+func failedIntelligenceSample(r intelligence.Record, id int64) bool {
+	f := r.Fingerprint
+	if id <= 0 || r.Status != "error" || f == nil || f.Reason != "sample_failed" || len(f.Samples) == 0 {
+		return false
+	}
+	for _, sample := range f.Samples {
+		if sample.AccountID != id {
+			return false
+		}
+	}
+	switch f.Samples[len(f.Samples)-1].ErrorCode {
+	case "http_error", "network_error", "response_invalid", "response_too_large", "request_failed", "timeout":
+		return true
+	}
+	return false
 }

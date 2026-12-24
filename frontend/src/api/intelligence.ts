@@ -29,9 +29,10 @@ export interface DubiasResult {
  built_at: string
  expected_model: string
  reason: string
+ selection?: { source: 'traffic' | 'admin_traffic' | 'scheduler'; sessions?: number; successes?: number }
  threshold?: number
  minimum_margin?: number
- samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; error_code?: string; http_status?: number; retries?: Array<{ http_status: number; request_id?: string; delay_ms: number }>}>
+ samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; error_code?: string; http_status?: number; limit_reason?: string; retries?: Array<{ http_status: number; request_id?: string; delay_ms: number; limit_reason?: string }>}>
  analysis?: {
   probability: number | null
   used_outputs?: number

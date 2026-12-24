@@ -128,7 +128,7 @@ func TestIntelligenceMultiModelPostgres(t *testing.T) {
 	require.Equal(t, "degraded", timelines[saved.Key()][0].Status, "plain text legacy record")
 	// Public status must agree across the timeline and detail without changing
 	// the stored status used by admin history and the standby threshold.
-	for _, reason := range []string{"unscorable_answers", "unscorable_sequence", "fingerprint_mismatch"} {
+	for _, reason := range []string{"unscorable_answers", "unscorable_sequence", "sample_failed", "fingerprint_mismatch"} {
 		payload, err := json.Marshal(DubiasResult{Detector: DetectorDubias, Reason: reason,
 			Samples: []DubiasSample{{Answer: "private text"}, {Answer: "abc"}, {Answer: "xyz"}}})
 		require.NoError(t, err)

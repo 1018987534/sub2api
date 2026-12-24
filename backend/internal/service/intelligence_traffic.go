@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ type IntelligenceTrafficCache interface {
 type IntelligenceScope struct {
 	GroupID         int64
 	Model, Protocol string
+	Admin           bool // Separate list so administrative traffic never evicts user sessions.
 }
 
 type IntelligenceSuccess struct {
@@ -31,7 +33,7 @@ type IntelligenceSuccess struct {
 }
 
 func (s *OpenAIGatewayService) RecordIntelligenceSuccess(ctx context.Context, key *APIKey, model, protocol, hash string, accountID int64, result *OpenAIForwardResult) {
-	if s == nil || key == nil || key.GroupID == nil || !IntelligenceProtectionGroupEligible(key.Group) || *key.GroupID != key.Group.ID || key.User == nil || key.User.IsAdmin() || accountID <= 0 || result == nil || result.ImageEndpoint || result.ImageCount > 0 || result.ClientDisconnect || !result.SucceededForScheduling() || (result.OpenAIWSMode && result.UpstreamTerminalEvent == "") {
+	if s == nil || key == nil || key.GroupID == nil || !IntelligenceProtectionGroupEligible(key.Group) || *key.GroupID != key.Group.ID || key.User == nil || ctx.Value(intelligenceRecoveryContextKey{}) == true || accountID <= 0 || result == nil || result.ImageEndpoint || result.ImageCount > 0 || result.ClientDisconnect || !result.SucceededForScheduling() || (result.OpenAIWSMode && result.UpstreamTerminalEvent == "") {
 		return
 	}
 	cache, ok := s.cache.(IntelligenceTrafficCache)
@@ -46,7 +48,7 @@ func (s *OpenAIGatewayService) RecordIntelligenceSuccess(ctx context.Context, ke
 	}
 	write, cancel := context.WithTimeout(ctx, 75*time.Millisecond)
 	defer cancel()
-	_ = cache.AddIntelligenceSuccess(write, IntelligenceScope{*key.GroupID, model, protocol}, event)
+	_ = cache.AddIntelligenceSuccess(write, IntelligenceScope{GroupID: *key.GroupID, Model: model, Protocol: protocol, Admin: key.User.IsAdmin()}, event)
 }
 
 type intelligenceTarget struct {
@@ -58,10 +60,10 @@ type intelligenceTarget struct {
 // Count a migrating session only on its latest successful account. A single
 // unrelated success must not displace an established route. Anonymous requests
 // count as traffic but cannot manufacture extra sessions.
-func intelligenceTrafficTarget(events []IntelligenceSuccess, now time.Time) intelligenceTarget {
+func intelligenceTrafficTargets(events []IntelligenceSuccess, now time.Time) []intelligenceTarget {
 	owners := make(map[string]int64)
 	targets := make(map[int64]intelligenceTarget)
-	var best intelligenceTarget
+	var ranked []intelligenceTarget
 	for _, e := range events {
 		if e.AccountID <= 0 || e.At <= now.Add(-IntelligenceTrafficWindow).Unix() || e.At > now.Unix()+5 {
 			continue
@@ -83,25 +85,50 @@ func intelligenceTrafficTarget(events []IntelligenceSuccess, now time.Time) inte
 			t.latest = e.At
 		}
 		targets[e.AccountID] = t
-		if t.successes >= 2 && (t.sessions > best.sessions || t.sessions == best.sessions && (t.successes > best.successes || t.successes == best.successes && t.latest > best.latest)) {
-			best = t
+	}
+	for _, t := range targets {
+		if t.successes >= 2 {
+			ranked = append(ranked, t)
 		}
 	}
-	return best
+	sort.Slice(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if a.sessions != b.sessions {
+			return a.sessions > b.sessions
+		}
+		if a.successes != b.successes {
+			return a.successes > b.successes
+		}
+		if a.latest != b.latest {
+			return a.latest > b.latest
+		}
+		return a.accountID < b.accountID
+	})
+	return ranked
 }
 
-func (s *OpenAIGatewayService) intelligenceTarget(ctx context.Context, c intelligence.Config) intelligenceTarget {
+// Look at real admin API traffic only when ordinary traffic cannot establish a
+// route. Internal fingerprint and recovery calls never enter either list.
+func (s *OpenAIGatewayService) intelligenceTargets(ctx context.Context, c intelligence.Config) ([]intelligenceTarget, string) {
 	cache, ok := s.cache.(IntelligenceTrafficCache)
 	if !ok {
-		return intelligenceTarget{}
+		return nil, "scheduler"
 	}
 	read, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
-	events, err := cache.RecentIntelligenceSuccesses(read, IntelligenceScope{c.GroupID, strings.TrimSpace(c.Model), c.Protocol})
-	if err != nil {
-		return intelligenceTarget{}
+	scope := IntelligenceScope{GroupID: c.GroupID, Model: strings.TrimSpace(c.Model), Protocol: c.Protocol}
+	for _, source := range []string{"traffic", "admin_traffic"} {
+		scope.Admin = source == "admin_traffic"
+		events, err := cache.RecentIntelligenceSuccesses(read, scope)
+		if err != nil {
+			break
+		}
+		if targets := intelligenceTrafficTargets(events, time.Now()); len(targets) > 0 {
+			// Bound scheduling work even if a group has a large pool. No model calls here.
+			return targets[:min(3, len(targets))], source
+		}
 	}
-	return intelligenceTrafficTarget(events, time.Now())
+	return nil, "scheduler"
 }
 
 // Restrict a single normal scheduling pass. Do not opt into the last-resort
