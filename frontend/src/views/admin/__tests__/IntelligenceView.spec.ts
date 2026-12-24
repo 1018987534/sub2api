@@ -41,7 +41,7 @@ describe('intelligence admin', () => {
   it.each([
     ['low_confidence', '置信度不足：最高概率 83.2%（要求 ≥90.0%）', '领先第二名 68.0 个百分点'],
     ['insufficient_evidence', '有效样本不足：仅 2/3 份通过解析', '已检测，解析到 18 个有效数字，最低要求 176 个。本题未达到评分要求。'],
-    ['sample_failed', '第 2 次采样失败：调用返回 HTTP 429', '调用返回 HTTP 429'],
+    ['sample_failed', '第 2 次采样失败，调用返回 HTTP 429', '调用返回 HTTP 429'],
   ])('explains %s using stored evidence in history and detail', async (reason, summary, detailText) => {
     const record: IntelligenceRecord = {
       id: 321, group_id: 1, status: 'error', error: reason, duration_ms: 1000, checked_at: '2026-12-21T01:46:18Z',
@@ -107,6 +107,26 @@ describe('intelligence admin', () => {
       await row.trigger('click')
       expect(wrapper.text().split(summary)).toHaveLength(3)
       expect(wrapper.text()).not.toContain('无法判定原因')
+    } finally { wrapper.unmount() }
+  })
+  it('shows the actual failure, selection and protection action without claiming a fingerprint mismatch', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 400, group_id: 1, status: 'degraded', error: 'sample_failed', paused: true, account_id: 77, duration_ms: 55000, checked_at: '2026-12-24T05:36:56Z', config,
+      fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
+        selection: { source: 'admin_traffic', sessions: 4, successes: 161 },
+        samples: [{ prompt: 'fixture', answer: '', expected_count: 300, http_status: 429, error_code: 'http_error', limit_reason: 'pending_requests',
+          retries: [{ http_status: 429, delay_ms: 12500, limit_reason: 'concurrency' }] }] },
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.get('.status-badge').text()).toBe('降智')
+      expect(row.text()).toContain('HTTP 429（待处理请求过多）')
+      expect(row.text()).toContain('未取得完整指纹，按降智计数，已转备用')
+      expect(row.text()).not.toContain('指纹不一致')
+      await row.trigger('click')
+      expect(wrapper.text()).toContain('管理员实际请求 · 4 个会话 · 161 次成功')
+      expect(wrapper.text()).toContain('HTTP 429（并发受限），等待 12.5 秒')
     } finally { wrapper.unmount() }
   })
   it('labels old failed samples without inventing a specific HTTP failure', async () => {

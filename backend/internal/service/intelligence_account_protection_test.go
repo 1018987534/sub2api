@@ -67,7 +67,7 @@ func (c *intelligenceResetCache) ResetForIntelligencePause(_ context.Context, id
 func (c *intelligenceResetCache) ClearIntelligencePause(context.Context, int64) error { return nil }
 
 func TestIntelligenceAccountProtection(t *testing.T) {
-	for _, scenario := range []string{"two", "only", "never_used", "stale_usage", "disabled", "cooldown", "model", "cache_rate", "profit", "ordinary_group", "pool_disabled"} {
+	for _, scenario := range []string{"two", "only", "rate_limited_target", "disabled_target", "never_used", "stale_usage", "disabled", "cooldown", "model", "cache_rate", "profit", "ordinary_group", "pool_disabled"} {
 		t.Run(scenario, func(t *testing.T) {
 			openAIAdvancedSchedulerSettingCache.Store((*cachedOpenAIAdvancedSchedulerSetting)(nil))
 			t.Cleanup(func() { openAIAdvancedSchedulerSettingCache.Store((*cachedOpenAIAdvancedSchedulerSetting)(nil)) })
@@ -78,6 +78,11 @@ func TestIntelligenceAccountProtection(t *testing.T) {
 			enabled := "true"
 			provider := cacheRateProviderStub{stats: map[int64]AccountCacheStats{}}
 			switch scenario {
+			case "rate_limited_target":
+				until := time.Now().Add(5 * time.Second)
+				a.RateLimitResetAt = &until
+			case "disabled_target":
+				a.Schedulable = false
 			case "never_used":
 				b.LastUsedAt = nil
 			case "stale_usage":
@@ -114,12 +119,17 @@ func TestIntelligenceAccountProtection(t *testing.T) {
 			start := time.Now()
 			paused, err := svc.ProtectDegradedIntelligenceAccount(context.Background(), group, 1, "gpt-6.1-sol", 0)
 			require.NoError(t, err)
-			if scenario != "ordinary_group" && scenario != "pool_disabled" {
+			if scenario != "ordinary_group" && scenario != "pool_disabled" && scenario != "disabled_target" {
 				require.True(t, paused)
 				require.Equal(t, int64(1), repo.pausedID)
 				require.Equal(t, int64(1), cache.resetID)
 				require.WithinDuration(t, start.Add(20*time.Minute), repo.until, time.Second)
 				require.True(t, repo.accounts[0].Schedulable, "quality flag must not globally disable the account")
+				if scenario == "rate_limited_target" {
+					require.NotNil(t, repo.accounts[0].RateLimitResetAt)
+					require.False(t, repo.accounts[0].IsSchedulable())
+					require.True(t, intelligenceIsolationActive(&repo.accounts[0], time.Now()))
+				}
 			} else {
 				require.False(t, paused)
 				require.Zero(t, repo.pausedID)

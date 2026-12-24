@@ -25,6 +25,9 @@ func (f fixedFingerprintScorer) BuiltAt() string { return "fixture" }
 func (f fixedFingerprintScorer) Analyze(outputs []lmfpd.Output, _ bool) (*lmfpd.Analysis, error) {
 	p, q, scope := .98, .02, "reference-closed-set"
 	prediction, other := "gpt-6.3-astra", "fixture-other"
+	if f.status == "sol" {
+		prediction = "gpt-6-astra" // Pinned reference class for the 6.1-sol test.
+	}
 	if f.status == "degraded" {
 		prediction, other = other, prediction
 	}
@@ -36,11 +39,12 @@ func (f fixedFingerprintScorer) Analyze(outputs []lmfpd.Output, _ bool) (*lmfpd.
 
 type fixedFingerprintUpstream struct {
 	httpUpstreamRecorder
-	payloads   map[int]string
-	ids        []int64
-	statuses   map[int]int
-	retryAfter string
-	at         []time.Time
+	payloads    map[int]string
+	ids         []int64
+	statuses    map[int]int
+	retryAfter  string
+	failureBody string
+	at          []time.Time
 }
 
 func (u *fixedFingerprintUpstream) Do(req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {
@@ -61,6 +65,9 @@ func (u *fixedFingerprintUpstream) Do(req *http.Request, proxy string, id int64,
 			h.Set("Retry-After", u.retryAfter)
 		}
 		payload = `{"error":{"message":"private-error"}}`
+		if u.failureBody != "" {
+			payload = u.failureBody
+		}
 	}
 	u.responses = []*http.Response{{StatusCode: code, Header: h, Body: io.NopCloser(strings.NewReader(payload))}}
 	return u.httpUpstreamRecorder.Do(req, proxy, id, concurrency)
@@ -122,7 +129,7 @@ func TestIntelligenceFixedAccountCompletedText(t *testing.T) {
 func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, protocol := range []string{"responses", "chat_completions", "messages"} {
-		for _, status := range []string{"normal", "degraded", "error", "sample_failed", "rate_limited", "server_error"} {
+		for _, status := range []string{"normal", "degraded", "error", "sample_failed", "rate_limited", "server_error", "pending"} {
 			t.Run(protocol+"/"+status, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					resetOpenAIAdvancedSchedulerSettingCacheForTest()
@@ -137,6 +144,9 @@ func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 					switch status {
 					case "sample_failed":
 						upstream.statuses = map[int]int{2: 500, 3: 500, 4: 500}
+					case "pending":
+						upstream.statuses = map[int]int{1: 429, 2: 429, 3: 429}
+						upstream.failureBody = `{"error":{"message":"Too many pending requests private-error"}}`
 					case "rate_limited":
 						upstream.statuses = map[int]int{2: 429}
 						upstream.retryAfter = "7"
@@ -151,13 +161,32 @@ func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 					r := svc.runIntelligenceCheck(context.Background(), c, &group, func(context.Context) (intelligence.DubiasScorer, error) { return fixedFingerprintScorer{status}, nil })
 					want, calls := status, 3
 					if status == "sample_failed" {
-						want, calls = "error", 4
+						want, calls = "degraded", 4
+					} else if status == "pending" {
+						want, calls = "degraded", 3
 					} else if status == "rate_limited" || status == "server_error" {
 						want, calls = "normal", 4
 					}
 					require.Equal(t, want, r.Status)
 					require.Len(t, upstream.ids, calls)
-					if status == "sample_failed" {
+					if status == "pending" {
+						require.Equal(t, "sample_failed", r.Error)
+						require.Nil(t, r.Fingerprint.Analysis)
+						require.Len(t, r.Fingerprint.Samples, 1)
+						sample := r.Fingerprint.Samples[0]
+						require.Equal(t, "pending_requests", sample.LimitReason)
+						require.Len(t, sample.Retries, 2)
+						require.Equal(t, "pending_requests", sample.Retries[0].LimitReason)
+						require.GreaterOrEqual(t, sample.Retries[0].DelayMS, int64(10_000))
+						require.GreaterOrEqual(t, sample.Retries[1].DelayMS, int64(20_000))
+						require.Equal(t, upstream.bodies[0], upstream.bodies[2])
+						require.NotContains(t, r.Answer, "private-error")
+						r.Config = &c
+						detail := intelligence.NewPublicRecordDetail(r)
+						require.Equal(t, "error", detail.Status)
+						require.True(t, detail.Unscorable)
+						require.NotContains(t, detail.Answer, "指纹不一致")
+					} else if status == "sample_failed" {
 						require.Equal(t, "sample_failed", r.Error)
 						require.Equal(t, "http_error", r.Fingerprint.Samples[1].ErrorCode)
 						require.Equal(t, 500, r.Fingerprint.Samples[1].HTTPStatus)
@@ -219,7 +248,7 @@ func TestIntelligenceRetriesRespectPerSampleAndRoundBudgets(t *testing.T) {
 		c := intelligence.DefaultConfig(79)
 		r := svc.runIntelligenceCheck(context.Background(), c, &group, func(context.Context) (intelligence.DubiasScorer, error) { return fixedFingerprintScorer{"normal"}, nil })
 
-		require.Equal(t, "error", r.Status)
+		require.Equal(t, "degraded", r.Status)
 		require.Equal(t, "sample_failed", r.Error)
 		require.Len(t, upstream.ids, 5)
 		require.Len(t, r.Fingerprint.Samples, 2)
@@ -303,5 +332,60 @@ func TestIntelligenceStandbyRecoveryKeepsOriginalConfiguration(t *testing.T) {
 				require.True(t, intelligenceIsolationActive(&repo.accounts[0], time.Now()))
 			}
 		})
+	}
+}
+
+func TestIntelligenceRetryRechecksExtendedCooldown(t *testing.T) {
+	for _, mode := range []string{"extend", "too_long", "deadline", "isolated", "disabled", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				initial := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
+				current := initial
+				reset := time.Now().Add(13 * time.Second)
+				deadline := time.Now().Add(90 * time.Second)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				switch mode {
+				case "too_long":
+					reset = time.Now().Add(65 * time.Second)
+				case "deadline":
+					deadline = time.Now().Add(12 * time.Second)
+				case "isolated":
+					current.Extra = map[string]any{intelligencePauseUntilKey: time.Now().Add(time.Hour).Format(time.RFC3339Nano)}
+				case "disabled":
+					current.Schedulable = false
+				case "cancelled":
+					cancel()
+				}
+				current.RateLimitResetAt = &reset
+				repo := &intelligenceProtectionRepo{schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{current}}}
+				svc := &OpenAIGatewayService{accountRepo: repo}
+				svc.openaiAccountRuntimeBlockUntil.Store(initial.ID, time.Now().Add(14*time.Second))
+				start := time.Now()
+				waited := svc.waitIntelligenceRetry(ctx, &initial, "model", 10*time.Second, deadline)
+				if mode == "extend" {
+					require.GreaterOrEqual(t, waited, 14*time.Second)
+					require.Less(t, waited, 15*time.Second)
+				} else {
+					require.Zero(t, waited)
+					require.LessOrEqual(t, time.Since(start), 10*time.Second)
+				}
+				require.Equal(t, &reset, repo.accounts[0].RateLimitResetAt)
+			})
+		})
+	}
+}
+
+func TestIntelligenceFailedSampleScope(t *testing.T) {
+	for _, code := range []string{"http_error", "timeout", "request_failed", "network_error", "response_invalid", "response_too_large", "cancelled", "credential_unavailable", "endpoint_unavailable", "request_invalid", ""} {
+		r := intelligence.Record{Status: "error", Fingerprint: &intelligence.DubiasResult{Reason: "sample_failed", Samples: []intelligence.DubiasSample{{AccountID: 9}, {AccountID: 9, ErrorCode: code}}}}
+		expected := code != "" && code != "cancelled" && code != "credential_unavailable" && code != "endpoint_unavailable" && code != "request_invalid"
+		require.Equal(t, expected, failedIntelligenceSample(r, 9), code)
+		r.Fingerprint.Samples[0].AccountID = 1
+		require.False(t, failedIntelligenceSample(r, 9))
+		require.False(t, failedIntelligenceSample(r, 0))
+	}
+	for _, reason := range []string{"low_confidence", "cancelled_or_timeout", "analysis_failed", "reference_unavailable", "challenge_failed"} {
+		require.False(t, failedIntelligenceSample(intelligence.Record{Status: "error", Fingerprint: &intelligence.DubiasResult{Reason: reason}}, 9))
 	}
 }

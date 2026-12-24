@@ -14,7 +14,11 @@ const maxIntelligenceSuccesses = 1024
 var _ service.IntelligenceTrafficCache = (*gatewayCache)(nil)
 
 func intelligenceTrafficKey(scope service.IntelligenceScope) string {
-	return fmt.Sprintf("intelligence:traffic:v1:%d:%s:%x", scope.GroupID, scope.Protocol, sha256.Sum256([]byte(scope.Model)))
+	prefix := "intelligence:traffic:v1:"
+	if scope.Admin {
+		prefix += "admin:"
+	}
+	return fmt.Sprintf("%s%d:%s:%x", prefix, scope.GroupID, scope.Protocol, sha256.Sum256([]byte(scope.Model)))
 }
 
 func (c *gatewayCache) AddIntelligenceSuccess(ctx context.Context, scope service.IntelligenceScope, event service.IntelligenceSuccess) error {

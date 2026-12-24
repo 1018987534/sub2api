@@ -99,11 +99,11 @@
             </section>
             <section class="form-section" aria-labelledby="answer-heading">
               <h3 id="answer-heading" class="section-heading"><span>03</span>Dubias 模型指纹</h3>
-              <p class="text-sm">每轮按当前分组正常选出一个账号，锁定该账号连续完成 3 道随机多语言数字题，在本站服务器本地对照固定参考库评分。不调用 AI 评审。</p>
-              <p class="mt-2 text-xs text-gray-500">三题均成功返回后，回答无法评分时，渠道状态页显示灰色“无法判定”，账号保护按降智计数。指纹不一致也计为降智。请求失败仍记为错误。指纹比对需要三份有效样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。置信度不足时无法判定。</p>
-              <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。临时限流或服务异常会在同一账号上重试原题，仍保持同一账号和并发名额。中途失败不切换其他账号拼样本，记为无法判定，不据此转备用或恢复。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
+              <p class="text-sm">优先检测近 45 分钟内同组、同型号、同协议的普通用户会话。没有足够样本时参考管理员的实际调用。依次尝试排名靠前的可用账号，未命中时按常规调度选号。锁定同一账号完成 3 道随机多语言数字题，由本站对照固定参考库评分。</p>
+              <p class="mt-2 text-xs text-gray-500">三题均成功返回后，回答无法评分时，渠道状态页显示灰色“无法判定”，账号保护按降智计数。指纹不一致也计为降智。固定账号的采样请求最终失败也按降智计数，渠道状态显示“无法判定”。未发出请求、系统取消或评分异常不计入降智。指纹比对需要三份有效样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。置信度不足时无法判定。</p>
+              <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。临时限流或服务异常会在同一账号上重试原题，仍保持同一账号和并发名额。中途失败不切换其他账号拼样本。达到保护门槛即转备用。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
             </section>
-            <p class="config-footnote">模型与 reasoning effort 沿用配置。合并指纹类别按固定参考库对应关系比对，未覆盖的型号无法判定。遇到临时限流或服务异常时，在同一账号上重试原题。每题最多重试 2 次，每轮合计最多重试 3 次。已收到的回答不重抽。保存采用版本号 CAS。</p>
+            <p class="config-footnote">模型与 reasoning effort 沿用配置。合并指纹类别按固定参考库对应关系比对，未覆盖的型号无法判定。临时限流时先等待冷却结束，单次最多等待 60 秒。每题最多重试 2 次，每轮合计最多重试 3 次。已收到的回答不重抽。保存采用版本号 CAS。</p>
           </div>
           <div v-if="!adding && draft.version" class="panel history-panel">
             <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold text-gray-900 dark:text-white">最近 7 天记录</h2><p class="text-xs text-gray-500">{{ draft.model }} · 点击记录查看检测回答</p></div><div class="flex gap-2"><button class="btn-secondary" :disabled="busy || dirty || !draft.version || !draft.api_key_id || keySelectionBlocked" @click="run">{{ running ? '已排队…' : '立即检测' }}</button><button class="btn-secondary" :disabled="historyLoading" @click="loadHistory()">刷新</button></div></div>
@@ -128,6 +128,7 @@
       <div v-if="detail" class="space-y-4 text-sm">
         <p>{{ statusLabels[detail.status] }} · {{ formatTime(detail.checked_at) }} · {{ detail.duration_ms }}ms · #{{ detail.id }}</p>
         <p>{{ detail.account_id ? '固定被测账号 #' + detail.account_id : '未记录被测账号' }}{{ detail.paused ? ' · 已转备用' : '' }}</p>
+        <p v-if="detail.fingerprint?.selection">选号依据 · {{ intelligenceSelection(detail.fingerprint.selection) }}</p>
         <section v-if="detail.status === 'error'"><h3>{{ detail.fingerprint ? '无法判定原因' : '检测错误' }}</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ intelligenceReason(detail) }}</pre></section>
         <section v-if="!detail.fingerprint && (detail.answer || detail.status !== 'error')"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
         <section v-if="detail.fingerprint">
@@ -138,7 +139,7 @@
           <DubiasPredictions class="my-3" :candidates="detail.fingerprint.analysis?.results" />
           <details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · {{ sample.account_id ? '账号 #' + sample.account_id : '历史未记录账号' }}</summary><p class="sample-diagnostic mt-2">{{ sampleDiagnostic(detail.fingerprint, index) }}</p>
           <ol v-if="sample.retries?.length" class="mt-2 text-xs text-gray-500">
-            <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求返回 HTTP {{ retry.http_status }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · 请求号 {{ retry.request_id }}</span></li>
+            <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求返回 HTTP {{ retry.http_status }}{{ limitReason(retry.limit_reason) }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · 请求号 {{ retry.request_id }}</span></li>
           </ol>
           <p v-if="sample.request_id" class="break-all text-xs text-gray-500">{{ sample.retries?.length ? '末次请求号' : '请求号' }} {{ sample.request_id }}</p><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
 
@@ -157,7 +158,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import IntelligenceRecoveryPanel from './IntelligenceRecoveryPanel.vue'
 import { statusLabels } from '@/features/channel-monitor-v2-cards/presentation'
 import DubiasPredictions from '@/features/channel-monitor-v2-cards/DubiasPredictions.vue'
-import { intelligenceReason, sampleDiagnostic } from './intelligenceDiagnostics'
+import { intelligenceReason, intelligenceSelection, limitReason, sampleDiagnostic } from './intelligenceDiagnostics'
 import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, runIntelligenceCheck, saveIntelligenceConfig, saveIntelligencePauseThreshold, type IntelligenceConfig, type IntelligenceRecord, getIntelligenceKeyOptions, type IntelligenceKeyOption } from '@/api/intelligence'
 import { getAll } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'

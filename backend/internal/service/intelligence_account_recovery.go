@@ -51,7 +51,7 @@ func (s *OpenAIGatewayService) runIntelligenceRecovery(parent context.Context, c
 	if slot.ReleaseFunc != nil {
 		defer slot.ReleaseFunc()
 	}
-	result := s.runIntelligenceFixedAccount(ctx, cancel, account, claim.Config, loader)
+	result := s.runIntelligenceFixedAccount(ctx, cancel, account, claim.Config, loader, nil)
 	result.AccountID = claim.AccountID
 	// Recovery history retains status only, never public samples or billing metrics.
 	result.Answer, result.Error, result.Fingerprint = "", "", nil
@@ -60,10 +60,10 @@ func (s *OpenAIGatewayService) runIntelligenceRecovery(parent context.Context, c
 
 // The trusted internal marker is a context key, never a client-supplied header.
 // Normal checks and recovery both keep the original deadline and account slot.
-func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, cancel context.CancelFunc, account *Account, config intelligence.Config, loader intelligence.DubiasLoader) intelligence.Record {
+func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, cancel context.CancelFunc, account *Account, config intelligence.Config, loader intelligence.DubiasLoader, selection *intelligence.DubiasSelection) intelligence.Record {
 	// Every sample uses the exact isolated account; no group fallback is possible.
 	roundRetriesUsed := 0
-	return intelligence.RunDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
+	return intelligence.RunSelectedDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
 		sample.AccountID = account.ID
 		path, body, err := intelligence.ProbeRequest(config)
 		if err != nil {
@@ -71,7 +71,7 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 		}
 		for {
 			// Never carry response bytes, headers or a request ID across attempts.
-			sample.RequestID = ""
+			sample.RequestID, sample.SampleLimitReason = "", ""
 			writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
 			c, _ := gin.CreateTestContext(writer)
 			c.Request, err = http.NewRequestWithContext(sampleCtx, http.MethodPost, path, bytes.NewReader(body))
@@ -109,13 +109,14 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 					return "", &intelligence.SampleError{Code: "network_error"}
 				}
 				if failure.StatusCode >= 400 {
+					sample.SampleLimitReason = intelligenceLimitReason(failure)
 					// Only an explicit HTTP rejection before any output is safe to repeat.
 					// Local 502s, partially written streams and unknown outcomes are terminal.
 					if roundRetriesUsed < intelligenceRoundRetries && writer.status == 0 && writer.body.Len() == 0 {
 						delay := intelligenceRetryDelay(failure, len(sample.SampleRetries))
-						if delay > 0 && s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, failure.SameAccountRetryDeadline) {
+						if waited := s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, failure.SameAccountRetryDeadline); waited > 0 {
 							roundRetriesUsed++
-							sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{HTTPStatus: failure.StatusCode, RequestID: sample.RequestID, DelayMS: delay.Milliseconds()})
+							sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{HTTPStatus: failure.StatusCode, RequestID: sample.RequestID, DelayMS: waited.Milliseconds(), LimitReason: sample.SampleLimitReason})
 							continue
 						}
 					}
@@ -133,7 +134,7 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 			}
 			return intelligence.ProbeAnswer(bytes.NewReader(writer.body.Bytes()), writer.header.Get("Content-Type"), config.Protocol)
 		}
-	}, loader)
+	}, loader, selection)
 }
 
 type intelligenceRecoveryWriter struct {

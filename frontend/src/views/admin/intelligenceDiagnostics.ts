@@ -4,9 +4,24 @@ type Sample = DubiasResult['samples'][number]
 const percent = (value: number) => (value * 100).toFixed(1) + '%'
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
+export function intelligenceSelection(selection: NonNullable<DubiasResult['selection']>): string {
+  if (selection.source === 'scheduler') return '常规调度（未命中可用的会话账号）'
+  const source = selection.source === 'traffic' ? '普通用户请求' : '管理员实际请求'
+  return source + ' · ' + (selection.sessions ?? 0) + ' 个会话 · ' + (selection.successes ?? 0) + ' 次成功'
+}
+
+export function limitReason(reason?: string): string {
+  switch (reason) {
+    case 'pending_requests': return '（待处理请求过多）'
+    case 'concurrency': return '（并发受限）'
+    case 'quota_window': return '（额度或重置窗口限制）'
+    default: return ''
+  }
+}
+
 function sampleFailure(sample: Sample): string {
   const retrySuffix = sample.retries?.length ? '，已在同一账号重试 ' + sample.retries.length + ' 次' : ''
-  if (sample.error_code === 'http_error' && sample.http_status) return '调用返回 HTTP ' + sample.http_status + retrySuffix
+  if (sample.error_code === 'http_error' && sample.http_status) return '调用返回 HTTP ' + sample.http_status + limitReason(sample.limit_reason) + retrySuffix
   const description = ({
     network_error: '网络连接失败', response_invalid: '响应不完整、为空或格式无效',
     response_too_large: '响应超过大小限制', timeout: '请求超时', cancelled: '请求已取消',
@@ -39,7 +54,9 @@ export function intelligenceReason(record: IntelligenceRecord): string {
     const samples = fingerprint?.samples || []
     const failed = samples.findIndex(sample => !!sample.error_code)
     const index = failed >= 0 ? failed : samples.length - 1
-    return index >= 0 ? '第 ' + (index + 1) + ' 次采样失败：' + sampleFailure(samples[index]!) : '采样调用失败，本轮未完成'
+    const message = index >= 0 ? '第 ' + (index + 1) + ' 次采样失败，' + sampleFailure(samples[index]!) : '采样调用失败，本轮未完成'
+    if (record.status !== 'degraded') return message
+    return message + '。未取得完整指纹，按降智计数' + (record.paused ? '，已转备用' : '')
   }
   return ({
     fingerprint_match: '指纹类别一致', fingerprint_mismatch: '指纹类别不一致',

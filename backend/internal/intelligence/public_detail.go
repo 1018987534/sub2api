@@ -74,7 +74,7 @@ type PublicSample struct {
 // Account protection uses the saved status. The public chart and detail show
 // only the fingerprint verdict, using the existing gray status for older clients.
 func publicVerdict(status, reason string) (string, bool) {
-	if status == "degraded" && (reason == "unscorable_answers" || reason == "unscorable_sequence") {
+	if status == "degraded" && (reason == "sample_failed" || reason == "unscorable_answers" || reason == "unscorable_sequence") {
 		return "error", true
 	}
 	return status, false

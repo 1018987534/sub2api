@@ -176,7 +176,12 @@ func (s *OpenAIGatewayService) ProtectDegradedIntelligenceAccount(ctx context.Co
 		copy.TempUnschedulableUntil = nil
 		target = &copy
 	}
-	if !isFirstTokenPriorityAccount(target) || !target.IsSchedulable() {
+	// Protection records a quality flag, it never admits new requests. A final
+	// 429/503 may have just installed a cooldown. Keep it intact for scheduling
+	// and recovery, but do not let it suppress this independent standby marker.
+	eligibility := *target
+	eligibility.RateLimitResetAt, eligibility.OverloadUntil, eligibility.TempUnschedulableUntil = nil, nil, nil
+	if !isFirstTokenPriorityAccount(target) || !eligibility.IsSchedulable() {
 		return false, nil
 	}
 	memberships, ok := s.accountRepo.(interface {

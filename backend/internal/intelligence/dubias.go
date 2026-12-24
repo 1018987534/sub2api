@@ -65,14 +65,16 @@ func DubiasModels() []string {
 // DubiasRetry describes a failed HTTP attempt that led to another request for
 // the same challenge. Only the final attempt contributes an answer or verdict.
 type DubiasRetry struct {
-	HTTPStatus int    `json:"http_status"`
-	RequestID  string `json:"request_id,omitempty"`
-	DelayMS    int64  `json:"delay_ms"`
+	LimitReason string `json:"limit_reason,omitempty"`
+	HTTPStatus  int    `json:"http_status"`
+	RequestID   string `json:"request_id,omitempty"`
+	DelayMS     int64  `json:"delay_ms"`
 }
 
 const maxStoredAnswerBytes = 64 << 10
 
 type DubiasSample struct {
+	LimitReason   string        `json:"limit_reason,omitempty"`
 	AccountID     int64         `json:"account_id,omitempty"`
 	Prompt        string        `json:"prompt"`
 	Answer        string        `json:"answer"`
@@ -87,17 +89,25 @@ type DubiasSample struct {
 	ObservedNumbers int `json:"observed_numbers,omitempty"`
 }
 
+// DubiasSelection contains only aggregate administrator diagnostics.
+type DubiasSelection struct {
+	Source    string `json:"source"`
+	Sessions  int    `json:"sessions,omitempty"`
+	Successes int    `json:"successes,omitempty"`
+}
+
 type DubiasResult struct {
-	Detector      string          `json:"detector"`
-	SDKRevision   string          `json:"sdk_revision"`
-	DataSHA256    string          `json:"data_sha256"`
-	BuiltAt       string          `json:"built_at"`
-	ExpectedModel string          `json:"expected_model"`
-	Reason        string          `json:"reason"`
-	Threshold     float64         `json:"threshold"`
-	Margin        float64         `json:"minimum_margin"`
-	Samples       []DubiasSample  `json:"samples"`
-	Analysis      *lmfpd.Analysis `json:"analysis,omitempty"`
+	Selection     *DubiasSelection `json:"selection,omitempty"`
+	Detector      string           `json:"detector"`
+	SDKRevision   string           `json:"sdk_revision"`
+	DataSHA256    string           `json:"data_sha256"`
+	BuiltAt       string           `json:"built_at"`
+	ExpectedModel string           `json:"expected_model"`
+	Reason        string           `json:"reason"`
+	Threshold     float64          `json:"threshold"`
+	Margin        float64          `json:"minimum_margin"`
+	Samples       []DubiasSample   `json:"samples"`
+	Analysis      *lmfpd.Analysis  `json:"analysis,omitempty"`
 }
 
 type DubiasScorer interface {
@@ -176,10 +186,14 @@ func LoadDubias(ctx context.Context) (DubiasScorer, error) {
 type SampleCall func(context.Context, Config, *Record) (string, error)
 
 func RunDubias(parent context.Context, c Config, call SampleCall, loader DubiasLoader) Record {
+	return RunSelectedDubias(parent, c, call, loader, nil)
+}
+
+func RunSelectedDubias(parent context.Context, c Config, call SampleCall, loader DubiasLoader, selection *DubiasSelection) Record {
 	start := time.Now()
 	r := Record{GroupID: c.GroupID, CheckedAt: start.UTC(), Status: "error"}
 	c = c.ForExecution()
-	result := &DubiasResult{Detector: DetectorDubias, SDKRevision: dubiasRevision, DataSHA256: dubiasDataSHA,
+	result := &DubiasResult{Selection: selection, Detector: DetectorDubias, SDKRevision: dubiasRevision, DataSHA256: dubiasDataSHA,
 		ExpectedModel: c.Model, Threshold: .90, Margin: .20, Samples: []DubiasSample{}}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(c.TimeoutSeconds)*time.Second)
 	defer cancel()
@@ -221,7 +235,7 @@ func RunDubias(parent context.Context, c Config, call SampleCall, loader DubiasL
 		}
 		sample := DubiasSample{
 			Prompt: challenge.Prompt, ExpectedCount: challenge.ExpectedCount,
-			RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
+			LimitReason: sampleRecord.SampleLimitReason, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
 		}
 		if err != nil {
 			sample.ErrorCode, sample.HTTPStatus = sampleFailureDiagnostic(ctx, err)
