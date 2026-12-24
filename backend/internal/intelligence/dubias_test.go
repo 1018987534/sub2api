@@ -100,7 +100,8 @@ func TestDubiasOfficialConformance(t *testing.T) {
 	if os.Getenv("DUBIAS_CONFORMANCE") != "1" {
 		t.Skip("opt-in real reference data check")
 	}
-	d, err := LoadDubias(context.Background())
+	// The fixture contains exact probabilities for the bundled data, not future banks.
+	d, err := loadPinnedDubias(context.Background())
 	require.NoError(t, err)
 	raw, err := os.ReadFile("testdata/dubias_conformance.json")
 	require.NoError(t, err)

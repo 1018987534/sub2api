@@ -1,7 +1,6 @@
 package intelligence
 
 import (
-	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -27,17 +26,8 @@ type PublicRecordDetail struct {
 // Use only labels from the reviewed, embedded reference bank. A stored result
 // can contain arbitrary display names, family metadata or private model IDs.
 var publicCandidateNames = func() map[string]string {
-	var bank struct {
-		Models []struct {
-			ID          string `json:"id"`
-			DisplayName string `json:"display_name"`
-		} `json:"models"`
-	}
-	if json.Unmarshal(dubiasBank, &bank) != nil {
-		return nil
-	}
-	names := make(map[string]string, len(bank.Models))
-	for _, model := range bank.Models {
+	names := make(map[string]string, len(pinnedDubiasBank.Models))
+	for _, model := range pinnedDubiasBank.Models {
 		names[model.ID] = model.DisplayName
 	}
 	return names
@@ -129,9 +119,12 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 			}
 			// Match the admin top five in saved order, including low-confidence
 			// scores. Never promote a lower rank over an unknown reference.
+			// A refreshed bank may split a previously merged class. Suppress
+			// changed labels until reviewed, without relabelling older results.
+			updated := newerDubias(result.BuiltAt, pinnedDubiasBank.BuiltAt)
 			for _, result := range a.Results[:min(5, len(a.Results))] {
 				name := publicCandidateNames[result.Model]
-				if name == "" {
+				if name == "" || (updated && name != result.DisplayName) {
 					break
 				}
 				candidate := PublicCandidate{DisplayName: name}

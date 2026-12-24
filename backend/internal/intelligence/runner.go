@@ -23,6 +23,8 @@ type Runner struct {
 	wg      sync.WaitGroup
 	now     func() time.Time
 
+	refreshReference func(context.Context) error
+
 	// Only the scheduling goroutine accesses these fields. Manual runs keep
 	// their immediate path and share only the existing bounded worker pool.
 	nextRefresh      time.Time
@@ -33,7 +35,10 @@ type Runner struct {
 
 func NewRunner(store Store, probe Prober, enabled func(context.Context) bool) *Runner {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Runner{Store: store, Probe: probe, Enabled: enabled, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 4), now: time.Now}
+	return &Runner{
+		Store: store, Probe: probe, Enabled: enabled, ctx: ctx, cancel: cancel,
+		slots: make(chan struct{}, 4), now: time.Now, refreshReference: liveDubias.refresh,
+	}
 }
 func (r *Runner) Start() {
 	r.mu.Lock()
@@ -42,6 +47,13 @@ func (r *Runner) Start() {
 		return
 	}
 	r.started = true
+	// Only the control runner owns updates. Stop cancels in-flight downloads;
+	// never block the scheduling loop or consume a model probe slot.
+	r.wg.Go(func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		runDubiasUpdates(r.ctx, ticker.C, r.refreshReference)
+	})
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
