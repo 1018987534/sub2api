@@ -111,21 +111,58 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 		for {
 			// Never carry response bytes, headers or a request ID across attempts.
 			sample.RequestID, sample.SampleLimitReason = "", ""
-			writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
+			writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel, probe: intelligenceProbeStream{retries: len(sample.SampleRetries)}}
 			attemptStart := time.Now()
 			forwarded, err := s.forwardIntelligenceAttempt(sampleCtx, writer, account, config.Protocol, path, body, roundRetriesUsed < intelligenceRoundRetries)
 			if err == errIntelligenceStalled || sampleCtx.Err() == context.DeadlineExceeded {
 				slog.Info("intelligence_probe_timeout", "account_id", account.ID, "question", question, "attempt", len(sample.SampleRetries)+1,
 					"attempt_ms", time.Since(attemptStart).Milliseconds(), "has_text", writer.textBytes > 0, "round_expired", sampleCtx.Err() == context.DeadlineExceeded)
 			}
-			if forwarded != nil && len(forwarded.RequestID) <= 128 {
-				sample.RequestID = forwarded.RequestID
+			sample.RequestID = writer.probe.requestID
+			if forwarded != nil {
+				if id := intelligenceRequestID(forwarded.RequestID); id != "" {
+					sample.RequestID = id
+				}
 			}
 			if writer.overflow {
 				return "", &intelligence.SampleError{Code: "response_too_large"}
 			}
 			if sampleCtx.Err() != nil {
 				return "", sampleCtx.Err()
+			}
+			var failure *UpstreamFailoverError
+			errors.As(err, &failure)
+			if failure != nil {
+				if id := intelligenceRequestID(failure.ResponseHeaders.Get("x-request-id")); id != "" {
+					sample.RequestID = id
+				}
+				if failure.transportOutcomeUnknown {
+					return "", &intelligence.SampleError{Code: "network_error"}
+				}
+			}
+			// Only the original stream reader can identify an interruption or a transient
+			// error after output. Never infer replayability from a generic forward error.
+			if probe := &writer.probe; err != nil && probe.code != "" {
+				attemptMS := time.Since(attemptStart).Milliseconds()
+				sample.SampleLimitReason = probe.limit
+				delay, until := probe.retryWindow(failure)
+				if roundRetriesUsed >= intelligenceRoundRetries || writer.status >= 400 || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					delay = 0
+				}
+				waited := s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, until)
+				slog.Info("intelligence_probe_stream_failure", "group_id", config.GroupID, "account_id", account.ID,
+					"recovery", selection == nil, "question", question, "attempt", len(sample.SampleRetries)+1,
+					"error_code", probe.code, "has_text", writer.textBytes > 0, "retry", waited > 0,
+					"wait_ms", waited.Milliseconds(), "attempt_ms", attemptMS, "request_id_hash", intelligenceAttemptTrace(&sample.RequestID))
+				if sampleCtx.Err() != nil {
+					return "", sampleCtx.Err()
+				}
+				if waited > 0 {
+					roundRetriesUsed++
+					sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{ErrorCode: probe.code, LimitReason: probe.limit, RequestID: sample.RequestID, DelayMS: waited.Milliseconds()})
+					continue
+				}
+				return "", &intelligence.SampleError{Code: probe.code}
 			}
 			if err == errIntelligenceStalled && roundRetriesUsed < intelligenceRoundRetries {
 				reason := "first_output_timeout"
@@ -140,33 +177,26 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 				sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{ErrorCode: reason, RequestID: sample.RequestID, DelayMS: waited.Milliseconds()})
 				continue
 			}
-			var failure *UpstreamFailoverError
-			if errors.As(err, &failure) && failure != nil {
-				if id := strings.TrimSpace(failure.ResponseHeaders.Get("x-request-id")); len(id) > 0 && len(id) <= 128 {
-					sample.RequestID = id
-				}
-				if failure.transportOutcomeUnknown {
-					return "", &intelligence.SampleError{Code: "network_error"}
-				}
-				if failure.StatusCode >= 400 {
-					sample.SampleLimitReason = intelligenceLimitReason(failure)
-					// Only an explicit HTTP rejection before any output is safe to repeat.
-					// Local 502s, partially written streams and unknown outcomes are terminal.
-					if roundRetriesUsed < intelligenceRoundRetries && !writer.outputStarted && (writer.status == 0 || writer.status == http.StatusOK) {
-						delay := intelligenceRetryDelay(failure, len(sample.SampleRetries))
-						if waited := s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, failure.SameAccountRetryDeadline); waited > 0 {
-							roundRetriesUsed++
-							sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{HTTPStatus: failure.StatusCode, RequestID: sample.RequestID, DelayMS: waited.Milliseconds(), LimitReason: sample.SampleLimitReason})
-							continue
-						}
+			if failure != nil && failure.StatusCode >= 400 {
+				sample.SampleLimitReason = intelligenceLimitReason(failure)
+				// Keep the existing guard for unclassified streams and HTTP errors.
+				if roundRetriesUsed < intelligenceRoundRetries && !writer.outputStarted && (writer.status == 0 || writer.status == http.StatusOK) {
+					delay := intelligenceRetryDelay(failure, len(sample.SampleRetries))
+					if waited := s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, failure.SameAccountRetryDeadline); waited > 0 {
+						roundRetriesUsed++
+						sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{HTTPStatus: failure.StatusCode, RequestID: sample.RequestID, DelayMS: waited.Milliseconds(), LimitReason: sample.SampleLimitReason})
+						continue
 					}
-					return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: failure.StatusCode}
 				}
+				return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: failure.StatusCode}
 			}
 			if writer.status >= 400 {
 				return "", &intelligence.SampleError{Code: "http_error", HTTPStatus: writer.status}
 			}
 			if err != nil || writer.status < 200 || writer.status >= 300 {
+				slog.Info("intelligence_probe_unclassified", "group_id", config.GroupID, "account_id", account.ID,
+					"recovery", selection == nil, "question", question, "attempt", len(sample.SampleRetries)+1,
+					"has_text", writer.textBytes > 0, "writer_status", writer.status, "request_id_hash", intelligenceAttemptTrace(&sample.RequestID))
 				return "", &intelligence.SampleError{Code: "request_failed"}
 			}
 			if writer.stream != nil {
@@ -194,6 +224,9 @@ func (s *OpenAIGatewayService) forwardIntelligenceAttempt(parent context.Context
 		writer.deadline = deadline
 		writer.progressTimer = time.AfterFunc(intelligenceFirstOutputWait, cancel)
 		defer writer.progressTimer.Stop()
+	}
+	if protocol == "responses" {
+		ctx = context.WithValue(ctx, intelligenceStreamKey{}, &writer.probe)
 	}
 	c, _ := gin.CreateTestContext(writer)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
@@ -231,6 +264,7 @@ func (s *OpenAIGatewayService) forwardIntelligenceAttempt(parent context.Context
 }
 
 type intelligenceRecoveryWriter struct {
+	probe         intelligenceProbeStream
 	progressTimer *time.Timer
 	deadline      time.Time
 	textBytes     int

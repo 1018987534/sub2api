@@ -117,7 +117,8 @@ func failedIntelligenceSample(r intelligence.Record, id int64) bool {
 		}
 	}
 	switch f.Samples[len(f.Samples)-1].ErrorCode {
-	case "http_error", "network_error", "response_invalid", "response_too_large", "request_failed", "timeout":
+	case "http_error", "network_error", "response_invalid", "response_too_large", "request_failed", "timeout",
+		"stream_limited", "stream_temporary", "stream_interrupted", "stream_rejected", "stream_invalid_request", "stream_failed":
 		return true
 	}
 	return false

@@ -50,15 +50,28 @@ export function limitReason(reason?: string): string {
   }
 }
 
+const streamErrors = new Map([
+  ['stream_limited', '流式响应被限流'],
+  ['stream_temporary', '流式响应遇到临时服务异常'],
+  ['stream_interrupted', '回答未完成，连接已中断'],
+  ['stream_rejected', '流式请求被拒绝'],
+  ['stream_invalid_request', '流式请求参数无效'],
+  ['stream_failed', '流式响应失败，原因未明确'],
+])
+
 export function retryDiagnostic(retry: NonNullable<Sample['retries']>[number]): string {
   if (retry.error_code === 'first_output_timeout') return '等待 180 秒仍未收到输出'
   if (retry.error_code === 'partial_output_timeout') return '正文中断 240 秒仍未完成'
+  const stream = streamErrors.get(retry.error_code ?? '')
+  if (stream) return stream + limitReason(retry.limit_reason)
   return retry.http_status ? '返回 HTTP ' + retry.http_status + limitReason(retry.limit_reason) : '调用失败'
 }
 
 function sampleFailure(sample: Sample): string {
   const retrySuffix = sample.retries?.length ? '，已在同一账号重试 ' + sample.retries.length + ' 次' : ''
   if (sample.error_code === 'http_error' && sample.http_status) return '调用返回 HTTP ' + sample.http_status + limitReason(sample.limit_reason) + retrySuffix
+  const stream = streamErrors.get(sample.error_code ?? '')
+  if (stream) return stream + limitReason(sample.limit_reason) + retrySuffix
   const description = ({
     network_error: '网络连接失败', response_invalid: '响应不完整、为空或格式无效',
     response_too_large: '响应超过大小限制', timeout: '请求超时', cancelled: '请求已取消',

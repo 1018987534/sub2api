@@ -43,13 +43,10 @@ func intelligenceLimitReason(f *UpstreamFailoverError) string {
 	return ""
 }
 
-// A zero delay stops this sample. Only explicit, temporary HTTP errors qualify.
-// Never retry a refusal, a failed stream, or a permanent account/request error.
+// A zero delay stops this sample. A raw failed frame cannot authorize a
+// retry. The private probe observer first classifies each stream failure.
 func intelligenceRetryDelay(f *UpstreamFailoverError, retries int) time.Duration {
-	if f == nil || retries >= intelligenceRoundRetries || f.transportOutcomeUnknown ||
-		f.StreamFailedFrame != nil || f.Stage == GatewayFailureStageAccountAuth || f.Stage == GatewayFailureStageRequestCompatibility ||
-		f.NextAccountAction == NextAccountStop || f.BoundUpstreamPassthrough || f.IsOpenAIRequestBodyTooLarge() ||
-		(f.SameAccountRetryMax > 0 && retries >= f.SameAccountRetryMax) || (f.RequestScopedTransient && !f.RetryableOnSameAccount) {
+	if f == nil || f.StreamFailedFrame != nil || retries >= intelligenceRoundRetries || intelligenceRetryBlocked(f, retries) {
 		return 0
 	}
 	base := time.Second
@@ -171,4 +168,10 @@ func (s *OpenAIGatewayService) waitIntelligenceRetry(ctx context.Context, accoun
 		}
 		wake = time.Now().Add(remaining)
 	}
+}
+
+func intelligenceRetryBlocked(f *UpstreamFailoverError, retries int) bool {
+	return f.transportOutcomeUnknown || f.Stage == GatewayFailureStageAccountAuth || f.Stage == GatewayFailureStageRequestCompatibility ||
+		f.NextAccountAction == NextAccountStop || f.BoundUpstreamPassthrough || f.IsOpenAIRequestBodyTooLarge() ||
+		(f.SameAccountRetryMax > 0 && retries >= f.SameAccountRetryMax) || (f.RequestScopedTransient && !f.RetryableOnSameAccount)
 }

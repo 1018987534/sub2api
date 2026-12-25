@@ -109,6 +109,27 @@ describe('intelligence admin', () => {
       expect(wrapper.text()).not.toContain('无法判定原因')
     } finally { wrapper.unmount() }
   })
+  it('distinguishes stream failures from HTTP statuses and preserves retry details', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 401, group_id: 1, status: 'degraded', error: 'sample_failed', duration_ms: 14779, checked_at: '2026-12-25T05:14:11Z', config,
+      fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
+        samples: [{ prompt: 'fixture', answer: '', expected_count: 330, error_code: 'stream_invalid_request', retries: [
+          { error_code: 'stream_temporary', delay_ms: 1100 }, { error_code: 'stream_interrupted', delay_ms: 2100 },
+          { error_code: 'stream_limited', limit_reason: 'concurrency', delay_ms: 12500 },
+        ] }] },
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.text()).toContain('流式请求参数无效，已在同一账号重试 3 次')
+      expect(row.text()).toContain('按降智计数')
+      await row.trigger('click')
+      expect(wrapper.text()).toContain('流式响应遇到临时服务异常，等待 1.1 秒')
+      expect(wrapper.text()).toContain('回答未完成，连接已中断，等待 2.1 秒')
+      expect(wrapper.text()).toContain('流式响应被限流（并发受限），等待 12.5 秒')
+      expect(wrapper.text()).not.toContain('HTTP 502')
+    } finally { wrapper.unmount() }
+  })
   it('shows the actual failure, selection and protection action without claiming a fingerprint mismatch', async () => {
     vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
       id: 400, group_id: 1, status: 'degraded', error: 'sample_failed', paused: true, account_id: 77, duration_ms: 55000, checked_at: '2026-12-24T05:36:56Z', config,

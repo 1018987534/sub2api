@@ -28,7 +28,8 @@ func sampleFailureDiagnostic(ctx context.Context, err error) (string, int) {
 			if failure.HTTPStatus >= 300 && failure.HTTPStatus <= 599 {
 				return failure.Code, failure.HTTPStatus
 			}
-		case "network_error", "response_invalid", "response_too_large", "credential_unavailable", "endpoint_unavailable", "request_invalid":
+		case "network_error", "response_invalid", "response_too_large", "credential_unavailable", "endpoint_unavailable", "request_invalid",
+			"stream_limited", "stream_temporary", "stream_interrupted", "stream_rejected", "stream_invalid_request", "stream_failed":
 			return failure.Code, 0
 		}
 	}

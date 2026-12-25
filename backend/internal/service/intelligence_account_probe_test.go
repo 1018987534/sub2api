@@ -390,7 +390,9 @@ func TestIntelligenceRetryRechecksExtendedCooldown(t *testing.T) {
 }
 
 func TestIntelligenceFailedSampleScope(t *testing.T) {
-	for _, code := range []string{"http_error", "timeout", "request_failed", "network_error", "response_invalid", "response_too_large", "cancelled", "credential_unavailable", "endpoint_unavailable", "request_invalid", ""} {
+	for _, code := range []string{"http_error", "timeout", "request_failed", "network_error", "response_invalid", "response_too_large",
+		"stream_temporary", "stream_limited", "stream_interrupted", "stream_rejected", "stream_invalid_request", "stream_failed",
+		"cancelled", "credential_unavailable", "endpoint_unavailable", "request_invalid", ""} {
 		r := intelligence.Record{Status: "error", Fingerprint: &intelligence.DubiasResult{Reason: "sample_failed", Samples: []intelligence.DubiasSample{{AccountID: 9}, {AccountID: 9, ErrorCode: code}}}}
 		expected := code != "" && code != "cancelled" && code != "credential_unavailable" && code != "endpoint_unavailable" && code != "request_invalid"
 		require.Equal(t, expected, failedIntelligenceSample(r, 9), code)
