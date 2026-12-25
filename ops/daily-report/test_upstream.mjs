@@ -204,3 +204,36 @@ test('billing 403 is not treated as expiry or retried through login',async()=>{
   const r=await billingExpiryFixture('forbidden');assert.equal(r.provider.status,'unverified');assert.equal(r.provider.reason,'HUMAN_AUTH_OR_FORBIDDEN');
   assert.equal(r.refreshes,0);assert.equal(r.logins,0);assert.equal(r.pages.length,1);
 });
+
+test('completed fixed-window bills survive adapter and vault discovery failures',async()=>{
+  const cached={origin:host,account_ref:'completed',status:'collected',rows:[{id:73,actual_cost:'0.01'}]};
+  for(const phase of ['adapter','vault']){
+    const result=await collectProviders({providers:[{origin:host}],resume:[cached],start:'2026-12-25T00:00:00+08:00',end:'2026-12-25T20:00:00+08:00'},
+      {store:{},vault:{withVault(){throw Error('fixture vault unavailable')}},call(){if(phase==='adapter')throw new SafeError('NETWORK_UNAVAILABLE');return{data:{code:0,data:{}}}}});
+    const saved=result.providers.filter(x=>x.status==='collected');
+    assert.equal(saved.length,1);assert.deepEqual(saved[0].rows,cached.rows);assert.equal(saved[0].session_action,'cached_bills');
+    assert.equal(result.providers.filter(x=>x.status==='unverified').length,1,'live discovery failure must remain explicit');
+  }
+});
+test('resume seeding deduplicates exact identities and cannot restore inactive origins or incomplete sources',async()=>{
+  const cached={origin:host,account_ref:'completed',status:'collected',rows:[{id:73}]};
+  const result=await collectProviders({providers:[{origin:host}],resume:[cached,cached,{...cached,origin:'https://retired.example'},{...cached,account_ref:'partial',status:'unverified'}]},
+    {store:{},vault:{},call(){throw new SafeError('NETWORK_UNAVAILABLE')}});
+  assert.deepEqual(result.providers.filter(x=>x.status==='collected').map(x=>[x.origin,x.account_ref]),[[host,'completed']]);
+});
+test('explicit login scope still restricts resumed identities before unavailable discovery',async()=>{
+  const {createHash}=await import('node:crypto');
+  const ref=value=>createHash('sha256').update(host+':'+value).digest('hex').slice(0,16);
+  const cached={origin:host,account_ref:ref(account),status:'collected',rows:[{id:73}]};
+  const result=await collectProviders({providers:[{origin:host}],login_accounts:{[host]:account},resume:[cached,{...cached,account_ref:ref('other')}]},
+    {store:{},vault:{},call(){throw new SafeError('NETWORK_UNAVAILABLE')}});
+  assert.deepEqual(result.providers.filter(x=>x.status==='collected').map(x=>x.account_ref),[ref(account)]);
+});
+test('successful discovery reuses each completed identity exactly once without login or bill reads',async()=>{
+  const {createHash}=await import('node:crypto');
+  const cached={origin:host,account_ref:createHash('sha256').update(host+':'+account).digest('hex').slice(0,16),status:'collected',rows:[{id:73}]};
+  let calls=0;
+  const result=await collectProviders({providers:[{origin:host}],resume:[cached]},
+    {store:{},vault:{withVault(cb){return cb(()=>[{type:1,login:{username:account,password:'fixture',uris:[{uri:host}]}}])}},call(){calls++;return{data:{code:0,data:{}}}}});
+  assert.equal(calls,1);assert.equal(result.providers.length,1);assert.deepEqual(result.providers[0].rows,cached.rows);
+});

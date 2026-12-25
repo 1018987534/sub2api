@@ -213,6 +213,13 @@ export async function collectProviders(input,{vault,store=new SessionStore(),cal
     let origin,adapter,status,loginHints={};
     try{
       origin=originOf(provider.origin);
+      // Fixed-window bills already collected survive unavailable live discovery.
+      const specified=input.login_accounts?.[origin];
+      const specifiedRef=specified?createHash('sha256').update(origin+':'+specified).digest('hex').slice(0,16):null;
+      for(const cached of input.resume??[]){
+        if(cached.origin!==origin||cached.status!=='collected'||(specifiedRef&&cached.account_ref!==specifiedRef))continue;
+        if(!results.some(x=>x.origin===origin&&x.account_ref===cached.account_ref))results.push({...cached,session_action:'cached_bills'});
+      }
       try{const b=call(origin,'/api/v1/settings/public').data;if(b.code===0&&b.data){adapter='sub2api';
         loginHints={captcha_configured:Boolean(b.data.turnstile_enabled||b.data.tencent_captcha_enabled||b.data.aliyun_captcha_enabled),
           agreement_configured:Boolean(b.data.login_agreement_enabled)};}}
@@ -220,13 +227,12 @@ export async function collectProviders(input,{vault,store=new SessionStore(),cal
       if(!adapter){const b=call(origin,'/api/status').data;if(b.success===true&&b.data){adapter='newapi';status=b.data;}}
       if(!adapter)throw new SafeError('UNSUPPORTED_BILLING_API');
       let accounts=await accountsFor(vault,origin);if(!accounts.length)throw new SafeError('CREDENTIAL_MISSING');
-      const specified=input.login_accounts?.[origin];
       if(specified){if(!accounts.includes(specified))throw new SafeError('EXACT_ACCOUNT_CREDENTIAL_MISSING');accounts=[specified];}
       else if(accounts.length>1&&!input.enumerate_exact_vault_accounts)throw new SafeError('CREDENTIAL_ACCOUNT_AMBIGUOUS');
       for(const account of accounts){
         const ref=createHash('sha256').update(origin+':'+account).digest('hex').slice(0,16);
         const cached=input.resume?.find(x=>x.origin===origin&&x.account_ref===ref&&x.status==='collected');
-        if(cached){results.push({...cached,session_action:'cached_bills'});continue;}
+        if(cached)continue;
         try{
           // Public configuration is a hint, not evidence of an actual challenge.
           // A normal login is attempted once; an actual challenge/refusal stops it.
