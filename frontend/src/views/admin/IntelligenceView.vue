@@ -5,11 +5,13 @@
         <div><h1 class="text-2xl font-semibold text-gray-900 dark:text-white">降智检测</h1><p class="mt-1 text-sm text-gray-500 dark:text-gray-400">仅检测名称包含“不降智”且已启用的分组；其他分组不展示，并自动关闭检测。</p></div>
 
       </header>
-      <div class="flex gap-5 border-b border-gray-200 pb-3 dark:border-dark-700" role="tablist" aria-label="检测类型">
+      <div class="flex flex-wrap gap-x-5 gap-y-2 border-b border-gray-200 pb-3 dark:border-dark-700" role="tablist" aria-label="检测类型">
         <button type="button" role="tab" :aria-selected="view === 'groups'" :class="view === 'groups' ? 'font-semibold text-emerald-600' : 'text-gray-500'" @click="view = 'groups'">分组检测</button>
         <button type="button" role="tab" :aria-selected="view === 'recovery'" :class="view === 'recovery' ? 'font-semibold text-emerald-600' : 'text-gray-500'" @click="view = 'recovery'">账号恢复检测</button>
         <button type="button" role="tab" :aria-selected="view === 'degraded'" :class="view === 'degraded' ? 'font-semibold text-emerald-600' : 'text-gray-500'" @click="view = 'degraded'">进入降智记录</button>
+        <button type="button" role="tab" :aria-selected="view === 'schedule'" :class="view === 'schedule' ? 'font-semibold text-emerald-600' : 'text-gray-500'" @click="view = 'schedule'">检测调度</button>
       </div>
+      <IntelligenceSchedulePanel v-if="view === 'schedule'" :groups="groups" :configs="configs" :initial-group="selected?.id" :initial-probe="draft?.probe_id" />
       <IntelligenceRecoveryPanel v-if="view === 'recovery'" />
       <IntelligenceDegradedPanel v-if="view === 'degraded'" />
       <form v-if="pauseThreshold !== null" v-show="view === 'groups'" class="panel px-5 py-4" aria-labelledby="pause-threshold-heading" @submit.prevent="savePauseThreshold">
@@ -101,7 +103,7 @@
             </section>
             <section class="form-section" aria-labelledby="answer-heading">
               <h3 id="answer-heading" class="section-heading"><span>03</span>Dubias 模型指纹</h3>
-              <p class="text-sm">优先检测近 45 分钟内同组、同型号、同协议的普通用户会话。没有足够样本时参考管理员的实际调用。依次尝试排名靠前的可用账号，未命中时按常规调度选号。锁定同一账号完成 3 道随机多语言数字题，本轮三题使用同一版本的参考库评分。</p>
+              <p class="text-sm">分组、模型、协议独立轮换。优先覆盖未测和最久未测的账号，有余量才加测热门账号。活跃度先看近 5 分钟的独立用户、会话和成功请求，再参考近 45 分钟的流量；普通用户优先，管理员实际调用补充。忙碌时顺延，不占用该账号的轮次。锁定同一账号完成 3 道随机多语言数字题，本轮三题使用同一版本的参考库评分。</p>
               <p class="mt-2 text-xs text-gray-500">每题的有效数字至少为要求数量的 55%（向上取整，且不少于 80 个）。三题均返回后，只要有一题有效数字不足，或数字序列无法评分，本轮直接按降智计数，不重抽。渠道状态页显示灰色“无法判定”。指纹不一致也计为降智。固定账号的采样请求最终失败也按降智计数，渠道状态显示“无法判定”。未发出请求、系统取消或评分异常不计入降智。指纹比对需要三份有效样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。置信度不足时无法判定。</p>
               <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。遇到临时网络故障、短期限流、服务异常或回答未完成就断流时，保留原账号和并发名额，丢弃未完成的片段后重试原题。收到明确拒绝、参数错误或账号失去资格时停止。中途失败不切换其他账号拼样本。达到保护门槛即转备用。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
             </section>
@@ -157,6 +159,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import IntelligenceSchedulePanel from './IntelligenceSchedulePanel.vue'
 import IntelligenceRecoveryPanel from './IntelligenceRecoveryPanel.vue'
 import IntelligenceDegradedPanel from './IntelligenceDegradedPanel.vue'
 import { statusLabels } from '@/features/channel-monitor-v2-cards/presentation'
@@ -168,7 +171,7 @@ import type { AdminGroup } from '@/types'
 import { formatIntelligenceModelLabel, INTELLIGENCE_CAPTION } from '@/features/channel-monitor-v2-cards/constants'
 
 const groups = ref<AdminGroup[]>([])
-const view = ref<'groups' | 'recovery' | 'degraded'>('groups')
+const view = ref<'groups' | 'recovery' | 'degraded' | 'schedule'>('groups')
 const selected = ref<AdminGroup | null>(null)
 const configs = ref<IntelligenceConfig[]>([])
 const defaults = ref<IntelligenceConfig | null>(null)

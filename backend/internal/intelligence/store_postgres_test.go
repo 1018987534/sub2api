@@ -133,6 +133,11 @@ func TestIntelligenceSavePostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, c.Version)
 	t.Log("INSERT version=1 interval=10 timeout=900")
+	preview, err := s.ScheduleConfig(ctx, c.Key())
+	require.NoError(t, err)
+	require.Equal(t, c, preview)
+	_, err = s.ScheduleConfig(ctx, ProbeKey{GroupID: 99, ProbeID: 7})
+	require.ErrorIs(t, err, sql.ErrNoRows)
 	_, err = db.ExecContext(ctx, `UPDATE intelligence_check_configs SET lease_token='in-flight', lease_until=NOW()+INTERVAL '15 minutes'`)
 	require.NoError(t, err)
 	stale := c

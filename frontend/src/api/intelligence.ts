@@ -22,6 +22,34 @@ export interface DubiasCandidate {
  display_name: string
  probability: number | null
 }
+export interface IntelligenceSelection {
+ source: 'traffic' | 'admin_traffic' | 'scheduler'
+ audience?: 'traffic' | 'admin_traffic'
+ sessions?: number
+ successes?: number
+ active_users?: number
+ active_conversations?: number
+ recent_successful_requests?: number
+ activity_rank?: number
+ rotation_position?: number
+ rotation_size?: number
+ skipped?: number
+ reason?: string
+}
+export interface IntelligenceSchedule {
+ items: Array<IntelligenceSelection & { account_name: string; last_checked_at: string | null }>
+ model: string
+ protocol: IntelligenceConfig['protocol']
+ enabled: boolean
+ interval_minutes: number
+ coverage_minutes: number
+ server_time: string
+}
+export async function getIntelligenceSchedule(groupId: number, probeId = 0, signal?: AbortSignal) {
+ return (await apiClient.get<IntelligenceSchedule>('/admin/intelligence-checks/' + groupId + '/schedule', {
+  params: { probe_id: probeId }, signal
+ })).data
+}
 export interface DubiasResult {
  detector: 'dubias-v1'
  sdk_revision: string
@@ -29,7 +57,7 @@ export interface DubiasResult {
  built_at: string
  expected_model: string
  reason: string
- selection?: { source: 'traffic' | 'admin_traffic' | 'scheduler'; sessions?: number; successes?: number }
+ selection?: IntelligenceSelection
  threshold?: number
  minimum_margin?: number
  samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; account_name?: string; error_code?: string; stop_reason?: string; http_status?: number; limit_reason?: string; retries?: Array<{ http_status?: number; error_code?: string; request_id?: string; delay_ms: number; limit_reason?: string }>}>

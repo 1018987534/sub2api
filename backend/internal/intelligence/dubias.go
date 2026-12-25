@@ -82,9 +82,18 @@ type DubiasSample struct {
 
 // DubiasSelection contains only aggregate administrator diagnostics.
 type DubiasSelection struct {
-	Source    string `json:"source"`
-	Sessions  int    `json:"sessions,omitempty"`
-	Successes int    `json:"successes,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	Audience            string `json:"audience,omitempty"`
+	Skipped             int    `json:"skipped,omitempty"`
+	Source              string `json:"source"`
+	Sessions            int    `json:"sessions,omitempty"`
+	Successes           int    `json:"successes,omitempty"`
+	ActiveUsers         int    `json:"active_users,omitempty"`
+	ActiveConversations int    `json:"active_conversations,omitempty"`
+	RecentSuccesses     int    `json:"recent_successful_requests,omitempty"`
+	ActivityRank        int    `json:"activity_rank,omitempty"`
+	RotationPosition    int    `json:"rotation_position,omitempty"`
+	RotationSize        int    `json:"rotation_size,omitempty"`
 }
 
 type DubiasResult struct {

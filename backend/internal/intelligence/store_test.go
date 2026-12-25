@@ -97,3 +97,21 @@ func TestIntelligenceFinishFencing(t *testing.T) {
 		})
 	}
 }
+
+func TestIntelligenceScheduleReadOnly(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	store := &SQLStore{DB: db}
+	raw, err := json.Marshal(DefaultConfig(4))
+	require.NoError(t, err)
+	for _, id := range []int64{0, 7} {
+		k := ProbeKey{GroupID: 4, ProbeID: id}
+		mock.ExpectQuery("SELECT c.config,c.version FROM .*intelligence_check_configs WHERE group_id=.*UNION ALL SELECT .*intelligence_check_model_configs WHERE group_id=.* AND id=.*JOIN groups g").WithArgs(k.GroupID, k.ProbeID).WillReturnRows(sqlmock.NewRows([]string{"config", "version"}).AddRow(raw, 5))
+		c, err := store.ScheduleConfig(t.Context(), k)
+		require.NoError(t, err)
+		require.Equal(t, k, c.Key())
+		require.Equal(t, 5, c.Version)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
