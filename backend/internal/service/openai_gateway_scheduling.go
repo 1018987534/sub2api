@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -1008,8 +1009,8 @@ func resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel string) strin
 }
 
 func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, error) {
-	account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
-	if err == nil && !stickyHit {
+	account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate, nil)
+	if err == nil && !stickyHit && !s.intelligenceAccountBlockedForGroup(ctx, account, groupID, time.Now()) {
 		s.bindLegacyStickyCandidate(ctx, groupID, sessionHash, account, OpenAIUpstreamTransportAny)
 	}
 	return account, err
@@ -1017,7 +1018,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 
 // selectAccountForModelWithExclusionsStickyHit 返回候选账号和粘性命中状态。
 // 由调用方根据最终的账号快照建立新绑定。
-func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, error) {
+func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool, generationPool func() ([]Account, error)) (*Account, bool, error) {
 	excludedIDs = userAccountExclusions(ctx, excludedIDs)
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
@@ -1035,8 +1036,15 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 	}
 
 	// 2. 获取可调度的 OpenAI 账号
-	// Get schedulable OpenAI accounts
-	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
+	// Generation owns the standby pass after slot acquisition. Slotless
+	// lookups can fall through directly using the same eligible snapshot.
+	var accounts []Account
+	var err error
+	if generationPool != nil {
+		accounts, err = generationPool()
+	} else {
+		accounts, err = s.listSchedulableAccounts(ctx, groupID, platform)
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("query accounts failed: %w", err)
 	}
@@ -1045,6 +1053,15 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 	// Select by priority + LRU
 	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
 
+	// Token counting and model lookup have no generation slot. Reuse their
+	// exact selector, without binding a temporary standby to the session.
+	if selected == nil && generationPool == nil && ctx.Err() == nil && groupID != nil && platform == PlatformOpenAI {
+		req := OpenAIAccountScheduleRequest{GroupID: groupID, Platform: platform, ExcludedIDs: excludedIDs}
+		if paused := s.intelligenceFallbackAccounts(ctx, req, accounts); len(paused) != 0 {
+			ctx = context.WithValue(ctx, intelligenceFallbackGroupKey{}, *groupID)
+			selected, compactBlocked, filterStats = s.selectBestAccount(ctx, groupID, platform, paused, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
+		}
+	}
 	if selected == nil {
 		return nil, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
 	}
@@ -1261,20 +1278,66 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 	// 分组利润控制：legacy 公共入口同样装门，保证不经
 	// selectAccountWithScheduler 的调用方也无法绕过利润准入。
 	ctx = s.withOpenAIProfitControlGate(ctx, groupID)
-	return s.selectAccountWithLoadAwareness(ctx, groupID, PlatformOpenAI, sessionHash, requestedModel, excludedIDs, false, "", true, OpenAIUpstreamTransportAny)
+	return s.selectLegacyWithStandby(ctx, OpenAIAccountScheduleRequest{
+		GroupID: groupID, Platform: PlatformOpenAI, SessionHash: sessionHash, RequestedModel: requestedModel,
+		ExcludedIDs: excludedIDs, UseUpstreamTokenCost: true, RequiredTransport: OpenAIUpstreamTransportAny,
+	})
 }
 
-func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool, requiredTransport OpenAIUpstreamTransport) (*AccountSelectionResult, error) {
-	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
-	excludedIDs = userAccountExclusions(ctx, excludedIDs)
-	platform = NormalizeOpenAICompatiblePlatform(platform)
-	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+// Run legacy routing unchanged first. An existing isolation can outlive the
+// priority switch; do not reset the retry cycle before trying those accounts.
+func (s *OpenAIGatewayService) selectLegacyWithStandby(ctx context.Context, req OpenAIAccountScheduleRequest) (*AccountSelectionResult, error) {
+	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, req.GroupID)
+	req.ExcludedIDs = userAccountExclusions(ctx, req.ExcludedIDs)
+	req.Platform = NormalizeOpenAICompatiblePlatform(req.Platform)
+	if s.checkChannelPricingRestriction(ctx, req.GroupID, req.RequestedModel) {
 		slog.Warn("channel pricing restriction blocked request",
-			"group_id", derefGroupID(groupID),
-			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+			"group_id", derefGroupID(req.GroupID),
+			"model", req.RequestedModel)
+		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, req.RequestedModel)
 	}
 
+	pool := sync.OnceValues(func() ([]Account, error) {
+		return s.listSchedulableAccounts(ctx, req.GroupID, req.Platform)
+	})
+	primary, err := s.selectAccountWithLoadAwareness(ctx, req, pool)
+	if !req.canTryIntelligenceStandby(ctx, primary, err) {
+		return primary, err
+	}
+	accounts, listErr := pool()
+	if listErr != nil {
+		return nil, listErr
+	}
+	paused := s.intelligenceFallbackAccounts(ctx, req, accounts)
+	if len(paused) == 0 {
+		return primary, err
+	}
+	scheduler := &defaultOpenAIAccountScheduler{service: s, stats: newOpenAIAccountRuntimeStats()}
+	req.intelligenceOverflow = true
+	req.RequirePrivacySet = s.openAIGroupRequiresPrivacySet(ctx, req.GroupID)
+	// A legacy sticky or single-pick wait may not have tried the other
+	// normal accounts yet. Prefer a free normal slot over any standby.
+	if primary != nil && (primary.stickySessionHit || !s.schedulingConfig().LoadBatchEnabled) {
+		req.PreserveStickyBinding = true
+		ready, _, _, _, pickErr := scheduler.selectFromLoadBalanceAccounts(ctx, req, accounts)
+		if pickErr != nil && !req.canTryIntelligenceStandby(ctx, ready, pickErr) {
+			return nil, pickErr
+		}
+		if ready != nil && ready.Acquired {
+			return ready, nil
+		}
+	}
+	standby, _, _, _, fallbackErr := scheduler.selectIntelligenceStandby(ctx, req, paused)
+	if primary != nil && (standby == nil || !standby.Acquired) {
+		return primary, nil
+	}
+	return standby, fallbackErr
+}
+
+func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Context, req OpenAIAccountScheduleRequest, pool func() ([]Account, error)) (*AccountSelectionResult, error) {
+	groupID, platform, sessionHash, requestedModel := req.GroupID, req.Platform, req.SessionHash, req.RequestedModel
+	excludedIDs, requireCompact, requiredCapability := req.ExcludedIDs, req.RequireCompact, req.RequiredCapability
+	useUpstreamTokenCost, requiredTransport := req.UseUpstreamTokenCost, req.RequiredTransport
 	cfg := s.schedulingConfig()
 	preferLowUpstreamRate := useUpstreamTokenCost && s.isOpenAILowUpstreamRatePriorityEnabled(ctx)
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
@@ -1286,7 +1349,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, stickyAccountID)
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {
-		account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
+		account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate, pool)
 		if err != nil {
 			return nil, err
 		}
@@ -1320,7 +1383,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}))
 	}
 
-	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
+	accounts, err := pool()
 	if err != nil {
 		return nil, err
 	}

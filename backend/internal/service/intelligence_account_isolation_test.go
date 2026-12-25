@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
@@ -229,4 +230,134 @@ func TestIntelligenceProtectionIgnoresOrdinaryGroups(t *testing.T) {
 	require.Equal(t, expired, account.GetExtraString(intelligencePauseUntilKey))
 	require.Equal(t, true, account.Extra[intelligenceRecoveryRequiredKey])
 	require.True(t, svc.intelligenceAccountBlockedForGroup(context.Background(), account, &protected.ID, time.Now()))
+}
+
+// The first-ranked normal and standby are both saturated. Even with TopK=1
+// the second normal must win before we consider the second standby.
+func TestIntelligenceStandbySelection(t *testing.T) {
+	for _, mode := range []string{"duration", "advanced", "legacy", "batch", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+			group := &Group{ID: 98, Name: "不降智-测试", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, RateMultiplier: 1}
+			ctx := WithAccountRotation(context.WithValue(context.Background(), ctxkey.Group, group))
+			const model = "gpt-6.3-astra"
+			repo := &schedulerTestOpenAIAccountRepo{}
+			cache := &openAISnapshotCacheStub{accountsByID: make(map[int64]*Account)}
+			for id := int64(1); id <= 4; id++ {
+				a := cacheRateTestAccount(id)
+				a.GroupIDs, a.Groups = []int64{group.ID}, []*Group{group}
+				a.Priority, a.Concurrency = int(id), 1
+				if id > 2 {
+					a.Extra = map[string]any{intelligenceRecoveryRequiredKey: true, intelligencePauseUntilKey: time.Now().Add(-time.Minute).Format(time.RFC3339Nano)}
+				}
+				repo.accounts = append(repo.accounts, *a)
+				cache.snapshotAccounts = append(cache.snapshotAccounts, a)
+				cache.accountsByID[id] = a
+			}
+			cfg := &config.Config{}
+			cfg.Gateway.Scheduling.LoadBatchEnabled = mode == "batch"
+			cfg.Gateway.OpenAIWS.LBTopK = 1
+			settings := &openAIAdvancedSchedulerSettingRepoStub{values: map[string]string{
+				SettingKeyTotalDurationPriorityEnabled: strconv.FormatBool(mode == "duration"),
+				openAIAdvancedSchedulerSettingKey:      strconv.FormatBool(mode == "advanced"),
+			}}
+			var acquisitions []int64
+			slots := schedulerTestConcurrencyCache{acquireResults: map[int64]bool{1: false, 2: true, 3: false, 4: true}, acquiredIDs: &acquisitions}
+			sticky := &schedulerTestGatewayCache{}
+			gateway := &OpenAIGatewayService{cfg: cfg, cache: sticky, accountRepo: repo,
+				schedulerSnapshot:  NewSchedulerSnapshotService(cache, nil, repo, nil, nil),
+				rateLimitService:   &RateLimitService{settingService: NewSettingService(settings, nil)},
+				concurrencyService: NewConcurrencyService(slots),
+			}
+			pick := func(c context.Context, ex map[int64]struct{}, prev, session string) (*AccountSelectionResult, error) {
+				if mode == "direct" {
+					return gateway.SelectAccountWithLoadAwareness(c, &group.ID, session, model, ex)
+				}
+				sel, _, err := gateway.SelectAccountWithSchedulerForCapability(c, &group.ID, prev, session, model, ex, OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityResponses, false, false, true)
+				return sel, err
+			}
+			expect := func(id int64, ex map[int64]struct{}) {
+				t.Helper()
+				r, err := pick(ctx, ex, "", "")
+				require.NoError(t, err)
+				require.NotNil(t, r)
+				if r.ReleaseFunc != nil {
+					defer r.ReleaseFunc()
+				}
+				require.True(t, r.Acquired)
+				require.Equal(t, id, r.Account.ID)
+			}
+			expect(2, nil)
+			require.NotContains(t, acquisitions, int64(3))
+			require.NotContains(t, acquisitions, int64(4))
+			ex := map[int64]struct{}{1: {}, 2: {}}
+			expect(4, ex)
+			require.Len(t, ex, 2)
+			slots.acquireResults[2] = false
+			expect(4, nil)
+			slots.acquireResults[4] = false
+			r, err := pick(ctx, nil, "", "")
+			require.NoError(t, err)
+			require.NotNil(t, r.WaitPlan)
+			require.LessOrEqual(t, r.WaitPlan.AccountID, int64(2))
+
+			// With just a busy sticky normal left in the normal tier, prefer
+			// its queue to a busy standby. A free standby can take this turn
+			// without rewriting the session's healthy binding.
+			sticky.sessionBindings = map[string]int64{"openai:existing": 1}
+			onlySticky := map[int64]struct{}{2: {}}
+			r, err = pick(WithStickySuccessOnly(ctx), onlySticky, "", "existing")
+			require.NoError(t, err)
+			require.NotNil(t, r.WaitPlan)
+			require.Equal(t, int64(1), r.WaitPlan.AccountID)
+			slots.acquireResults[4] = true
+			served := WithStickySuccessOnly(ctx)
+			r, err = pick(served, onlySticky, "", "existing")
+			require.NoError(t, err)
+			require.True(t, r.Acquired)
+			require.Equal(t, int64(4), r.Account.ID)
+			r.ReleaseFunc()
+			require.NoError(t, gateway.CommitOpenAISticky(served, &group.ID, "existing", r.Account.ID))
+			require.Equal(t, int64(1), sticky.sessionBindings["openai:existing"])
+			sticky.sessionBindings = nil
+			if mode != "direct" {
+				_, err = pick(ctx, ex, "resp_fixed", "")
+				require.ErrorIs(t, err, ErrNoAvailableAccounts)
+			}
+			last := map[int64]struct{}{1: {}, 2: {}, 3: {}}
+			_, err = pick(WithUserAccountBlacklist(ctx, []int64{4}), last, "", "")
+			require.ErrorIs(t, err, ErrNoAvailableAccounts)
+			until := time.Now().Add(time.Hour)
+			repo.accounts[3].TempUnschedulableUntil = &until
+			_, err = pick(ctx, last, "", "")
+			require.ErrorIs(t, err, ErrNoAvailableAccounts)
+			repo.accounts[3].TempUnschedulableUntil = nil
+			repo.accounts[3].Credentials = map[string]any{"model_mapping": map[string]any{"another-model": "another-model"}}
+			_, err = pick(ctx, last, "", "")
+			require.ErrorIs(t, err, ErrNoAvailableAccounts)
+			_, err = gateway.SelectAccountForTokenCountWithExclusions(ctx, &group.ID, "", model, OpenAIEndpointCapabilityChatCompletions, PlatformOpenAI, last)
+			require.ErrorIs(t, err, ErrNoAvailableAccounts)
+			repo.accounts[3].Credentials = nil
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			r, err = pick(canceled, last, "", "")
+			require.Error(t, err)
+			require.Nil(t, r)
+			slots.acquireResults[1] = true
+			expect(1, nil)
+			require.True(t, intelligenceIsolationActive(cache.accountsByID[4], time.Now()))
+
+			// Neither lookup uses a generation slot or establishes standby affinity.
+			acquisitions = nil
+			a, err := gateway.SelectAccountForTokenCountWithExclusions(ctx, &group.ID, "count", model, OpenAIEndpointCapabilityChatCompletions, PlatformOpenAI, last)
+			require.NoError(t, err)
+			require.Equal(t, int64(4), a.ID)
+			a, err = gateway.SelectAccountForModelWithExclusions(ctx, &group.ID, "lookup", model, last)
+			require.NoError(t, err)
+			require.Equal(t, int64(4), a.ID)
+			require.Empty(t, acquisitions)
+			require.Empty(t, sticky.sessionBindings)
+		})
+	}
 }

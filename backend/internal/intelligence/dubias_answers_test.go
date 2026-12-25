@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -188,6 +189,25 @@ func TestDubiasRealMixedAndUnscorableReplies(t *testing.T) {
 	require.Equal(t, base.Probability, mixed.Probability)
 	require.Equal(t, base.Prediction, mixed.Prediction)
 	require.Equal(t, 3, mixed.UsedOutputs)
+	// The minimum is per question, not a fixed 172 for every round.
+	numbers := lmfpd.ParseNumbers(replies[2].Text)
+	require.GreaterOrEqual(t, len(numbers), 172)
+	for _, n := range []int{44, 171, 172} {
+		trial := append([]lmfpd.Output(nil), replies...)
+		trial[2] = lmfpd.Output{ExpectedCount: 312, Text: fmt.Sprint(numbers[:n])}
+		a, err := d.Analyze(trial, true)
+		require.NoError(t, err)
+		require.Equal(t, 172, a.Diagnostics[2].MinimumNumbers)
+		require.Equal(t, n >= 172, a.Diagnostics[2].Accepted)
+		if n < 172 {
+			status, reason := DubiasVerdict("gpt-6.3-astra", a)
+			require.Equal(t, "degraded", status)
+			require.Equal(t, "unscorable_answers", reason)
+			require.Nil(t, a.Probability)
+		} else {
+			require.Equal(t, 3, a.UsedOutputs)
+		}
+	}
 	for _, answer := range []string{"letters", strings.Repeat("12, ", 18) + "uma"} {
 		replies[0] = lmfpd.Output{Text: answer, ExpectedCount: 310}
 		a, e := d.Analyze(replies, true)

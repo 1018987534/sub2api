@@ -109,13 +109,52 @@ describe('intelligence admin', () => {
       expect(wrapper.text()).not.toContain('无法判定原因')
     } finally { wrapper.unmount() }
   })
+  it('distinguishes stream failures from HTTP statuses and preserves retry details', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 401, group_id: 1, status: 'degraded', error: 'sample_failed', duration_ms: 14779, checked_at: '2026-12-25T05:14:11Z', config,
+      fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
+        samples: [{ prompt: 'fixture', answer: '', expected_count: 330, error_code: 'stream_invalid_request', retries: [
+          { error_code: 'stream_temporary', delay_ms: 1100 }, { error_code: 'stream_interrupted', delay_ms: 2100 },
+          { error_code: 'stream_limited', limit_reason: 'concurrency', delay_ms: 12500 },
+        ] }] },
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.text()).toContain('流式请求参数无效，已在同一账号重试 3 次')
+      expect(row.text()).toContain('按降智计数')
+      await row.trigger('click')
+      expect(wrapper.text()).toContain('流式响应遇到临时服务异常，等待 1.1 秒')
+      expect(wrapper.text()).toContain('回答未完成，连接已中断，等待 2.1 秒')
+      expect(wrapper.text()).toContain('流式响应被限流（并发受限），等待 12.5 秒')
+      expect(wrapper.text()).not.toContain('HTTP 502')
+    } finally { wrapper.unmount() }
+  })
+  it('explains why retrying stopped and labels local network traces separately', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 410, group_id: 1, status: 'degraded', error: 'sample_failed', duration_ms: 118078, checked_at: '2026-12-25T06:33:06Z', config,
+      fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
+        samples: [{ prompt: 'fixture', answer: '', expected_count: 324, error_code: 'network_error', stop_reason: 'account_changed',
+          request_id: 'probe:final', retries: [{ error_code: 'network_error', delay_ms: 2200, request_id: 'probe:local' }] }] },
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.text()).toContain('网络连接失败，已在同一账号重试 1 次。账号已不符合本轮检测条件')
+      await row.trigger('click')
+      expect(wrapper.text()).toContain('临时网络故障，未收到有效响应，等待 2.2 秒')
+      expect(wrapper.text()).toContain('本地追踪号 probe:local')
+      expect(wrapper.text()).toContain('本地追踪号 probe:final')
+      expect(wrapper.text()).not.toContain('HTTP 502')
+    } finally { wrapper.unmount() }
+  })
   it('shows the actual failure, selection and protection action without claiming a fingerprint mismatch', async () => {
     vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
       id: 400, group_id: 1, status: 'degraded', error: 'sample_failed', paused: true, account_id: 77, duration_ms: 55000, checked_at: '2026-12-24T05:36:56Z', config,
       fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
         selection: { source: 'admin_traffic', sessions: 4, successes: 161 },
         samples: [{ prompt: 'fixture', answer: '', expected_count: 300, http_status: 429, error_code: 'http_error', limit_reason: 'pending_requests',
-          retries: [{ http_status: 429, delay_ms: 12500, limit_reason: 'concurrency' }] }] },
+          retries: [{ http_status: 429, delay_ms: 12500, limit_reason: 'concurrency' }, { error_code: 'first_output_timeout', delay_ms: 1000 }, { error_code: 'partial_output_timeout', delay_ms: 1000 }] }] },
     }], has_more: false })
     const wrapper = mountView(); await flushPromises()
     try {
@@ -127,6 +166,9 @@ describe('intelligence admin', () => {
       await row.trigger('click')
       expect(wrapper.text()).toContain('管理员实际请求 · 4 个会话 · 161 次成功')
       expect(wrapper.text()).toContain('HTTP 429（并发受限），等待 12.5 秒')
+      expect(wrapper.text()).toContain('第 2 次请求等待 180 秒仍未收到输出')
+      expect(wrapper.text()).toContain('第 3 次请求正文中断 240 秒仍未完成')
+      expect(wrapper.text()).not.toContain('HTTP undefined')
     } finally { wrapper.unmount() }
   })
   it('labels old failed samples without inventing a specific HTTP failure', async () => {
@@ -142,22 +184,56 @@ describe('intelligence admin', () => {
   })
   it('explains fixed-account standby and independent recovery, and shows sample ownership', async () => {
     vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
-      id: 321, group_id: 1, account_id: 77, paused: true, status: 'degraded', duration_ms: 3000,
+      id: 321, group_id: 1, account_id: 45321, account_name: 'sample-primary', paused: true, status: 'degraded', duration_ms: 3000,
       checked_at: '2026-12-20T16:00:00Z', config, fingerprint: {
         detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'fingerprint_mismatch',
-        samples: [1, 2, 3].map(i => ({ prompt: 'sample ' + i, answer: 'answer', expected_count: 300, account_id: 77 }))
+        samples: [1, 2, 3].map(i => ({ prompt: 'sample ' + i, answer: 'answer', expected_count: 300, account_id: 45321, account_name: 'sample-primary' }))
       }
     }], has_more: false })
     const wrapper = mountView(); await flushPromises()
     expect(wrapper.text()).toContain('每轮只选一个账号并锁定完成 3 次采样')
     expect(wrapper.text()).toContain('中途失败不切换其他账号拼样本')
-      expect(wrapper.text()).toContain('每题最多重试 2 次，每轮合计最多重试 3 次')
+    expect(wrapper.text()).toContain('分组检测和恢复检测均为每轮三题合计最多重试 10 次，受整轮超时限制')
     expect(wrapper.text()).not.toContain('每次采样不自动重试')
     expect(wrapper.text()).not.toContain('不会据此自动转备用')
+    expect(wrapper.text()).toContain('本轮直接按降智计数，不重抽')
+    expect(wrapper.get('.history-row').text()).toContain('账号 sample-primary')
+    expect(wrapper.get('.history-row').text()).toContain('检测档位 low')
+    expect(wrapper.get('.history-row').text()).toContain('记录 #321')
     await wrapper.get('.history-row').trigger('click')
-    expect(wrapper.text()).toContain('固定被测账号 #77 · 已转备用')
-    expect(wrapper.findAll('details summary').map(e => e.text()).filter(t => t.includes('账号 #77'))).toHaveLength(3)
+    expect(wrapper.text()).toContain('固定被测账号 sample-primary · 已转备用')
+    expect(wrapper.findAll('details summary').filter(e => e.text().includes('账号 sample-primary'))).toHaveLength(3)
+    expect(wrapper.text()).not.toContain('45321')
     wrapper.unmount()
+  })
+  it('uses each historical sample’s own name and never renders account numbers in expanded evidence', async () => {
+    const samples = [45321, 45322, 45323].map(account_id => ({
+      account_id, prompt: 'sample', answer: '7, 8, 9', expected_count: 312, request_id: 'saved-request',
+    }))
+    const answer = JSON.stringify({ detector: 'dubias-v1', samples })
+    const record: IntelligenceRecord = {
+      id: 321, group_id: 1, checked_at: '2026-12-20T16:00:00Z', status: 'degraded', duration_ms: 3000, config, answer,
+      fingerprint: {
+        detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture',
+        expected_model: config.model, reason: 'unscorable_answers',
+        samples: samples.map((sample, i) => ({ ...sample, account_name: ['first', 'second', '  '][i] })),
+      },
+    }
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [record], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.text()).toContain('未记录被测账号')
+      await row.trigger('click')
+      const entries = wrapper.findAll('details')
+      expect(entries.slice(0, 3).map(e => e.get('summary span').text())).toEqual(['账号 first', '账号 second', '账号名称不可用'])
+      const data = JSON.parse(entries[3].get('pre').text())
+      expect(data.samples.map((v: {account_name: string}) => v.account_name)).toEqual(['first', 'second', '账号名称不可用'])
+      expect(data.samples[1].request_id).toBe('saved-request')
+      expect(data.samples[1].answer).toBe('7, 8, 9')
+      expect(wrapper.text()).not.toMatch(/account_id|4532[123]/)
+      expect(record.answer).toBe(answer)
+    } finally { wrapper.unmount() }
   })
   it('loads and saves the global pause threshold independently of group configuration', async () => {
     let threshold = 1
@@ -232,6 +308,9 @@ describe('intelligence admin', () => {
     await wrapper.get('[role="tab"][aria-selected="false"]').trigger('click'); await flushPromises()
     expect(getIntelligenceRecoveryHistory).toHaveBeenCalledWith(0, expect.any(AbortSignal))
     expect(wrapper.get('[aria-label="恢复检测调度"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('三题合计最多重试 10 次')
+    expect(wrapper.text()).toContain('正文中断 240 秒且回答未完成，会重试原题')
+    expect(wrapper.text()).toContain('三题指纹一致才恢复')
     await wrapper.findAll('[role="tab"]').find(b => b.text() === '分组检测')!.trigger('click')
     expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe('unsaved-model')
     wrapper.unmount()
@@ -369,10 +448,10 @@ describe('intelligence admin', () => {
       await rows[0].trigger('click')
       expect(wrapper.get('pre').text()).toBe('21')
       expect(wrapper.findAll('h3').map(heading => heading.text())).not.toContain('检测错误')
-      expect(rows[1].text()).toContain('账号 #42')
+      expect(rows[1].text()).toContain('账号名称不可用')
       await rows[1].trigger('click')
       expect(wrapper.findAll('pre').map(pre => pre.text())).toEqual(['检测响应不完整、为空或格式无效', 'partial answer'])
-      expect(wrapper.text()).toContain('被测账号 #42')
+      expect(wrapper.text()).not.toContain('#42')
     } finally { wrapper.unmount() }
   })
   it('reports manual enqueue failure and does not synthesize a successful result', async () => {

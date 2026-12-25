@@ -32,7 +32,7 @@ const (
 const (
 	openAIAdvancedSchedulerSettingCacheTTL  = 5 * time.Second
 	openAIAdvancedSchedulerSettingDBTimeout = 2 * time.Second
-	// ponytail: cap probes added when cost ordering expands configured Top-K;
+	// Cap slot and DB probes when cost or quality tiers expand Top-K;
 	// use bulk acquisition if a measured workload needs a higher ceiling.
 	openAIAccountSelectionProbeLimit = 64
 )
@@ -85,8 +85,10 @@ type OpenAIAccountScheduleRequest struct {
 	// priority is enabled. Zero disables the gate.
 	MinCacheRate            float64
 	FirstTokenProbeEligible bool
-	SubscriptionPriority    bool
-	PreserveStickyBinding   bool
+	// Preserve Top-K ranking, then check overflow before changing quality tiers.
+	intelligenceOverflow  bool
+	SubscriptionPriority  bool
+	PreserveStickyBinding bool
 	// DisableStickyEscape keeps task-owner lookups on their account even when
 	// generic sticky health or concurrency heuristics would prefer another.
 	DisableStickyEscape     bool
@@ -547,11 +549,13 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		loadBalanceReq.ExcludedIDs[escapedStickyAccountID] = struct{}{}
 	}
 	selection, candidateCount, topK, loadSkew, err := s.selectByLoadBalance(ctx, loadBalanceReq)
-	if escapedStickyAccountID > 0 && selection == nil &&
+	if escapedStickyAccountID > 0 && ctx.Err() == nil &&
 		(err == nil || errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrNoAvailableCompactAccounts)) {
-		// With no usable alternative, retain the original last-resort attempt.
-		// Rechecks still enforce model, group, privacy and quota restrictions.
-		selection, candidateCount, topK, loadSkew, err = s.selectByLoadBalance(ctx, req)
+		// A busy standby isn't an immediate alternative to a busy normal
+		// owner. Recheck the original pool before settling on its queue.
+		if selection == nil || (selection.WaitPlan != nil && s.service.intelligenceAccountBlockedForGroup(ctx, selection.Account, req.GroupID, time.Now())) {
+			selection, candidateCount, topK, loadSkew, err = s.selectByLoadBalance(ctx, req)
+		}
 	}
 	decision.Layer = openAIAccountScheduleLayerLoadBalance
 	decision.CandidateCount = candidateCount
@@ -1054,6 +1058,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	}
 
 	plan := openAIAccountLoadPlan{
+		includeOverflowFallback:   req.intelligenceOverflow,
 		allCandidates:             allCandidates,
 		candidates:                candidates,
 		staleSnapshotCompactRetry: staleSnapshotCompactRetry,
@@ -1726,28 +1731,58 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		accounts = modelFiltered
 	}
 
+	// Duration priority already checks the full list. Keep that hot path
+	// lazy. Other modes need bounded overflow only when a standby exists.
+	var paused []Account
+	if !req.FirstTokenPriority && req.allowsIntelligenceStandby(ctx) {
+		paused = s.service.intelligenceFallbackAccounts(ctx, req, accounts)
+		req.intelligenceOverflow = len(paused) != 0
+	}
 	selection, candidateCount, topK, loadSkew, err := s.selectFromLoadBalanceAccounts(ctx, req, accounts)
-	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
-		return selection, candidateCount, topK, loadSkew, err
+	if req.canTryIntelligenceStandby(ctx, selection, err) {
+		if req.FirstTokenPriority {
+			paused = s.service.intelligenceFallbackAccounts(ctx, req, accounts)
+		}
+		if len(paused) != 0 {
+			standby, count, k, skew, fallbackErr := s.selectIntelligenceStandby(ctx, req, paused)
+			// A wait plan is not an acquired slot. Never exchange the normal
+			// queue for a second wait or for an ineligible standby.
+			if selection == nil || (standby != nil && standby.Acquired) {
+				return standby, count, k, skew, fallbackErr
+			}
+		}
 	}
-	paused := s.intelligenceFallbackAccounts(ctx, req, accounts)
-	if len(paused) == 0 {
-		return selection, candidateCount, topK, loadSkew, err
-	}
+	return selection, candidateCount, topK, loadSkew, err
+}
 
-	// Retry only selection, with the same request constraints and exclusions.
-	// The allowance lasts for this selection and never updates recovery state.
+func (req OpenAIAccountScheduleRequest) allowsIntelligenceStandby(ctx context.Context) bool {
+	return ctx.Err() == nil && req.GroupID != nil && !req.DisableStickyEscape &&
+		NormalizeOpenAICompatiblePlatform(req.Platform) == PlatformOpenAI &&
+		(strings.TrimSpace(req.PreviousResponseID) == "" || req.PreviousResponseCanMove)
+}
+
+func (req OpenAIAccountScheduleRequest) canTryIntelligenceStandby(ctx context.Context, selection *AccountSelectionResult, err error) bool {
+	if !req.allowsIntelligenceStandby(ctx) {
+		return false
+	}
+	if selection != nil {
+		return err == nil && !selection.Acquired && selection.WaitPlan != nil
+	}
+	return errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrNoAvailableCompactAccounts)
+}
+
+// Only relax the group quality marker for this pass. Do not reintroduce
+// sticky accounts outside the filtered set, bind a standby or run a probe.
+func (s *defaultOpenAIAccountScheduler) selectIntelligenceStandby(ctx context.Context, req OpenAIAccountScheduleRequest, paused []Account) (*AccountSelectionResult, int, int, float64, error) {
 	ctx = context.WithValue(ctx, intelligenceFallbackGroupKey{}, *req.GroupID)
 	req.PreserveStickyBinding = true
 	req.FirstTokenProbeEligible = false
+	req.intelligenceOverflow = true
+	req.StickyAccountID, req.StickyPreviousAccountID = 0, 0
 	return s.selectFromLoadBalanceAccounts(ctx, req, paused)
 }
 
-func (s *defaultOpenAIAccountScheduler) intelligenceFallbackAccounts(ctx context.Context, req OpenAIAccountScheduleRequest, accounts []Account) []Account {
-	if req.GroupID == nil || NormalizeOpenAICompatiblePlatform(req.Platform) != PlatformOpenAI ||
-		(strings.TrimSpace(req.PreviousResponseID) != "" && !req.PreviousResponseCanMove) {
-		return nil
-	}
+func (s *OpenAIGatewayService) intelligenceFallbackAccounts(ctx context.Context, req OpenAIAccountScheduleRequest, accounts []Account) []Account {
 	now := time.Now()
 	var paused []Account
 	var group *Group
@@ -1756,12 +1791,12 @@ func (s *defaultOpenAIAccountScheduler) intelligenceFallbackAccounts(ctx context
 		if _, excluded := req.ExcludedIDs[account.ID]; excluded {
 			continue
 		}
-		if !isFirstTokenPriorityAccount(account) || !s.service.intelligenceAccountBlockedForGroup(ctx, account, req.GroupID, now) ||
+		if !isFirstTokenPriorityAccount(account) || !s.intelligenceAccountBlockedForGroup(ctx, account, req.GroupID, now) ||
 			!account.matchesSchedulingGroup(req.GroupID) {
 			continue
 		}
 		if group == nil {
-			group = s.service.intelligenceSchedulingGroup(ctx, account, *req.GroupID)
+			group = s.intelligenceSchedulingGroup(ctx, account, *req.GroupID)
 			if !IntelligenceProtectionGroupEligible(group) {
 				return nil
 			}
@@ -2875,7 +2910,12 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		}
 		effectiveExcludedIDs := cloneExcludedAccountIDs(excludedIDs)
 		for {
-			selection, err := s.selectAccountWithLoadAwareness(ctx, groupID, platform, legacySessionHash, requestedModel, effectiveExcludedIDs, requireCompact, requiredCapability, useUpstreamTokenCost, requiredTransport)
+			selection, err := s.selectLegacyWithStandby(ctx, OpenAIAccountScheduleRequest{
+				GroupID: groupID, Platform: platform, SessionHash: legacySessionHash, RequestedModel: requestedModel,
+				ExcludedIDs: effectiveExcludedIDs, RequireCompact: requireCompact, RequiredCapability: requiredCapability,
+				RequiredImageCapability: requiredImageCapability, UseUpstreamTokenCost: useUpstreamTokenCost,
+				RequiredTransport: requiredTransport, PreviousResponseID: previousResponseID, PreviousResponseCanMove: previousResponseCanMove,
+			})
 			if err != nil {
 				return nil, decision, err
 			}

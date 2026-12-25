@@ -12,6 +12,7 @@ func registerIntelligenceRoutes(admin *gin.RouterGroup, h *handler.Handlers, set
 	checks.GET("/config", h.Intelligence.Configs)
 	checks.PUT("/protection", h.Intelligence.UpdatePauseThreshold)
 	checks.GET("/recovery/history", h.Intelligence.RecoveryHistory)
+	checks.GET("/degraded/history", h.Intelligence.DegradedHistory)
 	checks.GET("/:groupID/keys", h.Intelligence.KeyOptions)
 	checks.PUT("/:groupID/config", h.Intelligence.Save)
 	checks.POST("/:groupID/models", h.Intelligence.AddModel)

@@ -53,8 +53,9 @@ func DubiasModels() []string {
 // DubiasRetry describes a failed HTTP attempt that led to another request for
 // the same challenge. Only the final attempt contributes an answer or verdict.
 type DubiasRetry struct {
+	ErrorCode   string `json:"error_code,omitempty"`
 	LimitReason string `json:"limit_reason,omitempty"`
-	HTTPStatus  int    `json:"http_status"`
+	HTTPStatus  int    `json:"http_status,omitempty"`
 	RequestID   string `json:"request_id,omitempty"`
 	DelayMS     int64  `json:"delay_ms"`
 }
@@ -62,8 +63,10 @@ type DubiasRetry struct {
 const maxStoredAnswerBytes = 64 << 10
 
 type DubiasSample struct {
+	StopReason    string        `json:"stop_reason,omitempty"`
 	LimitReason   string        `json:"limit_reason,omitempty"`
 	AccountID     int64         `json:"account_id,omitempty"`
+	AccountName   string        `json:"account_name,omitempty"` // Populated only for administrator history.
 	Prompt        string        `json:"prompt"`
 	Answer        string        `json:"answer"`
 	AnswerOmitted bool          `json:"answer_omitted,omitempty"`
@@ -166,7 +169,7 @@ func RunSelectedDubias(parent context.Context, c Config, call SampleCall, loader
 		}
 		sample := DubiasSample{
 			Prompt: challenge.Prompt, ExpectedCount: challenge.ExpectedCount,
-			LimitReason: sampleRecord.SampleLimitReason, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
+			StopReason: sampleRecord.SampleStopReason, LimitReason: sampleRecord.SampleLimitReason, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
 		}
 		if err != nil {
 			sample.ErrorCode, sample.HTTPStatus = sampleFailureDiagnostic(ctx, err)

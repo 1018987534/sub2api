@@ -32,7 +32,7 @@ export interface DubiasResult {
  selection?: { source: 'traffic' | 'admin_traffic' | 'scheduler'; sessions?: number; successes?: number }
  threshold?: number
  minimum_margin?: number
- samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; error_code?: string; http_status?: number; limit_reason?: string; retries?: Array<{ http_status: number; request_id?: string; delay_ms: number; limit_reason?: string }>}>
+ samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; account_name?: string; error_code?: string; stop_reason?: string; http_status?: number; limit_reason?: string; retries?: Array<{ http_status?: number; error_code?: string; request_id?: string; delay_ms: number; limit_reason?: string }>}>
  analysis?: {
   probability: number | null
   used_outputs?: number
@@ -44,7 +44,11 @@ export interface IntelligenceRecord {
  unscorable?: boolean
  fingerprint?: DubiasResult
  account_id?: number
+ account_name?: string
+ group_name?: string
  paused?: boolean
+ entered_at?: string
+ backfilled?: boolean
  id: number
  group_id: number
  checked_at: string
@@ -178,6 +182,12 @@ export async function runIntelligenceCheck(groupId: number, probeId?: number) {
 }
 export async function getIntelligenceHistory(groupId: number, beforeId = 0, probeId?: number) {
  return (await apiClient.get<{ items: IntelligenceRecord[]; has_more: boolean }>('/admin/intelligence-checks/' + groupId + '/history', { params: { before_id: beforeId, probe_id: probeId } })).data
+}
+
+export async function getIntelligenceDegradedHistory(beforeId = 0, signal?: AbortSignal) {
+ return (await apiClient.get<{ items: IntelligenceRecord[]; has_more: boolean; server_time: string }>(
+  '/admin/intelligence-checks/degraded/history', { params: { before_id: beforeId }, signal }
+ )).data
 }
 
 // Safe metadata only: no API credential is returned by this endpoint.

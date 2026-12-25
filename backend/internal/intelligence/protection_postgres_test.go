@@ -24,6 +24,8 @@ func TestIntelligenceProtectionPostgres(t *testing.T) {
 	_, err = db.ExecContext(ctx, `CREATE TEMP TABLE intelligence_check_configs(group_id BIGINT PRIMARY KEY,lease_token TEXT,lease_until TIMESTAMPTZ);
  CREATE TEMP TABLE intelligence_check_runs(id BIGSERIAL PRIMARY KEY,group_id BIGINT,checked_at TIMESTAMPTZ,duration_ms BIGINT,status TEXT,answer TEXT,error TEXT,config_snapshot JSONB,account_id BIGINT,request_id TEXT,paused BOOLEAN,protection_eligible BOOLEAN,probe_id BIGINT NOT NULL DEFAULT 0);
  CREATE TEMP TABLE usage_logs(id BIGSERIAL PRIMARY KEY,request_id TEXT,api_key_id BIGINT,group_id BIGINT,account_id BIGINT);
+ CREATE TEMP TABLE accounts(id BIGINT PRIMARY KEY,name TEXT NOT NULL,deleted_at TIMESTAMPTZ);
+ INSERT INTO accounts(id,name) VALUES (1,'primary'),(2,'secondary');
  SET search_path=pg_temp;
  INSERT INTO intelligence_check_configs VALUES(7,NULL,NULL)`)
 	require.NoError(t, err)
@@ -79,6 +81,37 @@ func TestIntelligenceProtectionPostgres(t *testing.T) {
 	require.Len(t, history, len(tests))
 	require.Equal(t, int64(1), history[0].AccountID)
 	require.True(t, history[0].Paused)
+	require.Equal(t, "primary", history[0].AccountName)
+	require.Empty(t, history[2].AccountName) // unattributed failure
+
+	// Old pooled history can have several different sample accounts. Read with
+	// one connection to ensure the history cursor is released before the lookup.
+	const answer = `{"detector":"dubias-v1","samples":[{"account_id":1},{"account_id":2},{"account_id":3}]}`
+	_, err = db.ExecContext(ctx, `INSERT INTO accounts VALUES (3,'removed',NOW())`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE intelligence_check_runs SET answer=$1,account_id=NULL WHERE id=$2`, answer, history[0].ID)
+	require.NoError(t, err)
+	page, err := s.History(ctx, ProbeKey{GroupID: 7}, time.Now().Add(-time.Hour), 0, 1)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Empty(t, page[0].AccountName)
+	require.Equal(t, answer, page[0].Answer)
+	require.NotNil(t, page[0].Fingerprint)
+	samples := page[0].Fingerprint.Samples
+	require.Len(t, samples, 3)
+	require.Equal(t, "primary", samples[0].AccountName)
+	require.Equal(t, "secondary", samples[1].AccountName)
+	require.Empty(t, samples[2].AccountName)
+	// Public detail must not require an accounts lookup or load any names.
+	_, err = db.ExecContext(ctx, "DROP TABLE pg_temp.accounts")
+	require.NoError(t, err)
+	plain, err := s.Record(ctx, 7, page[0].ID, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, answer, plain.Answer)
+	require.NotNil(t, plain.Fingerprint)
+	for _, sample := range plain.Fingerprint.Samples {
+		require.Empty(t, sample.AccountName)
+	}
 }
 
 func TestIntelligenceGlobalAccountPostgres(t *testing.T) {

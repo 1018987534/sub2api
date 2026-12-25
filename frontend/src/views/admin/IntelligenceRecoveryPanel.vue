@@ -5,12 +5,12 @@
       <button type="button" class="btn-secondary inline-flex items-center gap-2" :disabled="loading" @click="load()"><Icon name="refresh" size="sm" />刷新</button>
     </header>
     <p v-if="error" role="alert" class="recovery-error">{{ error }}</p>
-    <p class="muted">每个备用账号独立锁定完成 3 次采样。指纹一致才恢复；新保护记录沿用转备用时的模型、档位和协议。首次等待至少 20 分钟，异常或无法判定继续退避复测。</p>
+    <p class="muted">备用账号至少等待 20 分钟后开始复测，沿用转备用时的模型、档位和协议。遇到短期限流或并发已满，先等最多 60 秒。遇到临时网络故障、短期限流、服务异常或回答未完成就断流时，只在同一账号重试未完成的原题，三题合计最多重试 10 次，受整轮超时限制。时间和重试次数充足时，单题 180 秒未收到正文，或正文中断 240 秒且回答未完成，会重试原题。收到明确拒绝、参数错误或账号失去资格时停止。三题指纹一致才恢复，否则按下表间隔复测。</p>
     <h3>当前调度 <span class="muted">{{ queue.length }}</span></h3>
     <div class="recovery-table-scroll">
-      <table aria-label="恢复检测调度"><thead><tr><th>被测账号</th><th>状态</th><th>最近检测</th><th>下一次检测</th><th>重试间隔</th></tr></thead>
+      <table aria-label="恢复检测调度"><thead><tr><th>被测账号</th><th>状态</th><th>最近检测</th><th>下一次检测</th><th>轮次间隔</th></tr></thead>
         <tbody><tr v-for="entry in queue" :key="entry.account_id">
-          <td class="account-cell">{{ entry.account_name }} <span class="muted">#{{ entry.account_id }}</span></td>
+          <td class="account-cell">{{ entry.account_name?.trim() || '账号名称不可用' }}</td>
           <td>{{ entry.running ? '检测中' : entry.last_status ? '等待重试' : '等待首次检测' }}</td>
           <td>{{ entry.last_status ? statusLabel(entry.last_status) : '未检测' }}<small v-if="entry.last_checked_at">{{ formatTime(entry.last_checked_at) }}</small></td>
           <td>{{ entry.running ? '检测中' : formatTime(entry.next_run_at) }}</td><td>{{ entry.interval_minutes }} 分钟</td>
@@ -21,7 +21,7 @@
     <div class="recovery-table-scroll">
       <table aria-label="账号恢复检测记录"><thead><tr><th>被测账号</th><th>检测时间</th><th>结果</th><th>处理状态</th><th>配置来源 / 模型</th><th>耗时</th></tr></thead>
         <tbody><tr v-for="record in records" :key="record.id">
-          <td class="account-cell">{{ record.account_name }} <span class="muted">#{{ record.account_id }}</span></td>
+          <td class="account-cell">{{ record.account_name?.trim() || '账号名称不可用' }}</td>
           <td>{{ formatTime(record.started_at) }}<small v-if="record.finished_at">完成 {{ formatTime(record.finished_at) }}</small></td>
           <td><span class="status-badge" :class="'status-' + record.status">{{ statusLabel(record.status) }}</span></td>
           <td>{{ outcomeLabel(record.outcome) }}<small>第 {{ record.retry_step + 1 }} 档</small></td>

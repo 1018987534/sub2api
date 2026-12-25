@@ -21,6 +21,7 @@ type Store interface {
 	Claim(context.Context, ProbeKey, bool) (*Claim, error)
 	Finish(context.Context, *Claim, Record) error
 	History(context.Context, ProbeKey, time.Time, int64, int) ([]Record, error)
+	DegradedHistory(context.Context, int64, int) ([]Record, error)
 	Record(context.Context, int64, int64, time.Time) (Record, error)
 	Timelines(context.Context, []Config, time.Time, int) (map[ProbeKey][]TimelineRecord, error)
 	Prune(context.Context) error
@@ -383,7 +384,128 @@ func (s *SQLStore) History(ctx context.Context, key ProbeKey, since time.Time, b
 		}
 		results = append(results, r)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fillHistoryAccountNames(ctx, results); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// DegradedHistory returns the first protection-triggering check in each
+// account episode. Events are copied to a permanent audit table when a check
+// first pauses an account, so the regular seven-day probe retention cannot
+// erase this administrator history.
+func (s *SQLStore) DegradedHistory(ctx context.Context, beforeID int64, limit int) ([]Record, error) {
+	if limit < 1 || limit > 1000 {
+		limit = 1000
+	}
+	// A warm candidate may serve traffic before the migration commits. Group
+	// before applying the cursor so an older page cannot repeat a later episode.
+	var permanent bool
+	if err := s.DB.QueryRowContext(ctx, "SELECT to_regclass('intelligence_degraded_events') IS NOT NULL").Scan(&permanent); err != nil {
+		return nil, err
+	}
+	query := `SELECT run_id,group_id,checked_at,duration_ms,answer,error,config_snapshot,account_id,
+ account_name,group_name,entered_at,backfilled FROM intelligence_degraded_events
+ WHERE ($1=0 OR run_id<$1) ORDER BY run_id DESC LIMIT $2`
+	if !permanent {
+		query = `WITH marked AS (
+ SELECT r.id,r.account_id,(SELECT min(rr.finished_at) FROM intelligence_recovery_runs rr
+  WHERE rr.account_id=r.account_id AND rr.outcome='recovered' AND rr.finished_at>=r.checked_at) AS recovery
+ FROM intelligence_check_runs r
+ WHERE r.account_id IS NOT NULL AND r.paused AND r.status='degraded'
+), episodes AS (
+ SELECT min(id) AS run_id FROM marked GROUP BY account_id,recovery
+)
+SELECT r.id,r.group_id,r.checked_at,r.duration_ms,r.answer,r.error,r.config_snapshot,r.account_id,
+ COALESCE(a.name,''),COALESCE(g.name,''),r.checked_at + r.duration_ms * INTERVAL '1 millisecond',TRUE
+FROM episodes e JOIN intelligence_check_runs r ON r.id=e.run_id
+LEFT JOIN accounts a ON a.id=r.account_id LEFT JOIN groups g ON g.id=r.group_id
+WHERE ($1=0 OR r.id<$1) ORDER BY r.id DESC LIMIT $2`
+	}
+	rows, err := s.DB.QueryContext(ctx, query, beforeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	results := []Record{}
+	for rows.Next() {
+		r := Record{Status: "degraded", Paused: true}
+		var raw []byte
+		if err := rows.Scan(&r.ID, &r.GroupID, &r.CheckedAt, &r.DurationMS, &r.Answer, &r.Error, &raw, &r.AccountID,
+			&r.AccountName, &r.GroupName, &r.EnteredAt, &r.Backfilled); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &r.Config); err != nil {
+			return nil, err
+		}
+		r.Fingerprint = DecodeDubias(r.Answer)
+		// The evidence is a snapshot: renaming/deleting the account cannot change it.
+		if r.Fingerprint != nil {
+			for i := range r.Fingerprint.Samples {
+				sample := &r.Fingerprint.Samples[i]
+				if sample.AccountID == r.AccountID {
+					sample.AccountName = r.AccountName
+				}
+			}
+		}
+		results = append(results, r)
+	}
 	return results, rows.Err()
+}
+
+// Only admin history resolves names. Public timelines and individual detail
+// reads must not load them. Historical samples may belong to different accounts.
+func (s *SQLStore) fillHistoryAccountNames(ctx context.Context, records []Record) error {
+	ids := make([]int64, 0, len(records))
+	names := make(map[int64]string)
+	add := func(id int64) {
+		if _, present := names[id]; id > 0 && !present {
+			ids = append(ids, id)
+			names[id] = ""
+		}
+	}
+	for i := range records {
+		r := &records[i]
+		add(r.AccountID)
+		if r.Fingerprint != nil {
+			for _, sample := range r.Fingerprint.Samples {
+				add(sample.AccountID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT id, name FROM accounts WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL", pq.Array(ids))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		names[id] = strings.TrimSpace(name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range records {
+		r := &records[i]
+		r.AccountName = names[r.AccountID]
+		if r.Fingerprint != nil {
+			for j := range r.Fingerprint.Samples {
+				sample := &r.Fingerprint.Samples[j]
+				sample.AccountName = names[sample.AccountID]
+			}
+		}
+	}
+	return nil
 }
 
 func (s *SQLStore) Record(ctx context.Context, groupID, recordID int64, since time.Time) (Record, error) {
