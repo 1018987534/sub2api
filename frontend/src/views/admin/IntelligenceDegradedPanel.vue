@@ -42,7 +42,7 @@
             <summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · <span class="break-all">{{ accountLabel(sample) }}</span></summary>
             <p class="sample-diagnostic mt-2">{{ sampleDiagnostic(detail.fingerprint, index) }}</p>
             <ol v-if="sample.retries?.length" class="mt-2 text-xs text-gray-500">
-              <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求返回 HTTP {{ retry.http_status }}{{ limitReason(retry.limit_reason) }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · 请求号 {{ retry.request_id }}</span></li>
+              <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求{{ retryDiagnostic(retry) }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · 请求号 {{ retry.request_id }}</span></li>
             </ol>
             <p v-if="sample.request_id" class="break-all text-xs text-gray-500">{{ sample.retries?.length ? '末次请求号' : '请求号' }} {{ sample.request_id }}</p>
             <pre class="whitespace-pre-wrap break-words">{{ sample.answer_omitted ? '回答超过保存上限，已提交完整内容检测，未保存原文。' : sample.answer }}</pre>
@@ -62,7 +62,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import DubiasPredictions from '@/features/channel-monitor-v2-cards/DubiasPredictions.vue'
 import { getIntelligenceDegradedHistory, type IntelligenceRecord } from '@/api/intelligence'
-import { accountLabel, adminEvidence, intelligenceReason, intelligenceSelection, limitReason, sampleDiagnostic } from './intelligenceDiagnostics'
+import { accountLabel, adminEvidence, intelligenceReason, intelligenceSelection, retryDiagnostic, sampleDiagnostic } from './intelligenceDiagnostics'
 
 const records = ref<IntelligenceRecord[]>([])
 const loading = ref(false)

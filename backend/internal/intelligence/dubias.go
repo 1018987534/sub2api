@@ -53,8 +53,9 @@ func DubiasModels() []string {
 // DubiasRetry describes a failed HTTP attempt that led to another request for
 // the same challenge. Only the final attempt contributes an answer or verdict.
 type DubiasRetry struct {
+	ErrorCode   string `json:"error_code,omitempty"`
 	LimitReason string `json:"limit_reason,omitempty"`
-	HTTPStatus  int    `json:"http_status"`
+	HTTPStatus  int    `json:"http_status,omitempty"`
 	RequestID   string `json:"request_id,omitempty"`
 	DelayMS     int64  `json:"delay_ms"`
 }

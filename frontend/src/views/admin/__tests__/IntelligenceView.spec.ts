@@ -115,7 +115,7 @@ describe('intelligence admin', () => {
       fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
         selection: { source: 'admin_traffic', sessions: 4, successes: 161 },
         samples: [{ prompt: 'fixture', answer: '', expected_count: 300, http_status: 429, error_code: 'http_error', limit_reason: 'pending_requests',
-          retries: [{ http_status: 429, delay_ms: 12500, limit_reason: 'concurrency' }] }] },
+          retries: [{ http_status: 429, delay_ms: 12500, limit_reason: 'concurrency' }, { error_code: 'first_output_timeout', delay_ms: 1000 }] }] },
     }], has_more: false })
     const wrapper = mountView(); await flushPromises()
     try {
@@ -127,6 +127,8 @@ describe('intelligence admin', () => {
       await row.trigger('click')
       expect(wrapper.text()).toContain('管理员实际请求 · 4 个会话 · 161 次成功')
       expect(wrapper.text()).toContain('HTTP 429（并发受限），等待 12.5 秒')
+      expect(wrapper.text()).toContain('第 2 次请求等待 180 秒仍未收到输出')
+      expect(wrapper.text()).not.toContain('HTTP undefined')
     } finally { wrapper.unmount() }
   })
   it('labels old failed samples without inventing a specific HTTP failure', async () => {
@@ -151,7 +153,7 @@ describe('intelligence admin', () => {
     const wrapper = mountView(); await flushPromises()
     expect(wrapper.text()).toContain('每轮只选一个账号并锁定完成 3 次采样')
     expect(wrapper.text()).toContain('中途失败不切换其他账号拼样本')
-    expect(wrapper.text()).toContain('每题最多重试 2 次，每轮合计最多重试 3 次')
+    expect(wrapper.text()).toContain('分组检测和恢复检测均为每轮三题合计最多重试 10 次，受整轮超时限制')
     expect(wrapper.text()).not.toContain('每次采样不自动重试')
     expect(wrapper.text()).not.toContain('不会据此自动转备用')
     expect(wrapper.text()).toContain('本轮直接按降智计数，不重抽')
@@ -266,6 +268,8 @@ describe('intelligence admin', () => {
     await wrapper.get('[role="tab"][aria-selected="false"]').trigger('click'); await flushPromises()
     expect(getIntelligenceRecoveryHistory).toHaveBeenCalledWith(0, expect.any(AbortSignal))
     expect(wrapper.get('[aria-label="恢复检测调度"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('三题合计最多重试 10 次')
+    expect(wrapper.text()).toContain('三题指纹一致才恢复')
     await wrapper.findAll('[role="tab"]').find(b => b.text() === '分组检测')!.trigger('click')
     expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe('unsaved-model')
     wrapper.unmount()

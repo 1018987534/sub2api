@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -23,39 +24,76 @@ func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, c
 
 func (s *OpenAIGatewayService) runIntelligenceRecovery(parent context.Context, claim *intelligence.RecoveryClaim, loader intelligence.DubiasLoader) intelligence.Record {
 	start := time.Now()
-	r := intelligence.Record{AccountID: claim.AccountID, CheckedAt: start.UTC(), Status: "error"}
 	ctx, cancel := context.WithTimeout(context.WithValue(parent, intelligenceRecoveryContextKey{}, true), time.Duration(claim.Config.TimeoutSeconds)*time.Second)
 	defer cancel()
-	account, err := s.accountRepo.GetByID(ctx, claim.AccountID)
-	if err != nil || account == nil || account.Platform != PlatformOpenAI ||
-		account.GetExtraString(intelligencePauseUntilKey) != claim.Generation || !intelligenceIsolationActive(account, start) {
-		return r
+	account, slot, reason := s.acquireIntelligenceRecovery(ctx, claim)
+	admissionMS := time.Since(start).Milliseconds()
+	result := intelligence.Record{Status: "error"}
+	if slot != nil {
+		if slot.ReleaseFunc != nil {
+			defer slot.ReleaseFunc()
+		}
+		result = s.runIntelligenceFixedAccount(ctx, cancel, account, claim.Config, loader, nil)
 	}
-	until, err := time.Parse(time.RFC3339Nano, claim.Generation)
-	if err != nil || start.Before(until) {
-		return r
-	}
-	// Only the legacy intelligence block may be ignored. Disabled, expired,
-	// throttled and unrelated cooldown accounts remain untouched.
-	copy := *account
-	if strings.HasPrefix(copy.TempUnschedulableReason, "intelligence:") {
-		copy.TempUnschedulableUntil = nil
-	}
-	if !copy.IsSchedulable() {
-		return r
-	}
-	slot, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
-	if err != nil || slot == nil || !slot.Acquired {
-		return r
-	}
-	if slot.ReleaseFunc != nil {
-		defer slot.ReleaseFunc()
-	}
-	result := s.runIntelligenceFixedAccount(ctx, cancel, account, claim.Config, loader, nil)
 	result.AccountID = claim.AccountID
+	result.CheckedAt = start.UTC()
+	result.DurationMS = time.Since(start).Milliseconds()
+	// Only fixed diagnostic codes and counts go to the internal log. A claim's
+	// start time ties this record to its history row without logging the lease.
+	var retries, questions, httpStatus int
+	var code, limit string
+	if f := result.Fingerprint; f != nil {
+		reason = f.Reason
+		questions = len(f.Samples)
+		for _, sample := range f.Samples {
+			retries += len(sample.Retries)
+			code, httpStatus, limit = sample.ErrorCode, sample.HTTPStatus, sample.LimitReason
+		}
+	}
+	slog.Info("intelligence_recovery_probe", "account_id", claim.AccountID, "started_at", claim.StartedAt, "status", result.Status,
+		"reason", reason, "error_code", code, "http_status", httpStatus, "limit_reason", limit, "questions", questions, "retries", retries, "admission_ms", admissionMS, "duration_ms", result.DurationMS)
 	// Recovery history retains status only, never public samples or billing metrics.
 	result.Answer, result.Error, result.Fingerprint = "", "", nil
 	return result
+}
+
+// A short rate limit or a busy slot at the scheduled instant should not cost
+// the account an entire recovery round. Re-read the episode before acquiring
+// the slot, without holding it while another request is still using it.
+func (s *OpenAIGatewayService) acquireIntelligenceRecovery(ctx context.Context, claim *intelligence.RecoveryClaim) (*Account, *AcquireResult, string) {
+	until, err := time.Parse(time.RFC3339Nano, claim.Generation)
+	if err != nil || time.Now().Before(until) {
+		return nil, nil, "not_due"
+	}
+	limit := time.Now().Add(intelligenceMaxRetryWait)
+	for waits := 0; ; waits++ {
+		account, err := s.accountRepo.GetByID(ctx, claim.AccountID)
+		if err != nil || account == nil || ctx.Err() != nil {
+			return nil, nil, "account_unavailable"
+		}
+		if account.ID != claim.AccountID || account.Platform != PlatformOpenAI || account.GetExtraString(intelligencePauseUntilKey) != claim.Generation || !intelligenceIsolationActive(account, time.Now()) {
+			return nil, nil, "superseded"
+		}
+		delay, ok := s.intelligenceAdmission(ctx, account, claim.Config.Model, true)
+		if !ok {
+			return nil, nil, "unschedulable"
+		}
+		reason := "cooldown"
+		if delay == 0 {
+			slot, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+			if err != nil || slot == nil {
+				return nil, nil, "slot_unavailable"
+			}
+			if slot.Acquired {
+				return account, slot, ""
+			}
+			reason = "slot_busy"
+			delay = intelligenceAdmissionInterval
+		}
+		if !waitIntelligenceAdmission(ctx, waits, delay, limit) {
+			return nil, nil, reason
+		}
+	}
 }
 
 // The trusted internal marker is a context key, never a client-supplied header.
@@ -73,24 +111,7 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 			// Never carry response bytes, headers or a request ID across attempts.
 			sample.RequestID, sample.SampleLimitReason = "", ""
 			writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
-			c, _ := gin.CreateTestContext(writer)
-			c.Request, err = http.NewRequestWithContext(sampleCtx, http.MethodPost, path, bytes.NewReader(body))
-			if err != nil {
-				return "", err
-			}
-			c.Request.Header.Set("Content-Type", "application/json")
-			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
-			var forwarded *OpenAIForwardResult
-			switch config.Protocol {
-			case "responses":
-				forwarded, err = s.Forward(sampleCtx, c, account, body)
-			case "chat_completions":
-				forwarded, err = s.ForwardAsChatCompletions(sampleCtx, c, account, body, "", "")
-			case "messages":
-				forwarded, err = s.ForwardAsAnthropic(sampleCtx, c, account, body, "", "")
-			default:
-				return "", intelligence.ErrInvalid
-			}
+			forwarded, err := s.forwardIntelligenceAttempt(sampleCtx, writer, account, config.Protocol, path, body, roundRetriesUsed < intelligenceRoundRetries)
 			if forwarded != nil && len(forwarded.RequestID) <= 128 {
 				sample.RequestID = forwarded.RequestID
 			}
@@ -99,6 +120,15 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 			}
 			if sampleCtx.Err() != nil {
 				return "", sampleCtx.Err()
+			}
+			if err == errIntelligenceNoOutput && !writer.outputStarted && roundRetriesUsed < intelligenceRoundRetries {
+				waited := s.waitIntelligenceRetry(sampleCtx, account, config.Model, time.Second, time.Time{})
+				if waited <= 0 {
+					return "", context.DeadlineExceeded
+				}
+				roundRetriesUsed++
+				sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{ErrorCode: "first_output_timeout", RequestID: sample.RequestID, DelayMS: waited.Milliseconds()})
+				continue
 			}
 			var failure *UpstreamFailoverError
 			if errors.As(err, &failure) && failure != nil {
@@ -112,7 +142,7 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 					sample.SampleLimitReason = intelligenceLimitReason(failure)
 					// Only an explicit HTTP rejection before any output is safe to repeat.
 					// Local 502s, partially written streams and unknown outcomes are terminal.
-					if roundRetriesUsed < intelligenceRoundRetries && writer.status == 0 && writer.body.Len() == 0 {
+					if roundRetriesUsed < intelligenceRoundRetries && !writer.outputStarted && (writer.status == 0 || writer.status == http.StatusOK) {
 						delay := intelligenceRetryDelay(failure, len(sample.SampleRetries))
 						if waited := s.waitIntelligenceRetry(sampleCtx, account, config.Model, delay, failure.SameAccountRetryDeadline); waited > 0 {
 							roundRetriesUsed++
@@ -137,13 +167,57 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 	}, loader, selection)
 }
 
+const intelligenceFirstOutputWait = 3 * time.Minute
+
+var errIntelligenceNoOutput = errors.New("intelligence sample first output timeout")
+
+// Bound only the silent part of a synthetic challenge. Detach neither the
+// gateway nor the request from the round. Do not overlap attempts, or cut a
+// slow answer short once it starts. Leave the final minute for a useful retry.
+func (s *OpenAIGatewayService) forwardIntelligenceAttempt(parent context.Context, writer *intelligenceRecoveryWriter, account *Account, protocol, path string, body []byte, canRetry bool) (*OpenAIForwardResult, error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	if deadline, ok := parent.Deadline(); canRetry && ok && time.Until(deadline) > intelligenceFirstOutputWait+time.Minute {
+		writer.firstOutputTimer = time.AfterFunc(intelligenceFirstOutputWait, cancel)
+		defer writer.firstOutputTimer.Stop()
+	}
+	c, _ := gin.CreateTestContext(writer)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	c.Request = req
+	req.Header.Set("Content-Type", "application/json")
+	SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+	var forwarded *OpenAIForwardResult
+	switch protocol {
+	case "responses":
+		forwarded, err = s.Forward(ctx, c, account, body)
+	case "chat_completions":
+		forwarded, err = s.ForwardAsChatCompletions(ctx, c, account, body, "", "")
+	case "messages":
+		forwarded, err = s.ForwardAsAnthropic(ctx, c, account, body, "", "")
+	default:
+		return nil, intelligence.ErrInvalid
+	}
+	// A real HTTP rejection, uncertain transport error or partial stream keeps
+	// its own classification even if it races the timer.
+	if ctx.Err() == context.Canceled && parent.Err() == nil && !writer.outputStarted && (writer.status == 0 || writer.status == http.StatusOK) &&
+		errors.Is(err, context.Canceled) {
+		return forwarded, errIntelligenceNoOutput
+	}
+	return forwarded, err
+}
+
 type intelligenceRecoveryWriter struct {
-	header   http.Header
-	body     bytes.Buffer
-	stream   *intelligence.ProbeSSE
-	status   int
-	overflow bool
-	cancel   context.CancelFunc
+	firstOutputTimer *time.Timer
+	outputStarted    bool
+	header           http.Header
+	body             bytes.Buffer
+	stream           *intelligence.ProbeSSE
+	status           int
+	overflow         bool
+	cancel           context.CancelFunc
 }
 
 func (w *intelligenceRecoveryWriter) Header() http.Header { return w.header }
@@ -156,6 +230,17 @@ func (w *intelligenceRecoveryWriter) Flush() {}
 func (w *intelligenceRecoveryWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
+	}
+	// Both Responses paths emit comment-only keepalives while the first
+	// output is pending. They carry no answer and cannot disable the timer.
+	if !w.outputStarted && strings.Contains(w.header.Get("Content-Type"), "text/event-stream") && (bytes.Equal(b, []byte(": keepalive\n\n")) || bytes.Equal(b, []byte(":\n\n"))) {
+		return len(b), nil
+	}
+	if len(b) > 0 && !w.outputStarted {
+		w.outputStarted = true
+		if w.firstOutputTimer != nil {
+			w.firstOutputTimer.Stop()
+		}
 	}
 	if w.stream == nil && w.body.Len() == 0 && strings.Contains(w.header.Get("Content-Type"), "text/event-stream") {
 		w.stream = &intelligence.ProbeSSE{}

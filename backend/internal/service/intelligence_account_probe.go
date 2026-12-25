@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -34,31 +35,53 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 	if config.Protocol == "chat_completions" {
 		capability = OpenAIEndpointCapabilityChatCompletions
 	}
-	targets, trafficSource := s.intelligenceTargets(ctx, config)
+	limit := start.Add(intelligenceMaxRetryWait)
 	var account *Account
-	var release func()
-	selectionInfo := &intelligence.DubiasSelection{Source: "scheduler"}
+	var selectionInfo *intelligence.DubiasSelection
 	var preferredID int64
-	for _, target := range targets {
-		if preferredID == 0 {
-			preferredID = target.accountID
+	// Re-run normal admission only until the first slot is acquired. The rest
+	// of the round is pinned to that single account, even after a rejection.
+	for waits := 0; ; waits++ {
+		if ctx.Err() != nil {
+			return failed("fixed_account_selection_unavailable")
 		}
-		account, release = s.selectIntelligenceTarget(ctx, config, capability, target.accountID)
+		targets, trafficSource := s.intelligenceTargets(ctx, config)
+		var release func()
+		selectionInfo = &intelligence.DubiasSelection{Source: "scheduler"}
+		preferredID = 0
+		for _, target := range targets {
+			if preferredID == 0 {
+				preferredID = target.accountID
+			}
+			account, release = s.selectIntelligenceTarget(ctx, config, capability, target.accountID)
+			if account != nil {
+				selectionInfo.Source, selectionInfo.Sessions, selectionInfo.Successes = trafficSource, target.sessions, target.successes
+				break
+			}
+		}
+
 		if account != nil {
-			selectionInfo.Source, selectionInfo.Sessions, selectionInfo.Successes = trafficSource, target.sessions, target.successes
+			if release != nil {
+				defer release()
+			}
 			break
 		}
-	}
-	if account == nil {
 		selection, _, err := s.SelectAccountWithSchedulerForCapability(ctx, &config.GroupID, "", "", config.Model, nil, OpenAIUpstreamTransportHTTPSSE, capability, false, false, true)
-		if err != nil || selection == nil || selection.Account == nil {
+		if err != nil || selection == nil || selection.Account == nil || !selection.Acquired {
+			if selection != nil && selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			busy := err == nil && selection != nil && selection.Account != nil && !selection.Acquired
+			if (busy || errors.Is(err, ErrNoAvailableAccounts)) && waitIntelligenceAdmission(ctx, waits, intelligenceAdmissionInterval, limit) {
+				continue
+			}
+			if busy {
+				return failed("fixed_account_busy")
+			}
 			return failed("fixed_account_selection_unavailable")
 		}
 		if selection.ReleaseFunc != nil {
 			defer selection.ReleaseFunc()
-		}
-		if !selection.Acquired {
-			return failed("fixed_account_busy")
 		}
 		var vetoed bool
 		account, vetoed, _ = s.ProfitControlVetoLatest(ContextWithSelectionProfitGate(ctx, selection), selection.Account)
@@ -68,9 +91,7 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 		if account.Platform != PlatformOpenAI {
 			return failed("fixed_account_platform_unsupported")
 		}
-	}
-	if release != nil {
-		defer release()
+		break
 	}
 	slog.Info("intelligence_probe_selected", "group_id", config.GroupID, "probe_id", config.ProbeID, "source", selectionInfo.Source, "account_id", account.ID, "preferred_id", preferredID, "sessions", selectionInfo.Sessions, "successes", selectionInfo.Successes)
 	result := s.runIntelligenceFixedAccount(ctx, cancel, account, config, loader, selectionInfo)

@@ -50,6 +50,11 @@ export function limitReason(reason?: string): string {
   }
 }
 
+export function retryDiagnostic(retry: NonNullable<Sample['retries']>[number]): string {
+  if (retry.error_code === 'first_output_timeout') return '等待 180 秒仍未收到输出'
+  return retry.http_status ? '返回 HTTP ' + retry.http_status + limitReason(retry.limit_reason) : '调用失败'
+}
+
 function sampleFailure(sample: Sample): string {
   const retrySuffix = sample.retries?.length ? '，已在同一账号重试 ' + sample.retries.length + ' 次' : ''
   if (sample.error_code === 'http_error' && sample.http_status) return '调用返回 HTTP ' + sample.http_status + limitReason(sample.limit_reason) + retrySuffix

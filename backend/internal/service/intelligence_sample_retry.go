@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	intelligenceSampleRetries = 2
-	intelligenceRoundRetries  = 3
-	intelligenceMaxRetryWait  = time.Minute
+	// All three questions share this budget in both group and recovery probes.
+	intelligenceRoundRetries      = 10
+	intelligenceAdmissionInterval = 5 * time.Second
+	intelligenceMaxRetryWait      = time.Minute
 )
 
 // Persist a small fixed vocabulary only. Raw replies and headers may include
@@ -45,7 +46,7 @@ func intelligenceLimitReason(f *UpstreamFailoverError) string {
 // A zero delay stops this sample. Only explicit, temporary HTTP errors qualify.
 // Never retry a refusal, a failed stream, or a permanent account/request error.
 func intelligenceRetryDelay(f *UpstreamFailoverError, retries int) time.Duration {
-	if f == nil || retries >= intelligenceSampleRetries || f.transportOutcomeUnknown ||
+	if f == nil || retries >= intelligenceRoundRetries || f.transportOutcomeUnknown ||
 		f.StreamFailedFrame != nil || f.Stage == GatewayFailureStageAccountAuth || f.Stage == GatewayFailureStageRequestCompatibility ||
 		f.NextAccountAction == NextAccountStop || f.BoundUpstreamPassthrough || f.IsOpenAIRequestBodyTooLarge() ||
 		(f.SameAccountRetryMax > 0 && retries >= f.SameAccountRetryMax) || (f.RequestScopedTransient && !f.RetryableOnSameAccount) {
@@ -77,7 +78,10 @@ func intelligenceRetryDelay(f *UpstreamFailoverError, retries int) time.Duration
 	if ok && hint <= 0 { // Overflowing wait hints must never shorten the wait.
 		return 0
 	}
-	delay := slices.Max([]time.Duration{base << retries, hint, f.UpstreamRetryAfter, f.SameAccountRetryDelay})
+	// Cap our own backoff, never a server hint. Otherwise the fourth 429
+	// would exceed one minute and terminate recovery before its retry limit.
+	backoff := slices.Min([]time.Duration{base << retries, intelligenceMaxRetryWait})
+	delay := slices.Max([]time.Duration{backoff, hint, f.UpstreamRetryAfter, f.SameAccountRetryDelay})
 	if delay > intelligenceMaxRetryWait {
 		return 0 // Never truncate a longer requested cooldown.
 	}
@@ -87,8 +91,55 @@ func intelligenceRetryDelay(f *UpstreamFailoverError, retries int) time.Duration
 	return delay
 }
 
-// The original slot stays acquired. Recheck account and model cooldowns after
-// sleeping, including any installed by another request during the wait.
+// Check a copy so that waiting never clears an actual scheduling block. The
+// legacy intelligence pause is the only block an isolated account can bypass.
+func (s *OpenAIGatewayService) intelligenceAdmission(ctx context.Context, account *Account, model string, isolated bool) (time.Duration, bool) {
+	check := *account
+	if isolated {
+		if !intelligenceIsolationActive(account, time.Now()) {
+			return 0, false
+		}
+		if strings.HasPrefix(check.TempUnschedulableReason, "intelligence:") {
+			check.TempUnschedulableUntil = nil
+		}
+	}
+	reset := s.peekOpenAIAccountRuntimeBlock(account).until
+	if check.RateLimitResetAt != nil && check.RateLimitResetAt.After(reset) {
+		reset = *check.RateLimitResetAt
+	}
+	check.RateLimitResetAt = nil
+	if !check.IsSchedulable() {
+		return 0, false
+	}
+	remaining := slices.Max([]time.Duration{time.Until(reset), check.GetRateLimitRemainingTimeWithContext(ctx, model)})
+	if remaining > 0 {
+		return remaining + 250*time.Millisecond, true
+	}
+	return 0, check.IsSchedulableForModelWithContext(ctx, model)
+}
+
+// Before the first request, short waits for capacity do not spend model calls.
+func waitIntelligenceAdmission(ctx context.Context, waits int, delay time.Duration, limit time.Time) bool {
+	deadline, _ := ctx.Deadline()
+	return waits < intelligenceRoundRetries && waitIntelligenceDelay(ctx, time.Now().Add(delay), limit, deadline)
+}
+
+func waitIntelligenceDelay(ctx context.Context, wake, limit, deadline time.Time) bool {
+	if wake.After(limit) || (!deadline.IsZero() && !wake.Before(deadline)) {
+		return false
+	}
+	timer := time.NewTimer(time.Until(wake))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil && (deadline.IsZero() || time.Now().Before(deadline))
+	}
+}
+
+// Keep the original slot. A concurrent request can extend the cooldown while
+// we sleep. Recheck the account without counting another HTTP retry.
 func (s *OpenAIGatewayService) waitIntelligenceRetry(ctx context.Context, account *Account, model string, delay time.Duration, retryDeadline time.Time) time.Duration {
 	if ctx.Err() != nil || s.accountRepo == nil || delay <= 0 || delay > intelligenceMaxRetryWait {
 		return 0
@@ -97,51 +148,27 @@ func (s *OpenAIGatewayService) waitIntelligenceRetry(ctx context.Context, accoun
 		retryDeadline = d
 	}
 	start := time.Now()
-	maxWait := start.Add(intelligenceMaxRetryWait)
+	isolated := intelligenceIsolationActive(account, start)
+	generation := account.GetExtraString(intelligencePauseUntilKey)
+	limit := start.Add(intelligenceMaxRetryWait)
 	wake := start.Add(delay)
 	for {
-		if wake.After(maxWait) || (!retryDeadline.IsZero() && !wake.Before(retryDeadline)) {
+		if !waitIntelligenceDelay(ctx, wake, limit, retryDeadline) {
 			return 0
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return 0
-		case <-timer.C:
 		}
 		current, err := s.accountRepo.GetByID(ctx, account.ID)
 		if err != nil || current == nil || current.ID != account.ID || current.Platform != account.Platform ||
-			current.GetExtraString(intelligencePauseUntilKey) != account.GetExtraString(intelligencePauseUntilKey) ||
-			ctx.Err() != nil || (!retryDeadline.IsZero() && !time.Now().Before(retryDeadline)) {
+			current.GetExtraString(intelligencePauseUntilKey) != generation || ctx.Err() != nil ||
+			(!retryDeadline.IsZero() && !time.Now().Before(retryDeadline)) {
 			return 0
 		}
-		check := *current
-		if intelligenceIsolationActive(account, time.Now()) && strings.HasPrefix(check.TempUnschedulableReason, "intelligence:") {
-			check.TempUnschedulableUntil = nil
-		}
-		// Another request may extend the short rate-limit window during our wait.
-		// Wait for that real reset, without sending or spending another attempt.
-		// Other admission failures (disabled, expired, non-rate cooldowns) stop here.
-		reset := s.peekOpenAIAccountRuntimeBlock(current).until
-		if check.RateLimitResetAt != nil && check.RateLimitResetAt.After(reset) {
-			reset = *check.RateLimitResetAt
-		}
-		check.RateLimitResetAt = nil
-		if !check.IsSchedulable() {
+		remaining, ok := s.intelligenceAdmission(ctx, current, model, isolated)
+		if !ok {
 			return 0
 		}
-		remaining := slices.Max([]time.Duration{time.Until(reset), check.GetRateLimitRemainingTimeWithContext(ctx, model)})
-		if remaining <= 0 {
-			if !check.IsSchedulableForModelWithContext(ctx, model) {
-				return 0
-			}
+		if remaining == 0 {
 			return time.Since(start)
 		}
-		if remaining >= intelligenceMaxRetryWait {
-			return 0
-		}
-		delay = remaining + 250*time.Millisecond
-		wake = time.Now().Add(delay)
+		wake = time.Now().Add(remaining)
 	}
 }
