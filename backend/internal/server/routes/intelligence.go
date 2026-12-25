@@ -18,6 +18,7 @@ func registerIntelligenceRoutes(admin *gin.RouterGroup, h *handler.Handlers, set
 	checks.POST("/:groupID/models", h.Intelligence.AddModel)
 	checks.PUT("/:groupID/models/:probeID", h.Intelligence.SaveModel)
 	checks.DELETE("/:groupID/models/:probeID", h.Intelligence.DeleteModel)
+	checks.GET("/:groupID/schedule", h.Intelligence.Schedule)
 	checks.GET("/:groupID/history", h.Intelligence.History)
 	checks.POST("/:groupID/run", channelMonitorModeV2Guard(settings), h.Intelligence.Run)
 }

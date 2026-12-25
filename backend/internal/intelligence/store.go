@@ -661,3 +661,18 @@ func (s *SQLStore) reconcileProtection(ctx context.Context, changedScopesOnly bo
 	}
 	return tx.Commit()
 }
+
+// ScheduleConfig is a strictly read-only lookup: Configs also reconciles
+// disabled groups and must not run as a side effect of a preview refresh.
+func (s *SQLStore) ScheduleConfig(ctx context.Context, key ProbeKey) (Config, error) {
+	var raw []byte
+	var version int
+	err := s.DB.QueryRowContext(ctx, `SELECT c.config,c.version FROM (
+    SELECT config,version,group_id FROM intelligence_check_configs WHERE group_id=$1 AND $2::bigint=0
+    UNION ALL SELECT config,version,group_id FROM intelligence_check_model_configs WHERE group_id=$1 AND id=$2 AND $2>0
+ ) c JOIN groups g ON g.id=c.group_id WHERE `+eligibleGroupSQL, key.GroupID, key.ProbeID).Scan(&raw, &version)
+	if err != nil {
+		return Config{}, err
+	}
+	return scanConfig(raw, version, key)
+}

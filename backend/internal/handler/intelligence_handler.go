@@ -20,15 +20,17 @@ import (
 )
 
 type IntelligenceHandler struct {
-	store         intelligence.Store
-	runner        *intelligence.Runner
-	recovery      *intelligence.RecoveryRunner
-	recoveryAdmin intelligence.RecoveryAdminStore
-	keys          service.APIKeyRepository
-	groups        service.GroupRepository
-	access        channelMonitorV2GroupAuthorizer
-	monitor       *service.ChannelMonitorV2Service
-	settings      *service.SettingService
+	scheduleConfig  func(context.Context, intelligence.ProbeKey) (intelligence.Config, error)
+	previewSchedule func(context.Context, intelligence.Config, *service.Group) ([]service.IntelligenceScheduleEntry, error)
+	store           intelligence.Store
+	runner          *intelligence.Runner
+	recovery        *intelligence.RecoveryRunner
+	recoveryAdmin   intelligence.RecoveryAdminStore
+	keys            service.APIKeyRepository
+	groups          service.GroupRepository
+	access          channelMonitorV2GroupAuthorizer
+	monitor         *service.ChannelMonitorV2Service
+	settings        *service.SettingService
 }
 
 func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyRepository, groups service.GroupRepository, access *service.APIKeyService, settings *service.SettingService, monitor *service.ChannelMonitorV2Service, gateway *service.OpenAIGatewayService) *IntelligenceHandler {
@@ -37,6 +39,8 @@ func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyR
 	recoveryStore := &intelligence.SQLRecoveryStore{DB: db}
 	h.recoveryAdmin = recoveryStore
 	if gateway != nil && groups != nil {
+		h.scheduleConfig = store.ScheduleConfig
+		h.previewSchedule = gateway.IntelligenceSchedule
 		store.ProtectionEligible = func(ctx context.Context, c intelligence.Config) (bool, error) {
 			group, err := groups.GetByID(ctx, c.GroupID)
 			return service.IntelligenceProtectionGroupEligible(group), err
@@ -530,4 +534,47 @@ func (h *IntelligenceHandler) Status(c *gin.Context) {
 		}
 	}
 	response.Success(c, gin.H{"groups": groups, "metadata": metadata, "models": models, "window_minutes": 7 * 24 * 60, "record_limit": recordLimit, "server_time": now.UTC()})
+}
+
+// Schedule is administrator-only. Resolve the persisted probe in the exact
+// group; never accept an arbitrary model or return credentials/config bodies.
+func (h *IntelligenceHandler) Schedule(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	if _, ok := middleware.GetAuthSubjectFromContext(c); !ok {
+		response.Unauthorized(c, "unauthorized")
+		return
+	}
+	if role, ok := middleware.GetUserRoleFromContext(c); !ok || role != service.RoleAdmin {
+		response.Forbidden(c, "administrator required")
+		return
+	}
+	key, ok := intelligenceProbeKey(c)
+	if !ok {
+		return
+	}
+	if h.scheduleConfig == nil || h.previewSchedule == nil || h.groups == nil {
+		response.Error(c, http.StatusServiceUnavailable, "检测调度暂不可用")
+		return
+	}
+	ctx := c.Request.Context()
+	cfg, err := h.scheduleConfig(ctx, key)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && cfg.Key() != key) {
+		response.NotFound(c, "未找到本组检测配置")
+		return
+	}
+	if err != nil {
+		response.InternalError(c, "无法读取检测配置")
+		return
+	}
+	group, err := h.groups.GetByID(ctx, key.GroupID)
+	if err != nil || !service.IntelligenceProtectionGroupEligible(group) || group.ID != key.GroupID {
+		response.NotFound(c, "未找到可检测分组")
+		return
+	}
+	rows, err := h.previewSchedule(ctx, cfg, group)
+	if err != nil {
+		response.Error(c, http.StatusServiceUnavailable, "检测调度暂不可用，请稍后刷新")
+		return
+	}
+	response.Success(c, gin.H{"items": rows, "model": cfg.Model, "protocol": cfg.Protocol, "enabled": cfg.Enabled, "interval_minutes": cfg.IntervalMinutes, "coverage_minutes": service.IntelligenceCoverageMinutes, "server_time": time.Now().UTC()})
 }

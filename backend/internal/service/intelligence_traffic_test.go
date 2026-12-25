@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,8 +15,9 @@ import (
 
 type trafficTestCache struct {
 	schedulerTestGatewayCache
-	hits map[IntelligenceScope][]IntelligenceSuccess
-	err  error
+	hits     map[IntelligenceScope][]IntelligenceSuccess
+	rotation map[IntelligenceScope]string
+	err      error
 }
 
 func (c *trafficTestCache) AddIntelligenceSuccess(_ context.Context, k IntelligenceScope, e IntelligenceSuccess) error {
@@ -27,6 +29,19 @@ func (c *trafficTestCache) AddIntelligenceSuccess(_ context.Context, k Intellige
 }
 func (c *trafficTestCache) RecentIntelligenceSuccesses(_ context.Context, k IntelligenceScope) ([]IntelligenceSuccess, error) {
 	return c.hits[k], c.err
+}
+func (c *trafficTestCache) IntelligenceRotationState(_ context.Context, k IntelligenceScope) (string, error) {
+	return c.rotation[k], c.err
+}
+func (c *trafficTestCache) AdvanceIntelligenceRotation(_ context.Context, k IntelligenceScope, prev, next string) error {
+	if c.rotation == nil {
+		c.rotation = make(map[IntelligenceScope]string)
+	}
+	if c.rotation[k] != prev {
+		return errors.New("rotation_conflict")
+	}
+	c.rotation[k] = next
+	return nil
 }
 
 func TestIntelligenceTrafficSuccessScope(t *testing.T) {
@@ -50,11 +65,14 @@ func TestIntelligenceTrafficSuccessScope(t *testing.T) {
 	group.Status = StatusActive
 	require.Empty(t, cache.hits)
 	record(&OpenAIForwardResult{})
-	targets, _ := s.intelligenceTargets(ctx, c)
-	require.Empty(t, targets)
+	targets, err := s.intelligenceTargets(ctx, c)
+	require.NoError(t, err)
+	require.Equal(t, "traffic", targets[0].audience)
+	require.Equal(t, int64(2), targets[0].accountID)
 	record(&OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"})
-	targets, source := s.intelligenceTargets(ctx, c)
-	require.Equal(t, "traffic", source)
+	targets, err = s.intelligenceTargets(ctx, c)
+	require.NoError(t, err)
+	require.Equal(t, "traffic", targets[0].audience)
 	require.Equal(t, int64(2), targets[0].accountID)
 	require.NotContains(t, cache.hits[IntelligenceScope{GroupID: group.ID, Model: c.Model, Protocol: c.Protocol}][0].Session, "do-not-store-session")
 	for _, field := range []string{"group", "protocol", "model"} {
@@ -80,17 +98,17 @@ func TestIntelligenceTrafficSuccessScope(t *testing.T) {
 func TestIntelligenceTrafficMigration(t *testing.T) {
 	now := time.Now()
 	n := now.Unix()
-	a := IntelligenceSuccess{1, n - 3, "conversation"}
-	b := IntelligenceSuccess{2, n - 1, "conversation"}
-	occasional := IntelligenceSuccess{1, n, "other"}
+	a := IntelligenceSuccess{AccountID: 1, At: n - 3, Session: "conversation"}
+	b := IntelligenceSuccess{AccountID: 2, At: n - 1, Session: "conversation"}
+	occasional := IntelligenceSuccess{AccountID: 1, At: n, Session: "other"}
 	require.Equal(t, int64(2), intelligenceTrafficTargets([]IntelligenceSuccess{occasional, b, b, a, a, a, a}, now)[0].accountID)
-	require.Empty(t, intelligenceTrafficTargets([]IntelligenceSuccess{b, a, a, a}, now))
+	require.Equal(t, int64(2), intelligenceTrafficTargets([]IntelligenceSuccess{b, a, a, a}, now)[0].accountID)
 	require.Empty(t, intelligenceTrafficTargets([]IntelligenceSuccess{b, b}, now.Add(IntelligenceTrafficWindow)))
-	anon := IntelligenceSuccess{2, n, ""}
+	anon := IntelligenceSuccess{AccountID: 2, At: n}
 	target := intelligenceTrafficTargets([]IntelligenceSuccess{anon, anon}, now)[0]
 	require.Equal(t, int64(2), target.accountID)
 	require.Zero(t, target.sessions)
-	require.Equal(t, int64(1), intelligenceTrafficTargets([]IntelligenceSuccess{b, b, b, {1, n, "one"}, {1, n, "two"}}, now)[0].accountID)
+	require.Equal(t, int64(1), intelligenceTrafficTargets([]IntelligenceSuccess{b, b, b, {AccountID: 1, At: n, Session: "one"}, {AccountID: 1, At: n, Session: "two"}}, now)[0].accountID)
 }
 
 func TestIntelligenceTrafficFollowsServedAccount(t *testing.T) {
@@ -176,4 +194,28 @@ func TestIntelligenceTrafficFollowsServedAccount(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestIntelligenceTrafficSeparateUsersPerAccount(t *testing.T) {
+	now := time.Now()
+	ts := now.Unix()
+	events := []IntelligenceSuccess{
+		{AccountID: 2, At: ts, Session: "moved", User: "same"},
+		{AccountID: 1, At: ts, Session: "one", User: "same"},
+		{AccountID: 1, At: ts, Session: "two", User: "same"},
+		{AccountID: 2, At: ts, Session: "three", User: "other"},
+		{AccountID: 1, At: ts - 1, Session: "moved", User: "same"},
+		{AccountID: 3, At: ts - 300, Session: "old", User: "old"},
+	}
+	for i := range 5 {
+		events = append(events, IntelligenceSuccess{AccountID: 1, At: ts - 2, Session: fmt.Sprint(i), User: "same"})
+	}
+	got := intelligenceTrafficTargets(events, now)
+	require.Len(t, got, 3)
+	require.Equal(t, int64(2), got[0].accountID)
+	require.Equal(t, 2, got[0].users)
+	require.Equal(t, 1, got[1].users)
+	require.Equal(t, 7, got[1].recentSessions)
+	require.Zero(t, got[2].users)
+	require.Equal(t, 1, got[2].sessions)
 }

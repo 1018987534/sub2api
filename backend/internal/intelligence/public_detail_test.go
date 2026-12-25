@@ -37,6 +37,7 @@ func publicDetailFixture() Record {
 
 func TestNewPublicRecordDetailExposesEvidenceWithoutPrivateData(t *testing.T) {
 	r := publicDetailFixture()
+	r.Fingerprint.Selection = &DubiasSelection{Source: "traffic", Audience: "traffic", Reason: "popular", ActiveUsers: 7, ActivityRank: 1, RotationSize: 3, RotationPosition: 1}
 	d := NewPublicRecordDetail(r)
 	require.Equal(t, r.Status, d.Status)
 	require.Equal(t, r.CheckedAt, d.CheckedAt)
@@ -63,7 +64,7 @@ func TestNewPublicRecordDetailExposesEvidenceWithoutPrivateData(t *testing.T) {
 	require.NotEmpty(t, f.Samples[2].Message)
 	encoded, err := json.Marshal(d)
 	require.NoError(t, err)
-	for _, private := range []string{"private", "account_id", "account_name", "request_id", "http_status", "error_code", "prompt", "config", "sdk_revision", "data_sha256", "expected_model", "results", "prediction", "gpt-6-astra/6.1-sol", "sk-secret", "99876", "99123", "99456"} {
+	for _, private := range []string{"selection", "active_users", "rotation_size", "rotation_position", "activity_rank", "popular", "private", "account_id", "account_name", "request_id", "http_status", "error_code", "prompt", "config", "sdk_revision", "data_sha256", "expected_model", "results", "prediction", "gpt-6-astra/6.1-sol", "sk-secret", "99876", "99123", "99456"} {
 		require.NotContains(t, string(encoded), private)
 	}
 	// Building customer evidence must never rewrite historical verdicts or samples.

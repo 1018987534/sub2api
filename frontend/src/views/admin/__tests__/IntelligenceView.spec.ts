@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import IntelligenceView from '../IntelligenceView.vue'
-import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, getIntelligenceRecoveryHistory, getIntelligenceKeyOptions, saveIntelligenceConfig, saveIntelligencePauseThreshold, runIntelligenceCheck, type IntelligenceConfig, type IntelligenceRecord } from '@/api/intelligence'
+import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, getIntelligenceRecoveryHistory, getIntelligenceSchedule, getIntelligenceKeyOptions, saveIntelligenceConfig, saveIntelligencePauseThreshold, runIntelligenceCheck, type IntelligenceConfig, type IntelligenceRecord } from '@/api/intelligence'
 import { getAll } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 
@@ -9,7 +9,7 @@ vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<mai
 vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn() }))
 vi.mock('@/api/admin/groups', () => ({ getAll: vi.fn() }))
 vi.mock('@/api/intelligence', () => ({
-  addIntelligenceModel: vi.fn(), deleteIntelligenceModel: vi.fn(), getIntelligenceConfigs: vi.fn(), getIntelligenceHistory: vi.fn(), getIntelligenceRecoveryHistory: vi.fn(), getIntelligenceKeyOptions: vi.fn(), saveIntelligenceConfig: vi.fn(), saveIntelligencePauseThreshold: vi.fn(), runIntelligenceCheck: vi.fn()
+  addIntelligenceModel: vi.fn(), deleteIntelligenceModel: vi.fn(), getIntelligenceConfigs: vi.fn(), getIntelligenceHistory: vi.fn(), getIntelligenceRecoveryHistory: vi.fn(), getIntelligenceSchedule: vi.fn(), getIntelligenceKeyOptions: vi.fn(), saveIntelligenceConfig: vi.fn(), saveIntelligencePauseThreshold: vi.fn(), runIntelligenceCheck: vi.fn()
 }))
 const config: IntelligenceConfig = {
   group_id: 1, version: 2, enabled: false, interval_minutes: 10, timeout_seconds: 30,
@@ -300,6 +300,29 @@ describe('intelligence admin', () => {
     expect(getIntelligenceHistory).not.toHaveBeenCalled()
     expect(getIntelligenceKeyOptions).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('previews the saved schedule without touching edits, credentials or probe admission', async () => {
+    vi.mocked(getIntelligenceSchedule).mockResolvedValue({
+      model: config.model, protocol: config.protocol, enabled: true, interval_minutes: 10, coverage_minutes: 40,
+      server_time: '2026-12-25T10:00:00Z', items: [{ account_name: 'fixture-A', source: 'traffic', audience: 'traffic',
+        active_users: 3, active_conversations: 7, recent_successful_requests: 12, successes: 33,
+        rotation_position: 1, rotation_size: 1, activity_rank: 1, reason: 'deferred', last_checked_at: null }],
+    })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.get('input[maxlength="128"]').setValue('unsaved')
+      const tab = (name: string) => wrapper.findAll('[role="tab"]').find(t => t.text() === name)!
+      await tab('检测调度').trigger('click'); await flushPromises()
+      expect(getIntelligenceSchedule).toHaveBeenCalledWith(1, 0, expect.any(AbortSignal))
+      const row = wrapper.get('table[aria-label="下轮检测优先级"] tbody tr')
+      expect(row.get('th').text()).toContain('fixture-A')
+      expect(row.findAll('td').map(c => c.text())).toEqual(['1', '1', '3', '7', '12 / 33', '暂无记录', '上轮未获准入，优先补测'])
+      expect(runIntelligenceCheck).not.toHaveBeenCalled()
+      expect(saveIntelligenceConfig).not.toHaveBeenCalled()
+      await tab('分组检测').trigger('click')
+      expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe('unsaved')
+    } finally { wrapper.unmount() }
   })
 
   it('opens global recovery records independently of the selected group and preserves unsaved config', async () => {
