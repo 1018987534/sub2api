@@ -103,7 +103,7 @@
               <h3 id="answer-heading" class="section-heading"><span>03</span>Dubias 模型指纹</h3>
               <p class="text-sm">优先检测近 45 分钟内同组、同型号、同协议的普通用户会话。没有足够样本时参考管理员的实际调用。依次尝试排名靠前的可用账号，未命中时按常规调度选号。锁定同一账号完成 3 道随机多语言数字题，本轮三题使用同一版本的参考库评分。</p>
               <p class="mt-2 text-xs text-gray-500">每题的有效数字至少为要求数量的 55%（向上取整，且不少于 80 个）。三题均返回后，只要有一题有效数字不足，或数字序列无法评分，本轮直接按降智计数，不重抽。渠道状态页显示灰色“无法判定”。指纹不一致也计为降智。固定账号的采样请求最终失败也按降智计数，渠道状态显示“无法判定”。未发出请求、系统取消或评分异常不计入降智。指纹比对需要三份有效样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。置信度不足时无法判定。</p>
-              <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。遇到临时限流、服务异常或回答未完成就断流时，保留原账号和并发名额，丢弃未完成的片段后重试原题。明确拒绝或参数错误时停止。中途失败不切换其他账号拼样本。达到保护门槛即转备用。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
+              <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。遇到临时网络故障、短期限流、服务异常或回答未完成就断流时，保留原账号和并发名额，丢弃未完成的片段后重试原题。收到明确拒绝、参数错误或账号失去资格时停止。中途失败不切换其他账号拼样本。达到保护门槛即转备用。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
             </section>
             <p class="config-footnote">选号不区分用户请求的档位。检测使用配置的 reasoning effort，结果只代表本次检测档位。参考库启动时及每小时自动检查更新。合并指纹类别按本轮参考库对应关系比对，未覆盖的型号无法判定。临时限流时先等待冷却结束，单次最多等待 60 秒。分组检测和恢复检测均为每轮三题合计最多重试 10 次，受整轮超时限制。时间和重试次数充足时，单题 180 秒未收到正文，或正文中断 240 秒且回答未完成，会重试原题。已完整返回的回答不重抽。保存采用版本号 CAS。</p>
           </div>
@@ -141,9 +141,9 @@
           <DubiasPredictions class="my-3" :candidates="detail.fingerprint.analysis?.results" />
           <details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · <span class="break-all">{{ accountLabel(sample) }}</span></summary><p class="sample-diagnostic mt-2">{{ sampleDiagnostic(detail.fingerprint, index) }}</p>
           <ol v-if="sample.retries?.length" class="mt-2 text-xs text-gray-500">
-            <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求{{ retryDiagnostic(retry) }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · 请求号 {{ retry.request_id }}</span></li>
+            <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求{{ retryDiagnostic(retry) }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · {{ retry.request_id.startsWith('probe:') ? '本地追踪号' : '请求号' }} {{ retry.request_id }}</span></li>
           </ol>
-          <p v-if="sample.request_id" class="break-all text-xs text-gray-500">{{ sample.retries?.length ? '末次请求号' : '请求号' }} {{ sample.request_id }}</p><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
+          <p v-if="sample.request_id" class="break-all text-xs text-gray-500">{{ sample.request_id.startsWith('probe:') ? '本地追踪号' : sample.retries?.length ? '末次请求号' : '请求号' }} {{ sample.request_id }}</p><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
 
 {{ sample.answer_omitted ? '回答超过保存上限，已提交完整内容检测，未保存原文。' : sample.answer }}</pre></details><details class="mt-3"><summary>原始检测数据</summary><p class="text-xs text-gray-500">账号编号以名称代替，不修改保存的原文。</p><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><pre class="whitespace-pre-wrap break-words">{{ adminEvidence(detail) }}</pre></details></section>
         <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.detector === 'dubias-v1' ? 'Dubias' : '历史旧方案' }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>

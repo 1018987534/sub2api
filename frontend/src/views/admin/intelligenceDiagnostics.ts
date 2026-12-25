@@ -60,6 +60,7 @@ const streamErrors = new Map([
 ])
 
 export function retryDiagnostic(retry: NonNullable<Sample['retries']>[number]): string {
+  if (retry.error_code === 'network_error') return '遇到临时网络故障，未收到有效响应'
   if (retry.error_code === 'first_output_timeout') return '等待 180 秒仍未收到输出'
   if (retry.error_code === 'partial_output_timeout') return '正文中断 240 秒仍未完成'
   const stream = streamErrors.get(retry.error_code ?? '')
@@ -67,7 +68,23 @@ export function retryDiagnostic(retry: NonNullable<Sample['retries']>[number]): 
   return retry.http_status ? '返回 HTTP ' + retry.http_status + limitReason(retry.limit_reason) : '调用失败'
 }
 
+const stopReasons = new Map([
+  ['retry_limit', '本轮三题已用完 10 次重试'],
+  ['cooldown', '所需等待时间超过 60 秒或无法确定冷却结束时间'],
+  ['deadline', '剩余时间不足以再试一次'],
+  ['account_unavailable', '无法重新核实账号状态'],
+  ['account_changed', '账号已不符合本轮检测条件'],
+  ['unconfirmed_transport', '无法确认网络故障可重试'],
+  ['not_retryable', '不符合临时故障重试条件'],
+])
+
 function sampleFailure(sample: Sample): string {
+  const stop = stopReasons.get(sample.stop_reason ?? '')
+  const reason = sampleFailureDescription(sample)
+  return stop ? reason + '。' + stop : reason
+}
+
+function sampleFailureDescription(sample: Sample): string {
   const retrySuffix = sample.retries?.length ? '，已在同一账号重试 ' + sample.retries.length + ' 次' : ''
   if (sample.error_code === 'http_error' && sample.http_status) return '调用返回 HTTP ' + sample.http_status + limitReason(sample.limit_reason) + retrySuffix
   const stream = streamErrors.get(sample.error_code ?? '')

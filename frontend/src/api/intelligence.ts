@@ -32,7 +32,7 @@ export interface DubiasResult {
  selection?: { source: 'traffic' | 'admin_traffic' | 'scheduler'; sessions?: number; successes?: number }
  threshold?: number
  minimum_margin?: number
- samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; account_name?: string; error_code?: string; http_status?: number; limit_reason?: string; retries?: Array<{ http_status?: number; error_code?: string; request_id?: string; delay_ms: number; limit_reason?: string }>}>
+ samples: Array<{prompt: string; answer: string; expected_count: number; observed_numbers?: number; answer_omitted?: boolean; request_id?: string; account_id?: number; account_name?: string; error_code?: string; stop_reason?: string; http_status?: number; limit_reason?: string; retries?: Array<{ http_status?: number; error_code?: string; request_id?: string; delay_ms: number; limit_reason?: string }>}>
  analysis?: {
   probability: number | null
   used_outputs?: number

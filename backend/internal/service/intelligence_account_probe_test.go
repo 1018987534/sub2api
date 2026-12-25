@@ -375,7 +375,7 @@ func TestIntelligenceRetryRechecksExtendedCooldown(t *testing.T) {
 				svc := &OpenAIGatewayService{accountRepo: repo}
 				svc.openaiAccountRuntimeBlockUntil.Store(initial.ID, time.Now().Add(14*time.Second))
 				start := time.Now()
-				waited := svc.waitIntelligenceRetry(ctx, &initial, "model", 10*time.Second, deadline)
+				waited, _ := svc.waitIntelligenceRetry(ctx, &initial, "model", 10*time.Second, deadline)
 				if mode == "extend" {
 					require.GreaterOrEqual(t, waited, 14*time.Second)
 					require.Less(t, waited, 15*time.Second)

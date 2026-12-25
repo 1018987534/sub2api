@@ -57,6 +57,7 @@ func (c Config) Key() ProbeKey { return ProbeKey{c.GroupID, c.ProbeID} }
 type Record struct {
 	EnteredAt         *time.Time    `json:"entered_at,omitempty"` // Admin-only transition evidence.
 	Backfilled        bool          `json:"backfilled,omitempty"`
+	SampleStopReason  string        `json:"-"`
 	SampleLimitReason string        `json:"-"`
 	SampleRetries     []DubiasRetry `json:"-"` // Transient, copied into the current sample only.
 	Fingerprint       *DubiasResult `json:"fingerprint,omitempty"`

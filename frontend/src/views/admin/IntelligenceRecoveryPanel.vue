@@ -5,7 +5,7 @@
       <button type="button" class="btn-secondary inline-flex items-center gap-2" :disabled="loading" @click="load()"><Icon name="refresh" size="sm" />刷新</button>
     </header>
     <p v-if="error" role="alert" class="recovery-error">{{ error }}</p>
-    <p class="muted">备用账号至少等待 20 分钟后开始复测，沿用转备用时的模型、档位和协议。遇到短期限流或并发已满，先等最多 60 秒。遇到临时限流、服务异常或回答未完成就断流时，只在同一账号重试未完成的原题，三题合计最多重试 10 次，受整轮超时限制。时间和重试次数充足时，单题 180 秒未收到正文，或正文中断 240 秒且回答未完成，会重试原题。明确拒绝或参数错误时停止。三题指纹一致才恢复，否则按下表间隔复测。</p>
+    <p class="muted">备用账号至少等待 20 分钟后开始复测，沿用转备用时的模型、档位和协议。遇到短期限流或并发已满，先等最多 60 秒。遇到临时网络故障、短期限流、服务异常或回答未完成就断流时，只在同一账号重试未完成的原题，三题合计最多重试 10 次，受整轮超时限制。时间和重试次数充足时，单题 180 秒未收到正文，或正文中断 240 秒且回答未完成，会重试原题。收到明确拒绝、参数错误或账号失去资格时停止。三题指纹一致才恢复，否则按下表间隔复测。</p>
     <h3>当前调度 <span class="muted">{{ queue.length }}</span></h3>
     <div class="recovery-table-scroll">
       <table aria-label="恢复检测调度"><thead><tr><th>被测账号</th><th>状态</th><th>最近检测</th><th>下一次检测</th><th>轮次间隔</th></tr></thead>

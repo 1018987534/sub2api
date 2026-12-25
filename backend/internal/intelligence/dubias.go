@@ -63,6 +63,7 @@ type DubiasRetry struct {
 const maxStoredAnswerBytes = 64 << 10
 
 type DubiasSample struct {
+	StopReason    string        `json:"stop_reason,omitempty"`
 	LimitReason   string        `json:"limit_reason,omitempty"`
 	AccountID     int64         `json:"account_id,omitempty"`
 	AccountName   string        `json:"account_name,omitempty"` // Populated only for administrator history.
@@ -168,7 +169,7 @@ func RunSelectedDubias(parent context.Context, c Config, call SampleCall, loader
 		}
 		sample := DubiasSample{
 			Prompt: challenge.Prompt, ExpectedCount: challenge.ExpectedCount,
-			LimitReason: sampleRecord.SampleLimitReason, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
+			StopReason: sampleRecord.SampleStopReason, LimitReason: sampleRecord.SampleLimitReason, RequestID: sampleRecord.RequestID, AccountID: sampleRecord.AccountID, Retries: sampleRecord.SampleRetries,
 		}
 		if err != nil {
 			sample.ErrorCode, sample.HTTPStatus = sampleFailureDiagnostic(ctx, err)

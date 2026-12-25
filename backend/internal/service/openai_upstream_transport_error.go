@@ -134,6 +134,13 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	}
 
 	class := classifyUpstreamTransportError(err)
+	// Keep only a coarse category for the private, tool-free detector. The
+	// gateway and its replay journal must continue to treat the outcome as unknown.
+	if ctx != nil {
+		if probe, _ := ctx.Value(intelligenceStreamKey{}).(*intelligenceProbeStream); probe != nil {
+			probe.transport = intelligenceTransportKind(err, class)
+		}
+	}
 	switch class {
 	case upstreamTransportReachability:
 		// A pool-mode upstream (e.g. a self-hosted cluster restarting) is expected

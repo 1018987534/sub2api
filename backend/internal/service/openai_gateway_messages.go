@@ -923,6 +923,12 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	if resp == nil || resp.Body == nil {
 		return nil, usage, acc, openAICompatPriorModelAudit{}, "", nil, errors.New("upstream response body is nil")
 	}
+	// A private detector consuming a translated response must see the
+	// original terminal event or read error, before it becomes a local 502.
+	probe := startIntelligenceStream(c, resp.Header)
+	if probe != nil {
+		probe.buffered = true
+	}
 	prior := newOpenAICompatPriorModelAudit(account)
 	recordPrior := func(event *apicompat.ResponsesStreamEvent) {
 		prior.record(event)
@@ -1010,6 +1016,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					outputSlots.Observe([]byte(payload))
 					var event apicompat.ResponsesStreamEvent
 					if err := json.Unmarshal([]byte(payload), &event); err == nil {
+						if probe != nil {
+							probe.observe(event.Type, []byte(payload), resp.Header)
+						}
 						s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 						acc.ProcessEvent(&event)
 						recordPrior(&event)
@@ -1028,10 +1037,12 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 						}
 					}
 				}
+				probe.interrupted(nil, resp.Header)
 				return nil, usage, acc, prior, "", nil, nil
 			}
 			resetTimeout()
 			if ev.err != nil {
+				probe.interrupted(ev.err, resp.Header)
 				if !errors.Is(ev.err, context.Canceled) && !errors.Is(ev.err, context.DeadlineExceeded) {
 					logger.L().Warn(logPrefix+": read error",
 						zap.Error(ev.err),
@@ -1042,6 +1053,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			}
 
 			if isOpenAICompatDoneSentinelLine(ev.line) {
+				probe.interrupted(nil, resp.Header)
 				return nil, usage, acc, prior, "", nil, nil
 			}
 			frame, ok := parser.AddLine(ev.line)
@@ -1059,6 +1071,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					zap.String("request_id", requestID),
 				)
 				continue
+			}
+			if probe != nil {
+				probe.observe(event.Type, []byte(payload), resp.Header)
 			}
 			s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
@@ -1080,6 +1095,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			}
 
 		case <-timeoutCh:
+			probe.interrupted(nil, resp.Header)
 			_ = resp.Body.Close()
 			logger.L().Warn(logPrefix+": data interval timeout",
 				zap.String("request_id", requestID),

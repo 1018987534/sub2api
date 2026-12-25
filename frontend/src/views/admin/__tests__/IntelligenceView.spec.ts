@@ -130,6 +130,24 @@ describe('intelligence admin', () => {
       expect(wrapper.text()).not.toContain('HTTP 502')
     } finally { wrapper.unmount() }
   })
+  it('explains why retrying stopped and labels local network traces separately', async () => {
+    vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
+      id: 410, group_id: 1, status: 'degraded', error: 'sample_failed', duration_ms: 118078, checked_at: '2026-12-25T06:33:06Z', config,
+      fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
+        samples: [{ prompt: 'fixture', answer: '', expected_count: 324, error_code: 'network_error', stop_reason: 'account_changed',
+          request_id: 'probe:final', retries: [{ error_code: 'network_error', delay_ms: 2200, request_id: 'probe:local' }] }] },
+    }], has_more: false })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const row = wrapper.get('.history-row')
+      expect(row.text()).toContain('网络连接失败，已在同一账号重试 1 次。账号已不符合本轮检测条件')
+      await row.trigger('click')
+      expect(wrapper.text()).toContain('临时网络故障，未收到有效响应，等待 2.2 秒')
+      expect(wrapper.text()).toContain('本地追踪号 probe:local')
+      expect(wrapper.text()).toContain('本地追踪号 probe:final')
+      expect(wrapper.text()).not.toContain('HTTP 502')
+    } finally { wrapper.unmount() }
+  })
   it('shows the actual failure, selection and protection action without claiming a fingerprint mismatch', async () => {
     vi.mocked(getIntelligenceHistory).mockResolvedValue({ items: [{
       id: 400, group_id: 1, status: 'degraded', error: 'sample_failed', paused: true, account_id: 77, duration_ms: 55000, checked_at: '2026-12-24T05:36:56Z', config,

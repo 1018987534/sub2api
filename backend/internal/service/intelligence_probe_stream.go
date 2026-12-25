@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -21,6 +20,9 @@ import (
 // the original frames before client sanitization. No payload survives the call.
 type intelligenceStreamKey struct{}
 type intelligenceProbeStream struct {
+	started     bool
+	buffered    bool
+	transport   string
 	requestID   string
 	retries     int
 	code, limit string
@@ -35,7 +37,7 @@ func startIntelligenceStream(c *gin.Context, h http.Header) *intelligenceProbeSt
 	p, _ := c.Request.Context().Value(intelligenceStreamKey{}).(*intelligenceProbeStream)
 	if p != nil {
 		// Forward may itself reconnect before any output. Keep only the last stream.
-		*p = intelligenceProbeStream{retries: p.retries}
+		*p = intelligenceProbeStream{started: true, retries: p.retries}
 		p.requestID = intelligenceRequestID(h.Get("x-request-id"))
 	}
 	return p
@@ -60,6 +62,11 @@ func intelligenceAttemptTrace(id *string) string {
 
 func (p *intelligenceProbeStream) observe(kind string, data []byte, h http.Header) {
 	if p == nil || p.terminal {
+		return
+	}
+	// [DONE] without a preceding completed response carries no usable answer.
+	if len(data) <= 16 && strings.TrimSpace(string(data)) == "[DONE]" {
+		p.interrupted(nil, h)
 		return
 	}
 	switch kind {
@@ -136,7 +143,7 @@ func intelligenceStreamFailure(data []byte) (string, int) {
 	semantic := openAIStreamFailedEventSemanticStatus(data, msg)
 	explicit := openAIStreamUpstreamErrorStatus(data)
 	if semantic == http.StatusUnauthorized || semantic == http.StatusForbidden ||
-		(explicit >= 400 && explicit < 500 && explicit != http.StatusRequestTimeout && explicit != http.StatusTooManyRequests) ||
+		(explicit >= 400 && explicit < 500 && !intelligenceTransientResponse(explicit, data)) ||
 		!openAIStreamFailedEventShouldFailover(data, msg) {
 		return "stream_rejected", 0
 	}
@@ -146,14 +153,13 @@ func intelligenceStreamFailure(data []byte) (string, int) {
 	if openAIStreamTransportFailure(data) {
 		return "stream_interrupted", 502
 	}
-	switch explicit {
-	case 408, 500, 502, 503, 504, 529:
+	if intelligenceTransientResponse(explicit, data) {
 		return "stream_temporary", http.StatusServiceUnavailable
-	case 0:
-		// Some streams only provide a typed error, without a numeric status.
-	default:
+	}
+	if explicit != 0 {
 		return "stream_failed", 0
 	}
+	// Some streams only provide a typed error, without a numeric status.
 	if isOpenAIUpstreamCapacityShedEvent(data) || openAIStreamStructuredServerFailure(data) ||
 		isOpenAIStreamGenericServerCodeOrType(strings.ToLower(code)) || isOpenAIStreamGenericServerCodeOrType(strings.ToLower(typ)) ||
 		isOpenAITransientProcessingError(http.StatusBadRequest, msg, data) {
@@ -175,10 +181,10 @@ func (p *intelligenceProbeStream) interrupted(err error, h http.Header) {
 	if p == nil || p.terminal || p.code != "" || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return
 	}
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+	if err != nil {
 		var netErr net.Error
 		code, _ := classifyOpenAIUpstreamStreamReadError(err)
-		if !isOpenAIUpstreamConnectionResetError(err) && !(errors.As(err, &netErr) && netErr.Timeout()) &&
+		if !intelligenceConnectionClosed(err) && !(errors.As(err, &netErr) && netErr.Timeout()) &&
 			code != OpenAIUpstreamHTTP2StreamErrorCode && code != OpenAIUpstreamStreamTruncatedCode {
 			return
 		}

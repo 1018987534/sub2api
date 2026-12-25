@@ -777,7 +777,9 @@ func stripOpenAILegacyResponsesBeta(headers http.Header) {
 // A scheduled request can switch credentials even when fixed-account
 // passthrough would normally return the upstream status to its caller.
 func shouldRotatePassthrough(ctx context.Context, account *Account, status int, body []byte) bool {
-	if AccountRotationPreferred(ctx) {
+	// A pinned probe needs the original status and Retry-After before the
+	// passthrough writer commits the error. It never rotates the account.
+	if AccountRotationPreferred(ctx) || (ctx != nil && ctx.Value(intelligenceRecoveryContextKey{}) == true && intelligenceTransientResponse(status, body)) {
 		if ctx.Err() != nil || inferencePolicyRefusal(status, body) {
 			return false
 		}
