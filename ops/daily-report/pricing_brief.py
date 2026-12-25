@@ -269,6 +269,7 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
     for row in ranked:
         row['causes'] = dict(row['causes'])
     report = {'version': 2, 'window': {k: current[k] for k in ('date', 'start', 'end')},
+        'general_price_watch': (watch or {}).get('general_price_watch', {'status': 'not_recorded', 'alerts': [], 'unverified': []}),
         'expected_pricing_differences': [r for r in output if r.get('policy')],
         'pricing_policy_authority': policies['authority'],
         'output_quality': output_quality.build({**current, 'accounts': [a for a in current.get('accounts', [])
@@ -294,6 +295,11 @@ def table(headers, rows):
 
 def price_text(values):
     return ' / '.join('、'.join(number(v) for v in observed) or '—' for observed in values)
+
+
+def configured_price_text(values):
+    return ' / '.join(number(values[k]) if values.get(k) is not None else '—'
+                      for k in ('input', 'output', 'cache_read', 'cache_write'))
 
 
 def totals_text(rows):
@@ -378,6 +384,21 @@ def render(report):
     if whitespace_accounts:
         body += '<p><strong>优先看空格：</strong><a href="#whitespace-accounts">' + escape('、'.join(r['account'] + ' ' + str(r['review_candidate_requests']) + '条' for r in whitespace_accounts)) + '</a>。按每账号/型号超过5条列出，≤5观察项不计入这些数。</p>'
     body += '<section id="price"><h2>1. 哪些模型单价不同</h2>'
+    general = report.get('general_price_watch', {})
+    alerts = general.get('alerts', [])
+    if alerts:
+        body += '<p><strong>高关注：本站配置价低于通用价，' + str(len(alerts)) + '个分组/型号组合。</strong>仅提醒，不自动改其他价格。</p>'
+        body += table(['精确型号 / 本站分组', '本站通用基础价', '本站当前配置基础价', '低价费项', '配置条数'], [
+            [r['model'] + '\n' + str(r.get('group') or r.get('group_id')), configured_price_text(r['general_rates']),
+             configured_price_text(r['local_rates']), ' / '.join({'input':'输入','output':'输出','cache_read':'缓存读','cache_write':'缓存写'}[d['component']] for d in r['differences']), str(r['config_rows'])] for r in alerts])
+    elif general.get('status') == 'checked':
+        body += '<p>本次' + str(general.get('total_configurations', 0)) + '个覆盖配置组合未发现低于通用价；不代表历史价费均已核实。</p>'
+    checked_at = general.get('checked_at')
+    if checked_at:
+        body += '<p>配置读取：' + escape(stamp(checked_at).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M:%S')) + '（北京时间）；通用价/配置价每百万Token，仅普通文本首档，不代表缓存实测、媒体工具原生价、历史实扣或已确认亏损。</p>'
+    if general.get('status') not in ('checked', 'checked_with_gaps') or general.get('unverified_count'):
+        body += '<p>通用价预警尚有未核实项：' + escape(str(general.get('unverified_count', general.get('reason') or general.get('status') or 'not_recorded'))) + '；缺数据不能判正常。</p>'
+    body += '<p><a href="general-price-watch.json">通用价预警全量结果与缺口</a> · <a href="general-price-watch.csv">配置逐项对照附件</a>。以下历史账单价差仍按原00—20窗口独立核查。</p>'
     body += '<p>' + totals_text(report['price_differences']) + '</p>'
     rows = [[r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), price_text(r['supplier_units']),
              price_text(r['local_units']), str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']), r['reason']]

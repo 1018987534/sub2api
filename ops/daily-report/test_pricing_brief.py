@@ -117,6 +117,29 @@ class PricingBriefTests(unittest.TestCase):
         self.assertEqual(text.count('<h2>'),4)
         self.assertNotIn('>999<',text);self.assertNotIn('rate_multiplier',text);self.assertNotIn('折后',text)
 
+    def test_general_watch_priority_is_separate_from_historical_bills_and_four_sections(self):
+        current,bills,proof=fixture()
+        rates={'input':'4','output':'20','cache_read':None,'cache_write':None}
+        watch={'general_price_watch':{'status':'checked_with_gaps','checked_at':'2026-12-25T15:30:00Z','unverified_count':1,
+            'alerts':[{'model':'gemini-4-carbon','group_id':118,'group':'企业118','config_rows':1,
+                'general_rates':rates,'local_rates':{**rates,'input':'2','output':'10'},
+                'differences':[{'component':'input','general':'4','local':'2'}]}]}}
+        original=self.build()
+        report=brief.build(current,bills,proof,{}, {},watch=watch)
+        self.assertEqual(report['general_price_watch'],watch['general_price_watch'])
+        self.assertEqual(report['price_differences'],original['price_differences'])
+        self.assertEqual(report['base_fee_differences'],original['base_fee_differences'])
+        text=brief.render(report)
+        self.assertEqual(text.count('<h2>'),4)
+        self.assertLess(text.index('高关注'),text.index('差别原因'))
+        for expected in ('gemini-4-carbon','企业118','2026-12-25 23:30:00','不自动改其他价格','不代表缓存实测','general-price-watch.json','缺数据不能判正常'):
+            self.assertIn(expected,text)
+
+    def test_missing_current_watch_is_not_claimed_safe(self):
+        report=self.build()
+        self.assertEqual(report['general_price_watch']['status'],'not_recorded')
+        self.assertIn('通用价预警尚有未核实项',brief.render(report))
+
     def test_autofill_report_shows_before_after_and_no_remaining_gap(self):
         current,bills,proof=fixture()
         watch={'plaza':{'status':'collected','observed_at':'2026-12-19T08:00:00Z',
