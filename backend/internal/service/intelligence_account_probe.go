@@ -31,10 +31,7 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 	defer cancel()
 	ctx = context.WithValue(ctx, ctxkey.Group, group)
 	ctx = WithRequestedReasoningEffort(ctx, config.ReasoningEffort)
-	capability := OpenAIEndpointCapabilityResponses
-	if config.Protocol == "chat_completions" {
-		capability = OpenAIEndpointCapabilityChatCompletions
-	}
+	capability := intelligenceCapability(config)
 	limit := start.Add(intelligenceMaxRetryWait)
 	var account *Account
 	var selectionInfo *intelligence.DubiasSelection
@@ -45,25 +42,35 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 		if ctx.Err() != nil {
 			return failed("fixed_account_selection_unavailable")
 		}
-		targets, trafficSource := s.intelligenceTargets(ctx, config)
-		var release func()
-		selectionInfo = &intelligence.DubiasSelection{Source: "scheduler"}
+		plan, planErr := s.intelligenceTargetsWithRotation(ctx, config)
+		selectionInfo = &intelligence.DubiasSelection{Source: "scheduler", Reason: "fallback"}
 		preferredID = 0
-		for _, target := range targets {
-			if preferredID == 0 {
-				preferredID = target.accountID
-			}
-			account, release = s.selectIntelligenceTarget(ctx, config, capability, target.accountID)
-			if account != nil {
-				selectionInfo.Source, selectionInfo.Sessions, selectionInfo.Successes = trafficSource, target.sessions, target.successes
+		if planErr == nil {
+			for i, target := range plan.targets {
+				if ctx.Err() != nil || (i > 0 && !time.Now().Before(limit)) {
+					break
+				}
+				if i == 0 {
+					preferredID = target.accountID
+				}
+				var release func()
+				account, release = s.selectIntelligenceTarget(ctx, config, capability, target.accountID, plan.excluded)
+				if account == nil {
+					continue
+				}
+				if release != nil {
+					defer release()
+				}
+				info := plan.selection(i)
+				info.Skipped = i
+				selectionInfo = &info
+				s.commitIntelligenceRotation(ctx, plan, i)
 				break
 			}
+		} else if waits == 0 {
+			slog.Warn("intelligence_rotation_unavailable", "group_id", config.GroupID, "error", planErr)
 		}
-
 		if account != nil {
-			if release != nil {
-				defer release()
-			}
 			break
 		}
 		selection, _, err := s.SelectAccountWithSchedulerForCapability(ctx, &config.GroupID, "", "", config.Model, nil, OpenAIUpstreamTransportHTTPSSE, capability, false, false, true)
@@ -85,11 +92,22 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 		}
 		var vetoed bool
 		account, vetoed, _ = s.ProfitControlVetoLatest(ContextWithSelectionProfitGate(ctx, selection), selection.Account)
-		if vetoed || account == nil {
+		if vetoed || account == nil || !account.matchesSchedulingGroup(&config.GroupID) || intelligenceIsolationActive(account, time.Now()) || s.isOpenAIProxyStreamQuarantined(ctx, account) {
 			return failed("fixed_account_admission_rejected")
 		}
 		if account.Platform != PlatformOpenAI {
 			return failed("fixed_account_platform_unsupported")
+		}
+		if plan != nil {
+			for i, t := range plan.targets {
+				if t.accountID == account.ID {
+					info := plan.selection(i)
+					info.Reason = "fallback"
+					selectionInfo = &info
+					s.commitIntelligenceRotation(ctx, plan, i)
+					break
+				}
+			}
 		}
 		break
 	}

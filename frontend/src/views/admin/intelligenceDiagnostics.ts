@@ -35,7 +35,29 @@ export function adminEvidence(record: IntelligenceRecord): string {
   }
 }
 
+const rotationReasons: Record<string, string> = {
+  only: '仅一个候选账号', first_active: '有调用，首次覆盖', first: '首次覆盖',
+  deferred: '上轮未获准入，优先补测', oldest: '按上次检测时间轮换',
+  popular: '覆盖有余量，热门加测', previous: '上轮已测，其他账号优先', fallback: '常规调度兜底',
+}
+export function rotationReason(reason?: string): string {
+  return (reason && rotationReasons[reason]) || '按覆盖顺序轮换'
+}
+export function rotationAudience(audience?: string): string {
+  return audience === 'traffic' ? '普通用户' : audience === 'admin_traffic' ? '管理员' : '暂无流量'
+}
+
 export function intelligenceSelection(selection: NonNullable<DubiasResult['selection']>): string {
+  if (selection.reason) {
+    const parts = [rotationReason(selection.reason)]
+    if (selection.rotation_size) parts.push('优先级 ' + selection.rotation_position + '/' + selection.rotation_size)
+    if (selection.skipped) parts.push('前方 ' + selection.skipped + ' 个账号未获准入，已顺延')
+    if (selection.rotation_size) {
+      parts.push(rotationAudience(selection.audience) + ' · 近 5 分钟 ' + (selection.active_users ?? 0) + ' 人 / ' + (selection.active_conversations ?? 0) + ' 个会话 / ' + (selection.recent_successful_requests ?? 0) + ' 次成功')
+      parts.push('近 45 分钟 ' + (selection.successes ?? 0) + ' 次成功')
+    }
+    return parts.join(' · ')
+  }
   if (selection.source === 'scheduler') return '常规调度（未命中可用的会话账号）'
   const source = selection.source === 'traffic' ? '普通用户请求' : '管理员实际请求'
   return source + ' · ' + (selection.sessions ?? 0) + ' 个会话 · ' + (selection.successes ?? 0) + ' 次成功'

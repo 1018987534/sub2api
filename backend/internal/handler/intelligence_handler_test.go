@@ -377,3 +377,62 @@ func TestIntelligenceRecordDetailRejectsUnavailableRecordsAndGroups(t *testing.T
 		})
 	}
 }
+
+func TestIntelligenceScheduleScopeAndPermissions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		role, group, query string
+		code               int
+	}{
+		{"", "1", "", 401}, {service.RoleUser, "1", "", 403}, {service.RoleAdmin, "0", "", 400}, {service.RoleAdmin, "1", "?probe_id=bad", 400},
+		{service.RoleAdmin, "1", "?probe_id=-1", 400}, {service.RoleAdmin, "2", "?probe_id=17", 404}, {service.RoleAdmin, "1", "?probe_id=5", 404},
+		{service.RoleAdmin, "1", "?probe_id=17&model=invalid", 200}, {service.RoleAdmin, "1", "", 200},
+	} {
+		h := &IntelligenceHandler{groups: &intelligencePickerGroups{group: &service.Group{ID: 1, Name: "不降智", Platform: service.PlatformOpenAI, Status: service.StatusActive}}}
+		consulted, planned := false, false
+		h.scheduleConfig = func(_ context.Context, k intelligence.ProbeKey) (intelligence.Config, error) {
+			consulted = true
+			c := intelligence.DefaultConfig(1)
+			c.APIKeyID = 58585
+			c.UpdatedBy = 91919
+			if k.ProbeID != 0 && k.ProbeID != 17 {
+				return intelligence.Config{}, sql.ErrNoRows
+			}
+			c.ProbeID = k.ProbeID
+			return c, nil
+		}
+		h.previewSchedule = func(_ context.Context, c intelligence.Config, g *service.Group) ([]service.IntelligenceScheduleEntry, error) {
+			planned = true
+			require.Equal(t, g.ID, c.GroupID)
+			require.Equal(t, intelligence.DefaultConfig(1).Model, c.Model)
+			if tc.query != "" {
+				require.EqualValues(t, 17, c.ProbeID)
+			}
+			return []service.IntelligenceScheduleEntry{{AccountName: "fixture-name", DubiasSelection: intelligence.DubiasSelection{Reason: "first_active", ActiveUsers: 4, RotationPosition: 1}}}, nil
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/schedule"+tc.query, nil)
+		c.Params = gin.Params{{Key: "groupID", Value: tc.group}}
+		if tc.role != "" {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+			c.Set(string(middleware.ContextKeyUserRole), tc.role)
+		}
+		h.Schedule(c)
+		require.Equal(t, tc.code, w.Code)
+		require.Equal(t, tc.code == 200, planned)
+		if tc.code == 400 || tc.code == 401 || tc.code == 403 {
+			require.False(t, consulted)
+		}
+		require.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+		if planned {
+			require.Contains(t, w.Body.String(), "fixture-name")
+			require.Contains(t, w.Body.String(), "first_active")
+		} else {
+			require.NotContains(t, w.Body.String(), "fixture-name")
+		}
+		for _, private := range []string{"account_id", "user_id", "api_key", "updated_by", "58585", "91919", "invalid-model"} {
+			require.NotContains(t, w.Body.String(), private)
+		}
+	}
+}
