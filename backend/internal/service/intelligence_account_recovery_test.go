@@ -334,3 +334,81 @@ func TestIntelligenceSilentAttempt(t *testing.T) {
 		})
 	}
 }
+
+// A synthetic challenge can receive headers and partial SSE frames without a
+// terminal answer. Only the unfinished question may be repeated.
+func TestIntelligenceThirdQuestionProgress(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name  string
+		first string
+		wait  time.Duration
+	}{
+		{"stalled_text", `data: {"type":"response.output_text.delta","delta":"777"}`, 241 * time.Second},
+		{"reasoning_only", `data: {"type":"response.reasoning_summary_text.delta","delta":"thinking"}`, 181 * time.Second},
+		{"refusal", `data: {"type":"response.refusal.delta","delta":"refused"}`, 0},
+		{"slow_progress", `data: {"type":"response.output_text.delta","delta":"2"}`, 0},
+		{"cancel_after_partial", `data: {"type":"response.output_text.delta","delta":"2"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc, claim, u, a := recoveryRetryFixture(t)
+				a.Extra["openai_passthrough"] = true
+				claim.Config.TimeoutSeconds = 900
+				svc.cfg.Gateway.StreamKeepaliveInterval = 10
+				parent, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if tc.name == "cancel_after_partial" {
+					time.AfterFunc(10*time.Second, cancel)
+				}
+				u.beforeReply = func(ctx context.Context, n int, resp *http.Response) error {
+					if n != 3 {
+						return nil
+					}
+					original := resp.Body
+					reader, writer := io.Pipe()
+					resp.Body = reader
+					go func() {
+						defer original.Close()
+						defer writer.Close()
+						_, _ = io.WriteString(writer, tc.first+"\n\n")
+						for i := 0; ; i++ {
+							select {
+							case <-ctx.Done():
+								_ = writer.CloseWithError(ctx.Err())
+								return
+							case <-time.After(100 * time.Second):
+								if tc.name == "slow_progress" && i == 3 {
+									_, _ = io.Copy(writer, original)
+									return
+								}
+								if tc.name == "slow_progress" {
+									_, _ = io.WriteString(writer, tc.first+"\n\n")
+								} else {
+									_, _ = io.WriteString(writer, ": heartbeat\n\n")
+								}
+							}
+						}
+					}()
+					return nil
+				}
+				r := svc.runIntelligenceRecovery(parent, claim, recoverySolScorer)
+				if tc.wait != 0 {
+					require.Equal(t, "normal", r.Status)
+					require.Len(t, u.ids, 4)
+					require.Equal(t, u.bodies[2], u.bodies[3])
+					require.NotEqual(t, u.bodies[1], u.bodies[2])
+					require.Equal(t, tc.wait, u.at[3].Sub(u.at[2]))
+				} else {
+					require.Len(t, u.ids, 3)
+					if tc.name == "slow_progress" {
+						require.Equal(t, "normal", r.Status)
+						require.Equal(t, int64(400000), r.DurationMS)
+					} else {
+						require.Equal(t, "error", r.Status)
+					}
+				}
+			})
+		})
+	}
+}

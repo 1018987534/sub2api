@@ -105,7 +105,7 @@
               <p class="mt-2 text-xs text-gray-500">每题的有效数字至少为要求数量的 55%（向上取整，且不少于 80 个）。三题均返回后，只要有一题有效数字不足，或数字序列无法评分，本轮直接按降智计数，不重抽。渠道状态页显示灰色“无法判定”。指纹不一致也计为降智。固定账号的采样请求最终失败也按降智计数，渠道状态显示“无法判定”。未发出请求、系统取消或评分异常不计入降智。指纹比对需要三份有效样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。置信度不足时无法判定。</p>
               <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。临时限流或服务异常会在同一账号上重试原题，仍保持同一账号和并发名额。中途失败不切换其他账号拼样本。达到保护门槛即转备用。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
             </section>
-            <p class="config-footnote">选号不区分用户请求的档位。检测使用配置的 reasoning effort，结果只代表本次检测档位。参考库启动时及每小时自动检查更新。合并指纹类别按本轮参考库对应关系比对，未覆盖的型号无法判定。临时限流时先等待冷却结束，单次最多等待 60 秒。分组检测和恢复检测均为每轮三题合计最多重试 10 次，受整轮超时限制。整轮剩余时间超过 4 分钟时，单题 180 秒仍无输出会重试。已收到的回答不重抽。保存采用版本号 CAS。</p>
+            <p class="config-footnote">选号不区分用户请求的档位。检测使用配置的 reasoning effort，结果只代表本次检测档位。参考库启动时及每小时自动检查更新。合并指纹类别按本轮参考库对应关系比对，未覆盖的型号无法判定。临时限流时先等待冷却结束，单次最多等待 60 秒。分组检测和恢复检测均为每轮三题合计最多重试 10 次，受整轮超时限制。时间和重试次数充足时，单题 180 秒未收到正文，或正文中断 240 秒且回答未完成，会重试原题。已完整返回的回答不重抽。保存采用版本号 CAS。</p>
           </div>
           <div v-if="!adding && draft.version" class="panel history-panel">
             <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold text-gray-900 dark:text-white">最近 7 天记录</h2><p class="text-xs text-gray-500">{{ draft.model }} · 点击记录查看检测回答</p></div><div class="flex gap-2"><button class="btn-secondary" :disabled="busy || dirty || !draft.version || !draft.api_key_id || keySelectionBlocked" @click="run">{{ running ? '已排队…' : '立即检测' }}</button><button class="btn-secondary" :disabled="historyLoading" @click="loadHistory()">刷新</button></div></div>

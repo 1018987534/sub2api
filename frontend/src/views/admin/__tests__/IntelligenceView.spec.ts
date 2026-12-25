@@ -115,7 +115,7 @@ describe('intelligence admin', () => {
       fingerprint: { detector: 'dubias-v1', sdk_revision: 'fixture', data_sha256: 'fixture', built_at: 'fixture', expected_model: config.model, reason: 'sample_failed',
         selection: { source: 'admin_traffic', sessions: 4, successes: 161 },
         samples: [{ prompt: 'fixture', answer: '', expected_count: 300, http_status: 429, error_code: 'http_error', limit_reason: 'pending_requests',
-          retries: [{ http_status: 429, delay_ms: 12500, limit_reason: 'concurrency' }, { error_code: 'first_output_timeout', delay_ms: 1000 }] }] },
+          retries: [{ http_status: 429, delay_ms: 12500, limit_reason: 'concurrency' }, { error_code: 'first_output_timeout', delay_ms: 1000 }, { error_code: 'partial_output_timeout', delay_ms: 1000 }] }] },
     }], has_more: false })
     const wrapper = mountView(); await flushPromises()
     try {
@@ -128,6 +128,7 @@ describe('intelligence admin', () => {
       expect(wrapper.text()).toContain('管理员实际请求 · 4 个会话 · 161 次成功')
       expect(wrapper.text()).toContain('HTTP 429（并发受限），等待 12.5 秒')
       expect(wrapper.text()).toContain('第 2 次请求等待 180 秒仍未收到输出')
+      expect(wrapper.text()).toContain('第 3 次请求正文中断 240 秒仍未完成')
       expect(wrapper.text()).not.toContain('HTTP undefined')
     } finally { wrapper.unmount() }
   })
@@ -269,6 +270,7 @@ describe('intelligence admin', () => {
     expect(getIntelligenceRecoveryHistory).toHaveBeenCalledWith(0, expect.any(AbortSignal))
     expect(wrapper.get('[aria-label="恢复检测调度"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('三题合计最多重试 10 次')
+    expect(wrapper.text()).toContain('正文中断 240 秒且回答未完成，会重试原题')
     expect(wrapper.text()).toContain('三题指纹一致才恢复')
     await wrapper.findAll('[role="tab"]').find(b => b.text() === '分组检测')!.trigger('click')
     expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe('unsaved-model')

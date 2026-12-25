@@ -247,8 +247,16 @@ type ProbeSSE struct {
 	line, data []byte
 	deltas     strings.Builder
 	overflow   bool
+	refused    bool
 	answer     string
 	err        error
+}
+
+// PendingText reports the size of the incomplete visible answer and whether
+// a local stall timer may still cancel this synthetic attempt. Refusals,
+// errors and completed replies must never be replaced by a subsequent try.
+func (s *ProbeSSE) PendingText() (int, bool) {
+	return s.deltas.Len(), s.err == nil && s.answer == "" && !s.overflow && !s.refused
 }
 
 // Feed handles arbitrary chunk boundaries, including inside CRLF and UTF-8.
@@ -302,7 +310,12 @@ func (s *ProbeSSE) consume() {
 		return
 	}
 	switch event.Type {
+	case "response.refusal.done":
+		s.refused = true
 	case "response.output_text.delta", "response.refusal.delta":
+		if event.Type == "response.refusal.delta" {
+			s.refused = true
+		}
 		// Some streams omit the message from a successful terminal event.
 		// Keep only visible text, never reasoning, tool arguments or errors.
 		var delta string

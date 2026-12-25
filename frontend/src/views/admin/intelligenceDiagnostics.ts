@@ -52,6 +52,7 @@ export function limitReason(reason?: string): string {
 
 export function retryDiagnostic(retry: NonNullable<Sample['retries']>[number]): string {
   if (retry.error_code === 'first_output_timeout') return '等待 180 秒仍未收到输出'
+  if (retry.error_code === 'partial_output_timeout') return '正文中断 240 秒仍未完成'
   return retry.http_status ? '返回 HTTP ' + retry.http_status + limitReason(retry.limit_reason) : '调用失败'
 }
 

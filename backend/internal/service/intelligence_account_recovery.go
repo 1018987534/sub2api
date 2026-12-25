@@ -100,8 +100,9 @@ func (s *OpenAIGatewayService) acquireIntelligenceRecovery(ctx context.Context, 
 // Normal checks and recovery both keep the original deadline and account slot.
 func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, cancel context.CancelFunc, account *Account, config intelligence.Config, loader intelligence.DubiasLoader, selection *intelligence.DubiasSelection) intelligence.Record {
 	// Every sample uses the exact isolated account; no group fallback is possible.
-	roundRetriesUsed := 0
+	roundRetriesUsed, question := 0, 0
 	return intelligence.RunSelectedDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
+		question++
 		sample.AccountID = account.ID
 		path, body, err := intelligence.ProbeRequest(config)
 		if err != nil {
@@ -111,7 +112,12 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 			// Never carry response bytes, headers or a request ID across attempts.
 			sample.RequestID, sample.SampleLimitReason = "", ""
 			writer := &intelligenceRecoveryWriter{header: make(http.Header), cancel: cancel}
+			attemptStart := time.Now()
 			forwarded, err := s.forwardIntelligenceAttempt(sampleCtx, writer, account, config.Protocol, path, body, roundRetriesUsed < intelligenceRoundRetries)
+			if err == errIntelligenceStalled || sampleCtx.Err() == context.DeadlineExceeded {
+				slog.Info("intelligence_probe_timeout", "account_id", account.ID, "question", question, "attempt", len(sample.SampleRetries)+1,
+					"attempt_ms", time.Since(attemptStart).Milliseconds(), "has_text", writer.textBytes > 0, "round_expired", sampleCtx.Err() == context.DeadlineExceeded)
+			}
 			if forwarded != nil && len(forwarded.RequestID) <= 128 {
 				sample.RequestID = forwarded.RequestID
 			}
@@ -121,13 +127,17 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 			if sampleCtx.Err() != nil {
 				return "", sampleCtx.Err()
 			}
-			if err == errIntelligenceNoOutput && !writer.outputStarted && roundRetriesUsed < intelligenceRoundRetries {
+			if err == errIntelligenceStalled && roundRetriesUsed < intelligenceRoundRetries {
+				reason := "first_output_timeout"
+				if writer.textBytes > 0 {
+					reason = "partial_output_timeout"
+				}
 				waited := s.waitIntelligenceRetry(sampleCtx, account, config.Model, time.Second, time.Time{})
 				if waited <= 0 {
 					return "", context.DeadlineExceeded
 				}
 				roundRetriesUsed++
-				sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{ErrorCode: "first_output_timeout", RequestID: sample.RequestID, DelayMS: waited.Milliseconds()})
+				sample.SampleRetries = append(sample.SampleRetries, intelligence.DubiasRetry{ErrorCode: reason, RequestID: sample.RequestID, DelayMS: waited.Milliseconds()})
 				continue
 			}
 			var failure *UpstreamFailoverError
@@ -167,19 +177,23 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 	}, loader, selection)
 }
 
-const intelligenceFirstOutputWait = 3 * time.Minute
+const (
+	intelligenceFirstOutputWait = 3 * time.Minute
+	intelligenceTextIdleWait    = 4 * time.Minute
+	intelligenceRetryReserve    = time.Minute
+)
 
-var errIntelligenceNoOutput = errors.New("intelligence sample first output timeout")
+var errIntelligenceStalled = errors.New("intelligence sample stalled before completion")
 
-// Bound only the silent part of a synthetic challenge. Detach neither the
-// gateway nor the request from the round. Do not overlap attempts, or cut a
-// slow answer short once it starts. Leave the final minute for a useful retry.
+// Only a synthetic, tool-free probe has this watchdog. It never detaches the
+// forwarder, so the current attempt has returned before the next one starts.
 func (s *OpenAIGatewayService) forwardIntelligenceAttempt(parent context.Context, writer *intelligenceRecoveryWriter, account *Account, protocol, path string, body []byte, canRetry bool) (*OpenAIForwardResult, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	if deadline, ok := parent.Deadline(); canRetry && ok && time.Until(deadline) > intelligenceFirstOutputWait+time.Minute {
-		writer.firstOutputTimer = time.AfterFunc(intelligenceFirstOutputWait, cancel)
-		defer writer.firstOutputTimer.Stop()
+	if deadline, ok := parent.Deadline(); canRetry && ok && time.Until(deadline) > intelligenceFirstOutputWait+intelligenceRetryReserve {
+		writer.deadline = deadline
+		writer.progressTimer = time.AfterFunc(intelligenceFirstOutputWait, cancel)
+		defer writer.progressTimer.Stop()
 	}
 	c, _ := gin.CreateTestContext(writer)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
@@ -200,24 +214,33 @@ func (s *OpenAIGatewayService) forwardIntelligenceAttempt(parent context.Context
 	default:
 		return nil, intelligence.ErrInvalid
 	}
-	// A real HTTP rejection, uncertain transport error or partial stream keeps
-	// its own classification even if it races the timer.
-	if ctx.Err() == context.Canceled && parent.Err() == nil && !writer.outputStarted && (writer.status == 0 || writer.status == http.StatusOK) &&
-		errors.Is(err, context.Canceled) {
-		return forwarded, errIntelligenceNoOutput
+	// A parent cancellation, rejection, network error or completed response
+	// is never a locally timed-out probe, even if it races the watchdog.
+	// Only this timer can cancel the child while the parent is still live.
+	if ctx.Err() == context.Canceled && parent.Err() == nil && errors.Is(err, context.Canceled) && (writer.status == 0 || writer.status == http.StatusOK) {
+		if !writer.outputStarted {
+			return forwarded, errIntelligenceStalled
+		}
+		if writer.stream != nil {
+			if _, pending := writer.stream.PendingText(); pending {
+				return forwarded, errIntelligenceStalled
+			}
+		}
 	}
 	return forwarded, err
 }
 
 type intelligenceRecoveryWriter struct {
-	firstOutputTimer *time.Timer
-	outputStarted    bool
-	header           http.Header
-	body             bytes.Buffer
-	stream           *intelligence.ProbeSSE
-	status           int
-	overflow         bool
-	cancel           context.CancelFunc
+	progressTimer *time.Timer
+	deadline      time.Time
+	textBytes     int
+	outputStarted bool
+	header        http.Header
+	body          bytes.Buffer
+	stream        *intelligence.ProbeSSE
+	status        int
+	overflow      bool
+	cancel        context.CancelFunc
 }
 
 func (w *intelligenceRecoveryWriter) Header() http.Header { return w.header }
@@ -236,23 +259,46 @@ func (w *intelligenceRecoveryWriter) Write(b []byte) (int, error) {
 	if !w.outputStarted && strings.Contains(w.header.Get("Content-Type"), "text/event-stream") && (bytes.Equal(b, []byte(": keepalive\n\n")) || bytes.Equal(b, []byte(":\n\n"))) {
 		return len(b), nil
 	}
-	if len(b) > 0 && !w.outputStarted {
+	if len(b) > 0 {
 		w.outputStarted = true
-		if w.firstOutputTimer != nil {
-			w.firstOutputTimer.Stop()
-		}
 	}
 	if w.stream == nil && w.body.Len() == 0 && strings.Contains(w.header.Get("Content-Type"), "text/event-stream") {
 		w.stream = &intelligence.ProbeSSE{}
 	}
 	if w.stream != nil {
 		if err := w.stream.Feed(b); err == nil {
+			w.trackTextProgress()
 			return len(b), nil
 		}
 	} else if w.body.Len()+len(b) <= intelligence.MaxProbePayloadBytes {
+		if w.progressTimer != nil && w.outputStarted {
+			w.progressTimer.Stop()
+		}
 		return w.body.Write(b)
 	}
 	w.overflow = true
 	w.cancel()
 	return 0, errors.New("internal recovery response too large")
+}
+
+// Only new answer text resets the idle interval. Heartbeats, reasoning events
+// and metadata never extend it. The timer callback only cancels the child
+// context and never reads or modifies this writer.
+func (w *intelligenceRecoveryWriter) trackTextProgress() {
+	n, pending := w.stream.PendingText()
+	if w.progressTimer == nil {
+		w.textBytes = n
+		return
+	}
+	if !pending {
+		w.progressTimer.Stop()
+		return
+	}
+	if n == w.textBytes {
+		return
+	}
+	w.textBytes = n
+	if w.progressTimer.Stop() && time.Until(w.deadline) > intelligenceTextIdleWait+intelligenceRetryReserve {
+		w.progressTimer.Reset(intelligenceTextIdleWait)
+	}
 }
