@@ -67,6 +67,13 @@ func (s *OpenAIGatewayService) diagnoseModelAvailabilityForPlatform(ctx context.
 		key.contextKey += ":compact"
 	}
 	key.contextKey += ":support_capability=" + string(openAIModelSupportCapability(ctx))
+	fallbackModel := ""
+	if !poolActive && cachePlatform == PlatformOpenAI && !requireCompact && isOpenAIConfiguredFallbackGPTModel(requestedModel) {
+		if enabled, target := s.settingService.GetOpenAIModelFallback(ctx); enabled {
+			fallbackModel = target
+			key.contextKey += ":configured_fallback=" + target
+		}
+	}
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
 	}
@@ -101,6 +108,15 @@ func (s *OpenAIGatewayService) diagnoseModelAvailabilityForPlatform(ctx context.
 				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, requireCompact)
 			} else {
 				supported = supportsOpenAIRequestModelForCapability(&accounts[i], requestedModel, requireCompact, openAIModelSupportCapability(ctx))
+			}
+			if supported && openAIRequestModelNotListed(&accounts[i], requestedModel, requireCompact, openAIModelSupportCapability(ctx)) {
+				supported = false
+			}
+			if fallbackModel != "" && AutomaticModelSyncEnabled(&accounts[i]) && len(accounts[i].scheduledModelIDs()) > 0 {
+				diag.hasAutomaticCatalog = true
+				diag.automaticCatalogSupportsModel = diag.automaticCatalogSupportsModel || supported
+				diag.automaticCatalogSupportsFallback = diag.automaticCatalogSupportsFallback ||
+					scheduledRequestModelSupported(&accounts[i], fallbackModel, false, openAIModelSupportCapability(ctx))
 			}
 			if supported {
 				diag.HasModelSupport = true

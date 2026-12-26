@@ -2151,7 +2151,11 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if account == nil {
 		return false, "account_nil"
 	}
-	if openAIRequestModelNotListed(account, req.RequestedModel, req.RequireCompact, req.RequiredCapability) {
+	modelCapability := openAIModelSupportCapability(ctx)
+	if modelCapability == "" {
+		modelCapability = req.RequiredCapability
+	}
+	if openAIRequestModelNotListed(account, req.RequestedModel, req.RequireCompact, modelCapability) {
 		return false, "upstream_model_not_listed"
 	}
 	if s != nil && s.service != nil && s.service.intelligenceAccountBlockedForGroup(ctx, account, req.GroupID, time.Now()) {

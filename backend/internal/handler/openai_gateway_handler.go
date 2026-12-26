@@ -666,7 +666,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveOpenAITextModelMapping(c.Request.Context(), apiKey.GroupID, reqModel, openAICompatibleRequestPlatform(c.Request.Context(), apiKey), legacyCompact)
+	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+	mappingCtx := c.Request.Context()
+	if requestPlatform == service.PlatformOpenAI {
+		mappingCtx = service.WithOpenAIModelRoutingCapability(mappingCtx, service.OpenAIEndpointCapabilityResponses)
+	}
+	channelMapping, _ := h.gatewayService.ResolveOpenAITextModelMapping(mappingCtx, apiKey.GroupID, reqModel, requestPlatform, legacyCompact)
 	// composite 账号池请求：composite 作用域的渠道查找会跨平台行匹配（无 resolved
 	// 平台），映射/限制不可靠。canonical body 保持公开模型、选号也用公开模型；
 	// 真正的平台作用域映射/限制在账号选定后按选中平台解析
@@ -695,7 +700,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	// Get subscription info (may be nil)
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
-	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 
 	videoRead, videoRelease, videoHandled := h.prepareResponsesVideoRead(c, reqLog, apiKey, subject, body, reqModel, legacyCompact, nativeV2, requestPlatform)
 	if videoRelease != nil {
@@ -805,6 +809,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
 	needsResponses := nativeV2 || legacyCompact
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
+	if requestPlatform == service.PlatformOpenAI {
+		c.Request = c.Request.WithContext(service.WithOpenAIModelRoutingCapability(c.Request.Context(), service.OpenAIEndpointCapabilityResponses))
+	}
 	requiredTransport := service.OpenAIUpstreamTransportAny
 	if videoRead {
 		requiredCapability = service.OpenAIEndpointCapabilityCodexVideoRead

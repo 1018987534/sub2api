@@ -30,6 +30,10 @@ func TestScheduledOpenAIModelSyncDirectoryControlsSelectionAndFallback(t *testin
 	chatMapping, _ := svc.ResolveOpenAITextModelMapping(chatContext, &groupID, "gpt-6-luna", PlatformOpenAI, false)
 	require.False(t, chatMapping.Mapped, "the same group's cached Responses diagnosis must not override a working Chat alias")
 	require.Equal(t, "gpt-6-luna", chatMapping.MappedModel)
+	responsesContext := WithOpenAIModelRoutingCapability(chatContext, OpenAIEndpointCapabilityResponses)
+	responsesMapping, _ := svc.ResolveOpenAITextModelMapping(responsesContext, &groupID, "gpt-6-luna", PlatformOpenAI, false)
+	require.True(t, responsesMapping.Mapped, "the actual Responses passthrough model is absent even though a Chat-compatible alias exists")
+	require.Equal(t, "gpt-6.1-sol", responsesMapping.MappedModel)
 	// A real supporting peer preserves the requested model. An unsupported
 	// passthrough account remains excluded, even in that same group.
 	peer := liveAccount(2, PlatformOpenAI, true)
@@ -41,6 +45,18 @@ func TestScheduledOpenAIModelSyncDirectoryControlsSelectionAndFallback(t *testin
 	require.Equal(t, "gpt-6-luna", mapping.MappedModel)
 	require.False(t, mapping.Mapped)
 	require.False(t, repo.accounts[0].IsModelSupported("gpt-6-luna"))
+}
+
+func TestOpenAIModelRoutingCapabilityOverridesMinimumEndpointCapability(t *testing.T) {
+	a := liveAccount(1, PlatformOpenAI, true)
+	a.Extra["openai_passthrough"] = true
+	a.Credentials["model_mapping"] = map[string]any{"gpt-6-luna": "gpt-6.1-sol"}
+	seedScheduledModels(&a, "gpt-6.1-sol")
+	minimumChat := WithOpenAIModelSupportCapability(context.Background(), OpenAIEndpointCapabilityChatCompletions)
+	require.True(t, supportsOpenAIRequestModelForCapability(&a, "gpt-6-luna", false, openAIModelSupportCapability(minimumChat)))
+	actualResponses := WithOpenAIModelRoutingCapability(minimumChat, OpenAIEndpointCapabilityResponses)
+	require.False(t, supportsOpenAIRequestModelForCapability(&a, "gpt-6-luna", false, openAIModelSupportCapability(actualResponses)))
+	require.True(t, supportsOpenAIRequestModelForCapability(&a, "gpt-6.1-sol", false, openAIModelSupportCapability(actualResponses)))
 }
 
 func TestScheduledOpenAIModelSyncPersistenceRefreshFailureAndIdentity(t *testing.T) {

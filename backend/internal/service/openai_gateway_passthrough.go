@@ -362,6 +362,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	configuredModelFallbackRetried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
@@ -431,6 +432,21 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					"service.openai_gateway",
 					"[OpenAI passthrough] Retrying explicit compact request once with fallback model (account: %s, from: %s, to: %s, upstream_code: %s)",
 					account.Name, fromModel, fallbackModel, extractUpstreamErrorCode(probeBody),
+				)
+				continue
+			}
+			if retryBody, fallbackModel, retry := s.prepareOpenAIConfiguredFallbackRetry(
+				ctx, c, account, body, resp.StatusCode, upstreamMsg, probeBody, configuredModelFallbackRetried,
+			); retry {
+				appendOpenAIConfiguredFallbackRetryOps(c, account, resp, upstreamMsg)
+				fromModel := actualModel
+				body = retryBody
+				configuredModelFallbackRetried = true
+				SetOpsUpstreamModel(c, fallbackModel)
+				logger.LegacyPrintf(
+					"service.openai_gateway",
+					"[OpenAI passthrough] Retrying once with configured model fallback (account_id: %d, from: %s, to: %s, upstream_status: %d)",
+					account.ID, fromModel, fallbackModel, resp.StatusCode,
 				)
 				continue
 			}

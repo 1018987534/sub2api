@@ -19,6 +19,7 @@ import (
 const scheduledModelSyncInterval = 5 * time.Minute
 
 type openAIModelSupportCapabilityKey struct{}
+type openAIModelRoutingCapabilityKey struct{}
 
 // Some compatibility endpoints apply ordinary aliases even on a passthrough
 // account. Keep group diagnosis and selection aligned with their Forward path.
@@ -33,8 +34,22 @@ func openAIModelSupportCapability(ctx context.Context) OpenAIEndpointCapability 
 	if ctx == nil {
 		return ""
 	}
+	if capability, _ := ctx.Value(openAIModelRoutingCapabilityKey{}).(OpenAIEndpointCapability); capability != "" {
+		return capability
+	}
 	capability, _ := ctx.Value(openAIModelSupportCapabilityKey{}).(OpenAIEndpointCapability)
 	return capability
+}
+
+// WithOpenAIModelRoutingCapability describes how the inbound model is routed
+// after an account is selected. It is separate from the minimum account endpoint
+// capability: plain /responses text can use a Chat-compatible account, while a
+// passthrough account still sends the original Responses model unchanged.
+func WithOpenAIModelRoutingCapability(ctx context.Context, capability OpenAIEndpointCapability) context.Context {
+	if capability == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, openAIModelRoutingCapabilityKey{}, capability)
 }
 
 // Bind the directory to the account and the route used by discovery/forwarding.

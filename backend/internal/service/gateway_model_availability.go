@@ -28,6 +28,12 @@ type ModelAvailabilityDiagnosis struct {
 	// means no recovery time could be determined, in which case handlers must
 	// omit the Retry-After header rather than guess.
 	RetryAfterSeconds int
+
+	// Automatic-directory evidence shares the bounded diagnosis cache. OAuth
+	// declarations must not mask a missing actual outbound GPT model.
+	hasAutomaticCatalog              bool
+	automaticCatalogSupportsModel    bool
+	automaticCatalogSupportsFallback bool
 }
 
 // ModelAvailabilityDiagnoser is implemented by gateway services that can

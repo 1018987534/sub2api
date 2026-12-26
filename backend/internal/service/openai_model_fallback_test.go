@@ -72,7 +72,7 @@ func TestOpenAIModelFallbackTemporaryStateAndGroupIsolation(t *testing.T) {
 func TestOpenAIModelFallbackUsesOfficialMappingAndCustomTarget(t *testing.T) {
 	svc, settings, groupID := newOpenAIModelFallbackTestService(t, map[string]any{"gpt-6.1-sol": "gpt-6.1-sol"})
 	settings.values[SettingKeyOpenAIModelFallbackModel] = " custom-gpt-model "
-	base := ChannelMappingResult{ChannelID: 7, MappedModel: "not-supported", Mapped: true, BillingModelSource: BillingModelSourceRequested}
+	base := ChannelMappingResult{ChannelID: 7, MappedModel: "gpt-6-luna", Mapped: true, BillingModelSource: BillingModelSourceRequested}
 	got, applied := svc.ApplyOpenAIModelFallback(context.Background(), &groupID, base.MappedModel, PlatformOpenAI, false, base)
 	require.True(t, applied)
 	require.Equal(t, "custom-gpt-model", got.MappedModel)
@@ -104,6 +104,65 @@ func TestOpenAIModelFallbackAutomaticFollowRequiresSyncedSupport(t *testing.T) {
 	got, _ := svc.ResolveOpenAITextModelMapping(context.Background(), &groupID, "gpt-6-luna", PlatformOpenAI, false)
 	require.True(t, got.Mapped, "GPT automatic accounts no longer claim every nonempty model")
 	require.Equal(t, DefaultOpenAIModelFallbackModel, got.MappedModel)
+}
+
+func TestOpenAIModelFallbackMapsAnyMissingGPTFromFreshDirectory(t *testing.T) {
+	svc, _, groupID := newOpenAIModelFallbackTestService(t, map[string]any{"gpt-6.1-sol": "gpt-6.1-sol"})
+	account := &svc.accountRepo.(*countingModelAvailabilityRepo).accounts[0]
+	account.Type = AccountTypeAPIKey
+	account.Credentials["api_key"] = "fixture-only"
+	account.Credentials["base_url"] = "https://supplier.invalid"
+	account.Extra = map[string]any{UpstreamModelSyncEnabledKey: true}
+	seedScheduledModels(account, DefaultOpenAIModelFallbackModel)
+	responses := WithOpenAIModelRoutingCapability(context.Background(), OpenAIEndpointCapabilityResponses)
+
+	got, _ := svc.ResolveOpenAITextModelMapping(responses, &groupID, "gpt-6.3-astra", PlatformOpenAI, false)
+	require.True(t, got.Mapped)
+	require.Equal(t, DefaultOpenAIModelFallbackModel, got.MappedModel)
+
+	got, _ = svc.ResolveOpenAITextModelMapping(responses, &groupID, "claude-opus-5-6", PlatformOpenAI, false)
+	require.False(t, got.Mapped, "non-GPT models must not use the GPT fallback")
+	require.Equal(t, "claude-opus-5-6", got.MappedModel)
+}
+
+func TestOpenAIModelFallbackAutomaticDirectoriesOverrideOAuthDeclaration(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		models     []string
+		peerModels []string
+		want       string
+	}{
+		{"missing GPT without alias", []string{"gpt-6.1-sol"}, nil, "gpt-6.1-sol"},
+		{"listed GPT retained", []string{"gpt-6-luna", "gpt-6.1-sol"}, nil, "gpt-6-luna"},
+		{"another directory lists GPT", []string{"gpt-6.1-sol"}, []string{"gpt-6-luna"}, "gpt-6-luna"},
+		{"fallback absent", []string{"gpt-6.2-sol"}, nil, "gpt-6-luna"},
+		{"empty directory is not evidence", nil, nil, "gpt-6-luna"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, gid := newOpenAIModelFallbackTestService(t, map[string]any{"gpt-6-luna": "gpt-6-luna"})
+			repo := svc.accountRepo.(*countingModelAvailabilityRepo)
+			a := liveAccount(2, PlatformOpenAI, true)
+			a.Extra["openai_passthrough"] = true
+			a.AccountGroups = []AccountGroup{{GroupID: gid}}
+			seedScheduledModels(&a, tc.models...)
+			repo.accounts = append(repo.accounts, a)
+			if tc.peerModels != nil {
+				peer := liveAccount(3, PlatformOpenAI, true)
+				peer.Extra["openai_passthrough"] = true
+				peer.AccountGroups = []AccountGroup{{GroupID: gid}}
+				seedScheduledModels(&peer, tc.peerModels...)
+				repo.accounts = append(repo.accounts, peer)
+			}
+			for _, capability := range []OpenAIEndpointCapability{OpenAIEndpointCapabilityResponses, OpenAIEndpointCapabilityChatCompletions} {
+				ctx := WithOpenAIModelRoutingCapability(context.Background(), capability)
+				for range 2 {
+					got, _ := svc.ResolveOpenAITextModelMapping(ctx, &gid, "gpt-6-luna", PlatformOpenAI, false)
+					require.Equal(t, tc.want, got.MappedModel)
+				}
+			}
+			require.EqualValues(t, 2, repo.calls.Load(), "each routing capability should load only once within the diagnosis cache TTL")
+		})
+	}
 }
 
 func TestOpenAIModelFallbackTargetUsesExactModelName(t *testing.T) {

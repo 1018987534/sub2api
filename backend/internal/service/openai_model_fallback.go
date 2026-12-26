@@ -22,6 +22,14 @@ func normalizeOpenAIModelFallbackModel(model string) string {
 	return DefaultOpenAIModelFallbackModel
 }
 
+// Configured model fallback is intentionally scoped to GPT text models. The
+// gateway serves several OpenAI-compatible vendors, and a missing directory
+// entry for another vendor must not silently become an OpenAI request.
+func isOpenAIConfiguredFallbackGPTModel(model string) bool {
+	canonical := canonicalizeOpenAIModelAliasSpelling(model)
+	return strings.HasPrefix(canonical, "gpt-") && !IsGPTImageGenerationModel(canonical)
+}
+
 func (s *SettingService) GetOpenAIModelFallback(ctx context.Context) (bool, string) {
 	if s == nil || s.settingRepo == nil {
 		return false, DefaultOpenAIModelFallbackModel
@@ -60,11 +68,12 @@ func (s *OpenAIGatewayService) ApplyOpenAIModelFallback(ctx context.Context, gro
 		return mapping, false
 	}
 	enabled, fallback := s.settingService.GetOpenAIModelFallback(ctx)
-	if !enabled || strings.TrimSpace(routingModel) == fallback {
+	if !enabled || !isOpenAIConfiguredFallbackGPTModel(routingModel) || strings.TrimSpace(fallback) == "" || strings.TrimSpace(routingModel) == fallback {
 		return mapping, false
 	}
 	diagnosis := s.diagnoseModelAvailabilityForPlatform(ctx, groupID, routingModel, PlatformOpenAI, requireCompact)
-	if !diagnosis.HasModelSupport {
+	catalogAbsent := diagnosis.hasAutomaticCatalog && !diagnosis.automaticCatalogSupportsModel && diagnosis.automaticCatalogSupportsFallback
+	if (!diagnosis.HasModelSupport && !diagnosis.hasAutomaticCatalog) || catalogAbsent {
 		mapping.MappedModel = fallback
 		mapping.Mapped = true
 		return mapping, true

@@ -532,7 +532,11 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 			return "quota_auto_pause"
 		}
 	}
-	if openAIRequestModelNotListed(account, requestedModel, requireCompact, requiredCapability) {
+	modelCapability := openAIModelSupportCapability(ctx)
+	if modelCapability == "" {
+		modelCapability = requiredCapability
+	}
+	if openAIRequestModelNotListed(account, requestedModel, requireCompact, modelCapability) {
 		return "upstream_model_not_listed"
 	}
 	if requestedModel != "" && !openAISchedulingModelSupported(WithOpenAIModelSupportCapability(ctx, requiredCapability), account, requestedModel, requireCompact) {

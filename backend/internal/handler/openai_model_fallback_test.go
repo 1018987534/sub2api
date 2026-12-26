@@ -43,9 +43,10 @@ func (r modelFallbackHandlerRepo) ListModelAvailabilityCandidates(ctx context.Co
 
 type modelFallbackUpstream struct {
 	service.HTTPUpstream
-	mu     sync.Mutex
-	models []string
-	fail   bool
+	mu               sync.Mutex
+	models           []string
+	fail             bool
+	unavailableModel string
 }
 
 func (u *modelFallbackUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
@@ -58,6 +59,11 @@ func (u *modelFallbackUpstream) Do(req *http.Request, _ string, _ int64, _ int) 
 	u.mu.Unlock()
 	if u.fail {
 		return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","message":"Invalid request"}}`))}, nil
+	}
+	if u.unavailableModel != "" && strings.EqualFold(gjson.GetBytes(body, "model").String(), u.unavailableModel) {
+		message := "Model \"" + u.unavailableModel + "\" is not available for this group"
+		payload, _ := json.Marshal(map[string]any{"error": map[string]string{"type": "invalid_request_error", "code": "model_not_found", "message": message}})
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(payload))}, nil
 	}
 	if gjson.GetBytes(body, "stream").Bool() {
 		return preContentSSEResponse(io.NopCloser(strings.NewReader(preContentHandlerSuccess))), nil
@@ -72,7 +78,7 @@ func (u *modelFallbackUpstream) Do(req *http.Request, _ string, _ int64, _ int) 
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
 }
 
-func serveModelFallbackRequest(t *testing.T, path, requestedModel string, modelMapping map[string]any, fail bool, configure ...func(*[]service.Account)) (*httptest.ResponseRecorder, []string) {
+func serveModelFallbackRequest(t *testing.T, path, requestedModel string, modelMapping map[string]any, fail bool, unavailableModel string, configure ...func(*[]service.Account)) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	groupID := int64(9101)
@@ -85,7 +91,7 @@ func serveModelFallbackRequest(t *testing.T, path, requestedModel string, modelM
 		apply(&accounts)
 	}
 	repo := modelFallbackHandlerRepo{&openAIWSFailoverHandlerAccountRepoStub{accounts: accounts}}
-	upstream := &modelFallbackUpstream{fail: fail}
+	upstream := &modelFallbackUpstream{fail: fail, unavailableModel: unavailableModel}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Gateway.MaxAccountSwitches = 1
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
@@ -141,7 +147,7 @@ func configureScheduledModelFallbackAccount(account *service.Account, models ...
 func TestOpenAIModelFallbackHandlerScheduledDirectory(t *testing.T) {
 	for _, path := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages", "/v1/responses/input_tokens", "/v1/messages/count_tokens"} {
 		t.Run(path, func(t *testing.T) {
-			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.1-sol"}, false, func(accounts *[]service.Account) {
+			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.1-sol"}, false, "", func(accounts *[]service.Account) {
 				configureScheduledModelFallbackAccount(&(*accounts)[0], "gpt-6.1-sol")
 			})
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -151,7 +157,7 @@ func TestOpenAIModelFallbackHandlerScheduledDirectory(t *testing.T) {
 }
 
 func TestOpenAIModelFallbackHandlerSkipsUnsupportedAccountInSupportedGroup(t *testing.T) {
-	rec, models := serveModelFallbackRequest(t, "/v1/responses", "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.1-sol"}, false, func(accounts *[]service.Account) {
+	rec, models := serveModelFallbackRequest(t, "/v1/responses", "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.1-sol"}, false, "", func(accounts *[]service.Account) {
 		configureScheduledModelFallbackAccount(&(*accounts)[0], "gpt-6.1-sol")
 		peer := preContentAccounts(2)[1]
 		peer.Credentials["base_url"] = "https://api.openai.com"
@@ -165,12 +171,27 @@ func TestOpenAIModelFallbackHandlerSkipsUnsupportedAccountInSupportedGroup(t *te
 func TestOpenAIModelFallbackHandlerScheduledAliasUsesEndpointForwardSemantics(t *testing.T) {
 	for _, path := range []string{"/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"} {
 		t.Run(path, func(t *testing.T) {
-			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.2-sol"}, false, func(accounts *[]service.Account) {
+			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6.2-sol"}, false, "", func(accounts *[]service.Account) {
 				configureScheduledModelFallbackAccount(&(*accounts)[0], "gpt-6.1-sol", "gpt-6.2-sol")
 			})
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			require.Equal(t, []string{"gpt-6.2-sol"}, models, "these endpoints apply the existing alias; group fallback must not replace it with Sol 6.1")
 		})
+	}
+}
+
+func TestOpenAIModelFallbackHandlerRetriesExplicitUnavailableModelOnce(t *testing.T) {
+	rec, models := serveModelFallbackRequest(t, "/v1/responses", "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6-luna", "gpt-6.1-sol": "gpt-6.1-sol"}, false, "gpt-6-luna")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"gpt-6-luna", "gpt-6.1-sol"}, models, "only an explicit unavailable-model response may trigger one configured fallback retry")
+}
+
+func TestOpenAIModelFallbackHandlerDoesNotCrossVendorOnUnavailableModel(t *testing.T) {
+	rec, models := serveModelFallbackRequest(t, "/v1/responses", "claude-opus-5-6", map[string]any{"claude-opus-5-6": "claude-opus-5-6", "gpt-6.1-sol": "gpt-6.1-sol"}, false, "claude-opus-5-6")
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	require.NotEmpty(t, models)
+	for _, model := range models {
+		require.Equal(t, "claude-opus-5-6", model, "a non-GPT model must not retry as GPT-6.1 Sol")
 	}
 }
 
@@ -186,7 +207,7 @@ func TestOpenAIModelFallbackHandlerForwardsThroughExistingMapping(t *testing.T) 
 			{"account alias", map[string]any{"gpt-6-luna": "existing-alias-target", "gpt-6.1-sol": "gpt-6.1-sol"}, "existing-alias-target"},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
-				rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", tc.mapping, false)
+				rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", tc.mapping, false, "")
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				require.Equal(t, []string{tc.want}, models)
 			})
@@ -197,7 +218,7 @@ func TestOpenAIModelFallbackHandlerForwardsThroughExistingMapping(t *testing.T) 
 func TestOpenAIModelFallbackHandlerDoesNotRemapAfterUpstreamError(t *testing.T) {
 	for _, path := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages"} {
 		t.Run(path, func(t *testing.T) {
-			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6-luna", "gpt-6.1-sol": "gpt-6.1-sol"}, true)
+			rec, models := serveModelFallbackRequest(t, path, "gpt-6-luna", map[string]any{"gpt-6-luna": "gpt-6-luna", "gpt-6.1-sol": "gpt-6.1-sol"}, true, "")
 			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			require.Equal(t, []string{"gpt-6-luna"}, models)
 		})
