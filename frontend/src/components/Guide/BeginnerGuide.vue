@@ -18,11 +18,11 @@ const chatDownload = computed(() => resolveClientDownload('chatgpt', platform.va
 const shots = {
   "rechargeMenu": {
     "src": "/tutorial/beginner/screenshots/recharge-entry.png",
-    "alt": "登录后左侧高亮充值入口，右侧显示充值金额和兑换码发货说明",
-    "caption": "充值实拍 01 · 从左侧「充值【0手续费】」进入",
+    "alt": "登录后左侧菜单高亮本站充值入口",
+    "caption": "充值入口实拍 · 左侧菜单「充值【0手续费】」",
     "capturedAt": "2026-12-26T11:07:02.192Z",
-    "width": 2384,
-    "height": 2210
+    "width": 512,
+    "height": 320
   },
   "redeem": {
     "src": "/tutorial/beginner/screenshots/redeem-form.png",
@@ -31,22 +31,6 @@ const shots = {
     "capturedAt": "2026-12-26T11:04:06.732Z",
     "width": 2384,
     "height": 2210
-  },
-  "products": {
-    "src": "/tutorial/beginner/screenshots/recharge-products.png",
-    "alt": "购买页的充值金额、订单查询入口，以及购买后需要回本站兑换的公告",
-    "caption": "充值实拍 02 · 选择金额，留意兑换码发货说明",
-    "capturedAt": "2026-12-26T10:26:29.056Z",
-    "width": 1440,
-    "height": 1000
-  },
-  "order": {
-    "src": "/tutorial/beginner/screenshots/recharge-order.png",
-    "alt": "订单确认页面中填写联系方式、核对购买数量与金额，再点击去支付",
-    "caption": "充值实拍 03 · 记住联系方式，方便找回订单和兑换码",
-    "capturedAt": "2026-12-26T10:26:29.551Z",
-    "width": 544,
-    "height": 574
   },
   "downloads": {
     "src": "/tutorial/beginner/screenshots/downloads.jpg",
@@ -165,13 +149,10 @@ onBeforeUnmount(() => { abort.abort(); document.removeEventListener('keydown', c
         <GuideScreenshot v-bind="shots.rechargeMenu" @preview="imagePreview = $event" />
       </div>
       <div class="guide-recharge-part">
-        <h3>2. 在购买页选择你需要的金额</h3>
-        <p>选择「余额充值」下的金额卡片。价格、库存和可用付款方式以购买页实时显示为准，截图只用于说明操作位置。</p>
-        <GuideScreenshot v-bind="shots.products" @preview="imagePreview = $event" />
-      </div>
-      <div class="guide-recharge-part guide-create-layout">
-        <div><h3>3. 填写联系方式，核对后付款</h3><ol class="guide-checklist"><li><span>填写你能记住的联系方式</span><p>按购买页要求填写，之后查找订单和发货内容时会用到。</p></li><li><span>核对金额、数量与支付方式</span><p>确认无误，再点击「去支付」并完成付款。</p></li><li><span>复制付款后发放的兑换码</span><p>在付款完成后的订单页面查看发货内容，复制其中的<strong>卡密 / 兑换码</strong>。如果关掉了页面，回原购买页点右上角「订单查询」，按要求找回订单。</p></li></ol><p class="guide-note"><strong>请保留好订单信息。</strong>兑换时使用的是发货内容中的兑换码；付款订单号和 API 密钥用于其他用途。</p></div>
-        <GuideScreenshot v-bind="shots.order" @preview="imagePreview = $event" />
+        <h3>2. 选择金额、完成购买并取回兑换码</h3>
+        <p>购买页会显示可选金额、库存和支付方式；价格与可用方式以页面实时显示为准。</p>
+        <ol class="guide-checklist"><li><span>选择「余额充值」和金额</span><p>按购买页显示选择要购买的金额。</p></li><li><span>填写联系方式并完成支付</span><p>保留联系方式和订单信息，方便之后查询发货内容。</p></li><li><span>从订单发货内容复制兑换码</span><p>付款后在订单结果中复制完整的卡密 / 兑换码。找不到时回到购买页点「订单查询」，按页面提示找回订单。</p></li></ol>
+        <p class="guide-note"><strong>兑换时使用发货内容中的兑换码。</strong>付款订单号不是兑换码，API 密钥也不是兑换码。</p>
       </div>
     </section>
 

@@ -42,41 +42,14 @@
       "capturedAtBeijing": "2026-12-12 23:35:52"
     },
     {
-      "file": "recharge-products.png",
-      "source": "Recharge purchase page",
-      "scope": "Actual recharge purchase page, amount selection, redeem-code notice and order query; shop brand, guarantee badge and contact details covered; no order created",
-      "capturedAt": "2026-12-26T10:26:29.056Z",
-      "capturedAtBeijing": "2026-12-26 18:26:29",
-      "width": 1440,
-      "height": 1000,
-      "sha256": "c8837c283229e13a8f04011a9def9606a1f905f7da3b5c72ed41d38268d3848e"
-    },
-    {
-      "file": "recharge-order.png",
-      "source": "Recharge purchase page",
-      "scope": "Actual unsent order confirmation dialog, contact blank; cropped with 12px context",
-      "capturedAt": "2026-12-26T10:26:29.551Z",
-      "capturedAtBeijing": "2026-12-26 18:26:29",
-      "width": 544,
-      "height": 574,
-      "sha256": "e3ebd9c0ddbebb711ab2b922fa93f621431623991f21dbadff7f8873050ef05b",
-      "crop": {
-        "x": 448,
-        "y": 213,
-        "width": 544,
-        "height": 574
-      },
-      "sourceSha256": "29d0eb33687667a7c6625e50610444d4eafb73ca710a1e8670834c2bf5582f72"
-    },
-    {
       "file": "recharge-entry.png",
       "source": "https://xiaohondou.com/custom/recharge",
-      "scope": "Logged-in recharge entry, menu highlighted, shop announcement and amount list; account details, shop brand, guarantee badge and contact details covered; no order created",
+      "scope": "Logged-in first-party recharge menu, selected entry highlighted; embedded purchase content excluded; no order created",
       "capturedAt": "2026-12-26T11:07:02.192Z",
       "capturedAtBeijing": "2026-12-26 19:07:02",
-      "width": 2384,
-      "height": 2210,
-      "sha256": "da8f2352402b4fbbff744ce66ccf40a438ceb083eba66a1059f1427456d55829"
+      "width": 512,
+      "height": 320,
+      "sha256": "41f5b549f7de2542e13c0691637a34f808c6b4ca6901cf2f9f6caa6d8f528e2f"
     },
     {
       "file": "redeem-form.png",
