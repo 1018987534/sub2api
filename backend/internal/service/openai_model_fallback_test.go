@@ -84,6 +84,18 @@ func TestOpenAIModelFallbackUsesOfficialMappingAndCustomTarget(t *testing.T) {
 	require.False(t, applied, "the fallback target is not mapped recursively")
 }
 
+func TestOpenAIModelFallbackPreservesCompactAndStatefulRoutes(t *testing.T) {
+	svc, _, groupID := newOpenAIModelFallbackTestService(t, map[string]any{"gpt-6.1-sol": "gpt-6.1-sol"})
+	base := ChannelMappingResult{MappedModel: "gpt-6-luna"}
+	got, applied := svc.ApplyOpenAIModelFallback(context.Background(), &groupID, base.MappedModel, PlatformOpenAI, true, base)
+	require.False(t, applied, "compact requests keep their existing model contract")
+	require.Equal(t, base, got)
+	ctx := WithOpenAIModelFallbackDisabled(context.Background())
+	got, applied = svc.ApplyOpenAIModelFallback(ctx, &groupID, base.MappedModel, PlatformOpenAI, false, base)
+	require.False(t, applied, "stateful and feature-specific Responses routes keep their model contract")
+	require.Equal(t, base, got)
+}
+
 func TestOpenAIModelFallbackLookupFailurePreservesOriginal(t *testing.T) {
 	svc, settings, groupID := newOpenAIModelFallbackTestService(t, nil)
 	svc.accountRepo.(*countingModelAvailabilityRepo).err = errors.New("database unavailable")

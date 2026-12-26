@@ -671,6 +671,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if requestPlatform == service.PlatformOpenAI {
 		mappingCtx = service.WithOpenAIModelRoutingCapability(mappingCtx, service.OpenAIEndpointCapabilityResponses)
 	}
+	if previousResponseID != "" || legacyCompact || nativeV2 || imageIntent ||
+		(openaivideo.MayContainVideoReference(body) && h.gatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(mappingCtx, apiKey)) {
+		mappingCtx = service.WithOpenAIModelFallbackDisabled(mappingCtx)
+	}
 	channelMapping, _ := h.gatewayService.ResolveOpenAITextModelMapping(mappingCtx, apiKey.GroupID, reqModel, requestPlatform, legacyCompact)
 	// composite 账号池请求：composite 作用域的渠道查找会跨平台行匹配（无 resolved
 	// 平台），映射/限制不可靠。canonical body 保持公开模型、选号也用公开模型；
@@ -3450,6 +3454,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
+	if previousResponseID != "" || imageIntent ||
+		(openaivideo.MayContainVideoReference(firstMessage) && h.gatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(ctx, apiKey)) {
+		ctx = service.WithOpenAIModelFallbackDisabled(ctx)
+	}
 	channelMappingWS, _ := h.gatewayService.ResolveOpenAITextModelMapping(ctx, apiKey.GroupID, wsRouteModel, openAICompatibleRequestPlatform(ctx, apiKey), false)
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMappingWS = service.ChannelMappingResult{MappedModel: wsRouteModel}

@@ -20,6 +20,7 @@ const scheduledModelSyncInterval = 5 * time.Minute
 
 type openAIModelSupportCapabilityKey struct{}
 type openAIModelRoutingCapabilityKey struct{}
+type openAIModelFallbackDisabledKey struct{}
 
 // Some compatibility endpoints apply ordinary aliases even on a passthrough
 // account. Keep group diagnosis and selection aligned with their Forward path.
@@ -50,6 +51,23 @@ func WithOpenAIModelRoutingCapability(ctx context.Context, capability OpenAIEndp
 		return ctx
 	}
 	return context.WithValue(ctx, openAIModelRoutingCapabilityKey{}, capability)
+}
+
+// WithOpenAIModelFallbackDisabled keeps stateful or non-text Responses routes
+// on their established model contract.
+func WithOpenAIModelFallbackDisabled(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, openAIModelFallbackDisabledKey{}, true)
+}
+
+func openAIModelFallbackDisabled(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	disabled, _ := ctx.Value(openAIModelFallbackDisabledKey{}).(bool)
+	return disabled
 }
 
 // Bind the directory to the account and the route used by discovery/forwarding.

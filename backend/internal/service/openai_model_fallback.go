@@ -64,7 +64,7 @@ func (s *OpenAIGatewayService) ResolveOpenAITextModelMapping(ctx context.Context
 // Messages dispatch may already have a family mapping. Judge that effective
 // routing model, and only replace the official mapping when it is unsupported.
 func (s *OpenAIGatewayService) ApplyOpenAIModelFallback(ctx context.Context, groupID *int64, routingModel, platform string, requireCompact bool, mapping ChannelMappingResult) (ChannelMappingResult, bool) {
-	if platform != PlatformOpenAI || groupID == nil || strings.TrimSpace(routingModel) == "" || IsGPTImageGenerationModel(routingModel) || openAICompositePoolActive(ctx) {
+	if platform != PlatformOpenAI || groupID == nil || strings.TrimSpace(routingModel) == "" || IsGPTImageGenerationModel(routingModel) || requireCompact || openAIModelFallbackDisabled(ctx) || openAICompositePoolActive(ctx) {
 		return mapping, false
 	}
 	enabled, fallback := s.settingService.GetOpenAIModelFallback(ctx)
