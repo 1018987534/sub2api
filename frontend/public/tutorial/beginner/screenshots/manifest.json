@@ -40,6 +40,56 @@
       "height": 1135,
       "sha256": "d4e5924c30fc0a578039c7c1676667000411e1aedd1f839f8d7b05b83d539dee",
       "capturedAtBeijing": "2026-12-12 23:35:52"
+    },
+    {
+      "file": "recharge-products.png",
+      "source": "https://catfk.com/shop/YXENQJRQ",
+      "scope": "Actual recharge shop, amount selection, redemption notice and order query; no order created",
+      "capturedAt": "2026-12-26T10:26:29.056Z",
+      "capturedAtBeijing": "2026-12-26 18:26:29",
+      "width": 1440,
+      "height": 1000,
+      "sha256": "d3e3eb22842d9bbe24fda2ea8650143d9e9b71f5781fc6f70b7f7ce96ac6a795",
+      "sourceSha256": "22bf168fd97559231f51d71b61be116e380bc77f838e57ea5851f0a404cbb03c"
+    },
+    {
+      "file": "recharge-order.png",
+      "source": "https://catfk.com/shop/YXENQJRQ",
+      "scope": "Actual unsent order confirmation dialog, contact blank; cropped with 12px context",
+      "capturedAt": "2026-12-26T10:26:29.551Z",
+      "capturedAtBeijing": "2026-12-26 18:26:29",
+      "width": 544,
+      "height": 574,
+      "sha256": "e3ebd9c0ddbebb711ab2b922fa93f621431623991f21dbadff7f8873050ef05b",
+      "crop": {
+        "x": 448,
+        "y": 213,
+        "width": 544,
+        "height": 574
+      },
+      "sourceSha256": "29d0eb33687667a7c6625e50610444d4eafb73ca710a1e8670834c2bf5582f72"
+    },
+    {
+      "file": "recharge-entry.png",
+      "source": "https://xiaohondou.com/custom/recharge",
+      "scope": "Logged-in real recharge entry, menu highlighted, shop announcement and amount list; account details covered; no order created",
+      "capturedAt": "2026-12-26T11:07:02.192Z",
+      "capturedAtBeijing": "2026-12-26 19:07:02",
+      "width": 2384,
+      "height": 2210,
+      "sha256": "713b0e84c12dba4e9425a1c7660ecb0d9ae722be7201f9abe306bd8bd86ef809",
+      "sourceSha256": "0486332c9e8086d646b114f18f1808d36977b827e464a9d2083b45a2a6d46c17"
+    },
+    {
+      "file": "redeem-form.png",
+      "source": "https://xiaohondou.com/redeem",
+      "scope": "Logged-in real redemption page, redeem menu, code input, redeem button and balance location highlighted; account and balance details covered; no code submitted",
+      "capturedAt": "2026-12-26T11:04:06.732Z",
+      "capturedAtBeijing": "2026-12-26 19:04:06",
+      "width": 2384,
+      "height": 2210,
+      "sha256": "17134ed274d41a0183b3f4978ba572cbce9f27ef07ecb7ea238fe212d6b7c17b",
+      "sourceSha256": "2a2841eb91aa216c9cbcbc1acd0085daf2d8b94ec6ac67088383211a8aa97700"
     }
   ]
 }
