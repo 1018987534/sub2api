@@ -146,7 +146,7 @@ class PricingBriefTests(unittest.TestCase):
             'models':[{'id':'deepseek-v4.1-flash-1214','tiers':[{}]}]},
             'plaza_autofill':{'applied_count':75,'before_count':50,'after_count':119,'issues':[]}}
         text=brief.render(brief.build(current,bills,proof,{}, {}, {},watch))
-        self.assertIn('75个展示项',text);self.assertIn('50个增至119个型号',text)
+        self.assertIn('75个展示项',text);self.assertIn('型号50→119',text)
         self.assertIn('没有剩余漏项',text);self.assertEqual(text.count('<h2>'),4)
 
 
@@ -161,6 +161,25 @@ class PricingBriefTests(unittest.TestCase):
         self.assertIn('保留用户隐藏',text);self.assertIn('deepseek-v4-flash',text)
         self.assertIn('无明确展示价（显示—）',text);self.assertIn('new-unknown',text)
         self.assertEqual(text.count('<h2>'),4)
+
+    def test_catalogue_body_keeps_current_calls_and_old_differences_out_of_long_ledger(self):
+        current,bills,proof=fixture()
+        def probe(model,at,different=False):
+            return {'supplier':'S','origin':'https://vendor.test','model':model,'group_id':1,
+                'status':'verified','checks':[{'started_at':at}],
+                'comparisons':[{'group':'G','comparison_status':'different' if different else 'partially_equal',
+                    'rates':{'input':'1'},'differences':[{'component':'input','supplier':'2','local':'1'}] if different else []}],
+                'measured_rates':{'input':'2' if different else '1'}}
+        watch={'observed_at':'2026-12-19T08:00:00Z','executed_requests':1,
+            'plaza':{'status':'collected','models':[]},'probes':[
+                probe('old-equal','2026-12-18T08:00:00Z'),
+                probe('old-different','2026-12-18T08:00:00Z',True),
+                probe('current-new','2026-12-19T08:01:00Z')]}
+        catalogue=brief.build(current,bills,proof,{}, {}, {},watch)['model_catalogue']
+        text=brief.catalogue_html(catalogue)
+        self.assertNotIn('old-equal',text);self.assertIn('old-different',text);self.assertIn('current-new',text)
+        self.assertIn('本期新增真实调用1次',text);self.assertIn('既有实测',text);self.assertIn('本期新调用',text)
+        self.assertEqual(len(catalogue['new_models']),3)
 
 
 if __name__=='__main__':unittest.main()

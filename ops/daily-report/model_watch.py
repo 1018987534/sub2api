@@ -29,6 +29,12 @@ def compare(current, watch, suppliers=None):
         'plaza_checked_at': plaza.get('observed_at'), 'plaza_url': plaza.get('url'),
         'missing_successful_models': [], 'new_models': watch.get('probes', []),
         'directory_gaps': watch.get('gaps', []), 'catalogue_results': watch.get('catalogue_results', []), 'counts': {}}
+    result['executed_requests'] = watch.get('executed_requests')
+    result['catalogue_status_counts'] = dict(Counter(r.get('status') for r in watch.get('catalogue_results', [])))
+    result['novelty_counts'] = dict(Counter(r.get('novelty') or 'unrecorded' for r in watch.get('probes', [])))
+    suppliers_by_origin = {r.get('origin'): r.get('supplier') for r in watch.get('directories', [])}
+    result['observed_probe_costs'] = [{'supplier': suppliers_by_origin.get(key, '供应商待核'), 'amount': value}
+        for key, value in watch.get('observed_cost_by_origin', {}).items()]
     if watch.get('plaza_autofill'):
         result['autofill'] = watch['plaza_autofill']
     if plaza.get('status') != 'collected':

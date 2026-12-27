@@ -997,6 +997,11 @@ def execute(args):
         proof['output_quality']=quality
         atomic_json(price_output/'followthrough-evidence.json',proof)
         pricing_brief=brief.build(diagnostic,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
+        preference_path = price_output / 'general-preference-review.json'
+        if preference_path.is_file():
+            preference = daily.load(preference_path)
+            if preference.get('historical_window') == quality_window:
+                pricing_brief['general_preference_review'] = preference
         result['pricing_brief']=pricing_brief
         dest = output / day
         dest.mkdir(exist_ok=True)
@@ -1082,7 +1087,9 @@ def main():
     parser.add_argument("--metadata-input", help="Apply independently verified current supplier metadata to historical immutable usage")
     parser.add_argument('--model-watch-input', help='Replay a separately timestamped catalogue/plaza/probe snapshot; never charge in offline replay')
     parser.add_argument('--refresh-output-quality', action='store_true', help='Read only fixed-window scalar first-flush telemetry during a cached replay; never call models or change accounts')
-    print(daily.dump(execute(parser.parse_args())))
+    result = execute(parser.parse_args())
+    # Detailed evidence stays in analysis.json, not a multi-megabyte terminal log.
+    print(daily.dump({key: result[key] for key in ('status', 'report', 'window')}))
 
 
 if __name__ == "__main__":

@@ -316,7 +316,7 @@ def catalogue_html(catalogue):
     c = catalogue['counts']
     if catalogue.get('autofill'):
         filled = catalogue['autofill']
-        body += '<p><strong>本次自动新增或补齐' + str(filled['applied_count']) + '个展示项，广场由' + str(filled['before_count']) + '个增至' + str(filled['after_count']) + '个型号。</strong>只补展示，实际计费配置保持不变。</p>'
+        body += '<p><strong>本次自动新增或补齐' + str(filled['applied_count']) + '个展示项，广场型号' + str(filled['before_count']) + '→' + str(filled['after_count']) + '。</strong>只补展示，实际计费配置保持不变。</p>'
         if filled.get('display_outcomes'):
             labels = [('added_models', '本次新增展示'), ('extended_models', '本次补齐展示'),
                 ('preserved_hidden_models', '保留用户隐藏'), ('unknown_price_models', '无明确展示价（显示—）'),
@@ -332,17 +332,34 @@ def catalogue_html(catalogue):
     body += table(['供应商', '未展示型号', '成功次数', '本站分组及次数', '展示差别'],
         [[r['supplier'], r['model'], r['successful_requests'], '、'.join(g + ' ' + str(n) for g, n in r['groups'].items()), reasons[r['reason']]]
          for r in catalogue['missing_successful_models']]) if catalogue['missing_successful_models'] else '<p>本次核查的成功调用型号均已展示，没有剩余漏项。</p>'
-    body += '<p>目录盘点共' + str(c['supplier_group_catalogue_models']) + '个供应商/分组/型号组合。首次盘点无已验账记录或后续新增的待验组合' + str(c['new_supplier_group_models']) + '个，已发起真实测试' + str(c['probed_models']) + '个。首次发现不等于供应商今天刚上新。</p>'
+    executed = catalogue.get('executed_requests')
+    body += '<p>目录盘点共' + str(c['supplier_group_catalogue_models']) + '个供应商/分组/型号组合；累计' + str(c['probed_models']) + '个队列组合有实测记录，' + ('本期新增真实调用' + str(executed) + '次。' if executed is not None else '本期派发次数未记录。') + '首次发现不等于供应商今天刚上新。</p>'
     if c.get('catalogue_result_rows'):
         body += '<p>完整目录保留' + str(c['catalogue_result_rows']) + '行结果：其中' + str(c['exact_bill_verified_models']) + '个已通过真实调用精确验账，另' + str(c.get('historical_billed_models',0)) + '个已有历史账单、但不冒称四项单价均已实测。<a href="model-catalogue.csv">全型号结果附件</a>保留已验、首次盘点、后续新增和待验状态；缓存未触发仍未知。</p>'
     rows = []; pending = Counter()
-    probe_times = [check['started_at'] for r in catalogue['new_models'] for check in r.get('checks', []) if check.get('started_at')]
+    run_start = catalogue.get('catalogue_checked_at')
+    def current_check(check):
+        return bool(check.get('started_at')) and (not run_start or stamp(check['started_at']) >= stamp(run_start))
+    probe_times = [check['started_at'] for r in catalogue['new_models'] for check in r.get('checks', []) if current_check(check)]
     if probe_times:
         body += '<p>真实探测时间：' + beijing_time(min(probe_times)) + '—' + beijing_time(max(probe_times)) + '（北京时间）。实验另计，不混进前述历史核账。</p>'
     labels = {'verified': '调用成功且账单精确关联', 'call_failed_billed': '调用未通过但已查到账单', 'call_failed': '调用失败', 'bill_pending': '账单待确认', 'bill_unverified': '未取得精确账单', 'budget_pending': '达到观察额度，等待后续批次', 'billing_paused': '前次账单未核清，暂停后续测试', 'protocol_adapter_required': '协议尚未实测', 'outcome_unknown_no_retry': '结果未知，不重发'}
+    states = catalogue.get('catalogue_status_counts', {})
+    if states:
+        body += '<p>目录状态：' + escape('；'.join(labels.get(key, {'historical_billed': '已有历史账单'}.get(key, key)) + str(value) + '项' for key, value in sorted(states.items()))) + '。全量逐项结果留附件。</p>'
+    novelty = catalogue.get('novelty_counts', {})
+    if novelty:
+        novelty_labels = {'new_since_previous_catalogue': '后续真正新增', 'initial_inventory_unverified': '首次盘点遗留', 'unverified_backlog': '既有队列', 'unrecorded': '发现类别未记录'}
+        body += '<p>本期队列来源：' + escape('；'.join(novelty_labels.get(key, key) + str(value) + '个组合' for key, value in sorted(novelty.items()))) + '。</p>'
+    if catalogue.get('observed_probe_costs'):
+        body += '<p>本期查实的探测账面费用：' + escape('；'.join(row['supplier'] + ' ' + number(row['amount']) for row in catalogue['observed_probe_costs'])) + '（各供应商原记账单位）。0.05为事后停止线，越线后不再调用该供应商；未取得精确账单的费用未知，不当作0。</p>'
     for r in catalogue['new_models']:
         if not r.get('checks'):
             pending[r['supplier']] += 1
+            continue
+        fresh = any(current_check(check) for check in r['checks'])
+        different = any(q.get('comparison_status') == 'different' for q in r.get('comparisons', []))
+        if run_start and not fresh and not different:
             continue
         rate = lambda values: ' / '.join(number((values or {}).get(k)) for k in ('input', 'output', 'cache_read', 'cache_write'))
         combined = {}
@@ -361,8 +378,13 @@ def catalogue_html(catalogue):
             if bill.get('billing_mode') == 'image' and bill.get('image_count') and bill.get('total_cost') is not None:
                 supplier_rate = number(dec(bill['total_cost']) / dec(bill['image_count'])) + ' / 张'
                 local_rate = '图片单价待核'
-            rows.append([r['supplier'], r['model'] + '\n' + str(r.get('group') or r.get('group_id')), labels.get(r['status'], r['status']) + (('：' + str(error)) if error else ''), supplier_rate, str(q.get('group') or '未核实分组') + '\n' + local_rate, note])
-    body += table(['供应商', '实测型号 / 对方分组', '真实调用及账单结果', '上游实测基础单价', '本站分组 / 当前配置单价', '具体差别'], rows) if rows else '<p>本轮尚无真实调用完成的新增型号，不能认定价格已对齐。</p>'
+            when = '本期新调用' if fresh else '既有实测 ' + beijing_time(r['checks'][-1].get('started_at')) + '，对照当前配置'
+            discovered = {'new_since_previous_catalogue': '后续真正新增', 'initial_inventory_unverified': '首次盘点遗留', 'unverified_backlog': '既有队列'}.get(r.get('novelty'), '发现类别未记录')
+            local_groups = str(q.get('group') or '未核实分组')
+            if q.get('group_names'): local_groups += '\n' + str(len(q['group_names'])) + '个适用分组'
+            rows.append([r['supplier'], r['model'] + '\n' + str(r.get('group') or r.get('group_id')) + '\n' + discovered, when + '\n' + labels.get(r['status'], r['status']) + (('：' + str(error)) if error else ''), supplier_rate, local_groups + '\n' + local_rate, 1 if bill else 0, note])
+    body += table(['供应商', '实测型号 / 对方分组', '真实调用及账单结果', '上游实测基础单价', '本站分组 / 当前配置单价', '精确关联账单数', '具体差别'], rows) if rows else '<p>本轮尚无真实调用完成的新增型号，不能认定价格已对齐。</p>'
+    body += '<p>正文只列本期新调用和仍有明确数值差的既有实测；既有实测与当前报价对照不代表本日历史账单错计。其余累计实测留CSV/JSON，不重复展开。</p>'
     if pending:
         body += '<p>尚未实测：' + escape('、'.join(s + str(n) + '个组合' for s, n in sorted(pending.items()))) + '。</p>'
         body += '<p>额度停止、前次账单未核清或协议未适配均留待验，不列正常。完整型号与暂停原因见附件。</p>'
@@ -399,12 +421,18 @@ def render(report):
     if general.get('status') not in ('checked', 'checked_with_gaps') or general.get('unverified_count'):
         body += '<p>通用价预警尚有未核实项：' + escape(str(general.get('unverified_count', general.get('reason') or general.get('status') or 'not_recorded'))) + '；缺数据不能判正常。</p>'
     body += '<p><a href="general-price-watch.json">通用价预警全量结果与缺口</a> · <a href="general-price-watch.csv">配置逐项对照附件</a>。以下历史账单价差仍按原00—20窗口独立核查。</p>'
+    preference = report.get('general_preference_review')
+    if preference:
+        states = preference.get('counts', {})
+        body += '<p>通用优先全量复核：' + str(preference['groups_count']) + '组/' + str(preference['channels_count']) + '渠道，' + str(preference['cards_count']) + '张价卡；' + str(states.get('retained_cost_evidence_pending', 0)) + '卡仍缺当期精确成本证据，' + str(states.get('retained_partial_cost_evidence', 0)) + '卡仅部分型号续得证据，' + str(states.get('retained_no_comparable_native_general_price', 0)) + '个工具无同单位通用价。本轮价卡写入' + str(preference.get('writes', 0)) + '。<a href="general-preference-review.json">逐卡处置与证据</a> · <a href="general-preference-review.csv">全量复核CSV</a>。</p>'
     body += '<p>' + totals_text(report['price_differences']) + '</p>'
     rows = [[r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), price_text(r['supplier_units']),
              price_text(r['local_units']), str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']), r['reason']]
             for r in report['price_differences']]
     incomplete = report['coverage'].get('local_token_rows_without_verified_scope', 0)
     gap_notice = '<p>价格核验未完成：' + str(incomplete) + '条本站记录缺已验证Key身份或可查账单范围；未知不当作正常。</p>' if incomplete else ''
+    if incomplete and report.get('unverified'):
+        gap_notice += '<p>具体缺口：' + escape('；'.join(str(r.get('supplier', '归属待核')) + ' ' + r['model'] + ' ' + str(r['local_rows']) + '条' for r in report['unverified'][:6])) + '。完整记录留pricing-brief.json。</p>'
     body += gap_notice
     body += table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], rows) if rows else '<p>尚无足够证据判断单价是否一致。</p>' if incomplete else '<p>可对照样本未发现单价差异。</p>'
     for notice in report.get('notices', []):
