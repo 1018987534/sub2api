@@ -293,6 +293,9 @@ type intelligenceAttemptFailure struct {
 }
 
 func (w *intelligenceRecoveryWriter) attemptFailure(err error, f *UpstreamFailoverError) *intelligenceAttemptFailure {
+	if w.platformFailure != nil {
+		return w.platformFailure
+	}
 	p := &w.probe
 	beforeOutput := !w.outputStarted && (w.status == 0 || w.status == http.StatusOK)
 	if f != nil && (p.transport != "" || f.transportOutcomeUnknown) {

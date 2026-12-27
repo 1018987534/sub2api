@@ -16,6 +16,9 @@ import (
 // concurrency slot for the complete three-sample fingerprint. Transient request
 // retries stay within the same slot and cannot mix different accounts' output.
 func (s *OpenAIGatewayService) RunIntelligenceCheck(parent context.Context, config intelligence.Config, group *Group) intelligence.Record {
+	if !hasIntelligencePlatformTransport(parent) {
+		return intelligence.Record{GroupID: config.GroupID, CheckedAt: time.Now().UTC(), Status: "error", Error: "fixed_account_configuration_unavailable"}
+	}
 	return s.runIntelligenceCheck(parent, config, group, nil)
 }
 

@@ -38,42 +38,15 @@ func (p *HTTPProbe) Run(parent context.Context, c Config) Record {
 }
 
 func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (string, error) {
-	endpoint := p.Endpoint
-	if p.ResolveEndpoint != nil {
-		var err error
-		endpoint, err = p.ResolveEndpoint(ctx, c)
-		if err != nil || strings.TrimSpace(endpoint) == "" {
-			return "", &SampleError{Code: "endpoint_unavailable"}
-		}
-	}
-	key, err := p.Resolve(ctx, c)
-	if err != nil || strings.TrimSpace(key) == "" {
-		return "", &SampleError{Code: "credential_unavailable"}
-	}
 	path, raw, err := ProbeRequest(c)
 	if err != nil {
 		return "", &SampleError{Code: "request_invalid"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+path, bytes.NewReader(raw))
+	req, err := p.NewRequest(ctx, c, path, raw)
 	if err != nil {
-		return "", &SampleError{Code: "request_invalid"}
+		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Content-Type", "application/json")
-	// Checks are independent samples, even when their saved payload is identical.
-	// Keep gateway failover within this request, without inheriting a prior run's failures.
-	req.Header.Set("session-id", uuid.NewString())
-	if c.Protocol == "messages" {
-		req.Header.Set("x-api-key", key)
-		req.Header.Set("anthropic-version", "2023-06-01")
-	}
-	client := p.Client
-	if client == nil {
-		client = &http.Client{}
-	}
-	safeClient := *client
-	safeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := safeClient.Do(req)
+	res, err := p.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -91,7 +64,49 @@ func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (stri
 	if err != nil {
 		return "", err
 	}
+	key := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	return strings.ReplaceAll(answer, key, "[REDACTED]"), nil
+}
+
+// NewRequest carries the configured platform key through the ordinary API
+// authentication and billing middleware. A probe never uses a supplier key.
+func (p *HTTPProbe) NewRequest(ctx context.Context, c Config, path string, raw []byte) (*http.Request, error) {
+	endpoint := p.Endpoint
+	if p.ResolveEndpoint != nil {
+		var err error
+		endpoint, err = p.ResolveEndpoint(ctx, c)
+		if err != nil || strings.TrimSpace(endpoint) == "" {
+			return nil, &SampleError{Code: "endpoint_unavailable"}
+		}
+	}
+	key, err := p.Resolve(ctx, c)
+	if err != nil || strings.TrimSpace(key) == "" {
+		return nil, &SampleError{Code: "credential_unavailable"}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+path, bytes.NewReader(raw))
+	if err != nil {
+		return nil, &SampleError{Code: "request_invalid"}
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	// Checks are independent samples, even when their saved payload is identical.
+	// Keep gateway failover within this request, without inheriting a prior run's failures.
+	req.Header.Set("session-id", uuid.NewString())
+	if c.Protocol == "messages" {
+		req.Header.Set("x-api-key", key)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	}
+	return req, nil
+}
+
+func (p *HTTPProbe) Do(req *http.Request) (*http.Response, error) {
+	client := p.Client
+	if client == nil {
+		client = &http.Client{}
+	}
+	safeClient := *client
+	safeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return safeClient.Do(req)
 }
 
 // ProbeRequest shares the saved protocol, model, prompt and effort between

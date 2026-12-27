@@ -89,6 +89,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
+	if !h.bindIntelligencePlatformRequest(c, apiKey, body) {
+		return
+	}
+	defer h.gatewayService.CompleteIntelligencePlatformRequest(c)
+
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -424,6 +429,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardCtx = compositePoolReasoningEffortContext(forwardCtx, c, apiKey, account, body, false)
 			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, promptCacheKey, "")
 		}()
+		service.RecordIntelligencePlatformError(c.Request.Context(), err)
 		h.gatewayService.RememberOpenAIRequestFailure(c, rotation, account, err, result)
 		if errors.Is(err, service.ErrModelPricingUnavailable) {
 			h.rejectUnpricedModel(c, streamStarted)
@@ -514,6 +520,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			} else {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					if service.IsIntelligencePlatformRequest(c.Request.Context()) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					if failoverClientGone(c) {
 						reqLog.Info("openai_chat_completions.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),

@@ -12,6 +12,12 @@ type RecoveryProber interface {
 	RunIntelligenceRecovery(context.Context, *RecoveryClaim) Record
 }
 
+type RecoveryProbeFunc func(context.Context, *RecoveryClaim) Record
+
+func (f RecoveryProbeFunc) RunIntelligenceRecovery(ctx context.Context, claim *RecoveryClaim) Record {
+	return f(ctx, claim)
+}
+
 type RecoveryRunner struct {
 	Store           RecoveryStore
 	Probe           RecoveryProber

@@ -109,7 +109,7 @@ func TestIntelligenceFixedAccountCompletedText(t *testing.T) {
 			svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: repo, httpUpstream: upstream, concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{})}
 			c := intelligence.DefaultConfig(79)
 			c.Protocol = protocol
-			r := svc.RunIntelligenceCheck(context.Background(), c, &group)
+			r := svc.runIntelligenceCheck(context.Background(), c, &group, nil)
 			require.Equal(t, "degraded", r.Status, r.Error)
 			require.Equal(t, "unscorable_answers", r.Fingerprint.Reason)
 			require.Equal(t, []int64{1, 1, 1}, upstream.ids)
