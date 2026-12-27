@@ -1,0 +1,9 @@
+{
+  "group_id": 1104882094,
+  "self_id": 2311475757,
+  "database": "/opt/nono-group-records/data/records.db",
+  "token_file": "/opt/qq-group-guard/private/onebot-token",
+  "logs_dir": "/opt/notrainmeow/data/logs",
+  "guard_db": "/opt/qq-group-guard/data/state.db",
+  "webui_url": "http://127.0.0.1:15099"
+}
