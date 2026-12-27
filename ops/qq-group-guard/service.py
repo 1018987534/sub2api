@@ -8,6 +8,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from core import Moderator, Store, PRIVILEGED
+from cleanup import Cleanup
 from classifier import Detector
 
 
@@ -45,6 +46,9 @@ class Service:
         self.store = Store(config['state_path'])
         self.api = OneBot(config['onebot_url'], token)
         self.moderator = Moderator(self.store, self.api, self.group, self.self_id)
+        self.cleanup = Cleanup(self.moderator, seed=config.get('mode') == 'enforce')
+        if config.get('mode') == 'enforce':
+            self.moderator.cleanup = self.cleanup
         self.detector, self.media = Detector(config), MediaInspector(self.api)
         self.connected = False
         self.last_frame, self.last_classification = 0, None
@@ -68,12 +72,17 @@ class Service:
         self.last_frame = int(time.time())
         if event.get('group_id') != self.group:
             return
+        if event.get('post_type') == 'notice' and event.get('notice_type') == 'group_recall':
+            self.cleanup.notice(event)
+            return
         if event.get('post_type') == 'notice' and event.get('notice_type') == 'group_ban' and event.get('duration') == 0:
             operator = self.api('get_group_member_info', {'group_id': self.group, 'user_id': event.get('operator_id'), 'no_cache': True})
             if operator.get('role') in PRIVILEGED:
                 self.store.suspend(self.group, int(event['user_id']))
                 log('human_unmute_respected')
             return
+        if event.get('post_type') == 'message' and event.get('message_type') == 'group':
+            self.cleanup.index(event)
         self.store.put(event, self.group, self.self_id)
 
     def listen(self):
@@ -107,38 +116,59 @@ class Service:
             time.sleep(delay)
             delay = min(delay * 2, 30)
 
+    def process_event(self, event):
+        member = self.moderator.roles(event['user_id'])
+        if member['role'] in PRIVILEGED:
+            return 'privileged'
+        if self.config.get('mode') == 'enforce':
+            cleanup = self.cleanup.for_event(event, member)
+            if cleanup is not None:
+                log('member_cleanup', outcome=cleanup)
+                return cleanup
+        if int(time.time()) - int(event['time']) > 600:
+            return 'stale'
+        if int(event['time']) < int(self.config.get('policy_effective_at', 0)):
+            return 'before_policy_change'
+        decision = self.detector.evaluate(self.media.inspect(event))
+        self.last_classification = {k: v for k, v in decision.items() if k not in ('evidence', 'visual_evidence')}
+        outcome = (self.moderator.apply(event, decision) if self.config.get('mode') == 'enforce' else decision['verdict'])
+        log('classified', outcome=outcome, verdict=decision['verdict'], reason=decision['reason'],
+            recall=self.store.recall_state(event), model_duration_ms=decision.get('model_duration_ms'))
+        return outcome
+
+    def sweep(self):
+        while True:
+            try:
+                self.cleanup.tick()
+            except Exception as error:
+                self.last_error = type(error).__name__
+                log('cleanup_read_failed', error=self.last_error)
+            time.sleep(1)
+
     def work(self):
         last_renew = 0
         while True:
             try:
-                for plan in self.store.pending():
-                    self.moderator.reconcile(plan, plan.get('event_time') or plan['created_at'])
-                if time.time() - last_renew >= 3600:
-                    self.moderator.renew()
-                    last_renew = time.time()
+                if self.config.get('mode') == 'enforce':
+                    for plan in self.store.pending():
+                        self.moderator.reconcile(plan, plan.get('event_time') or plan['created_at'])
+                    if time.time() - last_renew >= 3600:
+                        self.moderator.renew()
+                        last_renew = time.time()
                 event = self.store.next_event()
                 if not event:
                     time.sleep(1)
                     continue
                 outcome = 'review'
                 try:
-                    member = self.moderator.roles(event['user_id'])
-                    if member['role'] in PRIVILEGED:
-                        outcome = 'privileged'
-                    elif int(time.time()) - int(event['time']) > 600:
-                        outcome = 'stale'
-                    elif int(event['time']) < int(self.config.get('policy_effective_at', 0)):
-                        outcome = 'before_policy_change'
-                    else:
-                        decision = self.detector.evaluate(self.media.inspect(event))
-                        self.last_classification = {k: v for k, v in decision.items() if k not in ('evidence', 'visual_evidence')}
-                        outcome = (self.moderator.apply(event, decision) if self.config.get('mode') == 'enforce' else decision['verdict'])
-                        log('classified', outcome=outcome, verdict=decision['verdict'], reason=decision['reason'],
-                            recall=self.store.recall_state(event), model_duration_ms=decision.get('model_duration_ms'))
+                    outcome = self.process_event(event)
                 except Exception as error:
                     self.last_error = type(error).__name__
                     log('message_review_required', error=self.last_error)
-                self.store.finish(self.group, event['message_id'], 'review' if outcome in ('review', 'unconfirmed') or outcome.startswith('muted_recall_') else 'done')
+                needs_review = (outcome in ('review', 'unconfirmed') or outcome.startswith('muted_recall_')
+                                or outcome in ('member_cleanup_review', 'member_cleanup_failed',
+                                               'member_cleanup_unknown', 'member_cleanup_planned'))
+                self.store.finish(self.group, event['message_id'], 'review' if needs_review else 'done')
             except Exception as error:
                 self.last_error = type(error).__name__
                 log('worker_error', error=self.last_error)
@@ -150,12 +180,14 @@ class Service:
                 'policy_effective_at': self.config.get('policy_effective_at', 0),
                 'group_id': self.group, 'self_id': self.self_id, 'connected': self.connected, 'model_ready': self.model_ready,
                 'last_frame': self.last_frame, 'last_classification': self.last_classification,
-                'last_error': self.last_error, **self.store.status()}
+                'last_error': self.last_error, **self.store.status(), **self.cleanup.status()}
 
     def run(self):
         self.preflight()
         threading.Thread(target=self.listen, daemon=True).start()
         threading.Thread(target=self.work, daemon=True).start()
+        if self.config.get('mode') == 'enforce':
+            threading.Thread(target=self.sweep, daemon=True).start()
         service = self
         class Health(BaseHTTPRequestHandler):
             def do_GET(self):

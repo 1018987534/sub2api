@@ -100,7 +100,7 @@ class Store:
 
     def finish_recall(self, event, state, detail=''):
         with self.lock, self.db:
-            self.db.execute("UPDATE recalls SET state=?,detail=? WHERE group_id=? AND message_id=?",
+            self.db.execute("UPDATE recalls SET state=?,detail=? WHERE group_id=? AND message_id=? AND state!='applied'",
                 (state, detail, event['group_id'], str(event['message_id'])))
 
     def recall_state(self, event):
@@ -149,6 +149,7 @@ class Moderator:
     def __init__(self, store, api, group_id, self_id, now=time.time):
         self.store, self.api = store, api
         self.group_id, self.self_id, self.now = group_id, self_id, now
+        self.cleanup = None
 
     def roles(self, user):
         own = self.api('get_group_member_info', {'group_id': self.group_id, 'user_id': self.self_id, 'no_cache': True})
@@ -208,6 +209,8 @@ class Moderator:
         until = int(target.get('shut_up_timestamp', 0))
         if until >= plan['requested_until'] - 120:
             self.store.confirm(plan, event_time, until, int(self.now()))
+            if self.cleanup:
+                self.cleanup.schedule(plan, int(self.now()))
             return 'applied'
         if int(self.now()) - plan['created_at'] > 90:
             self.store.mark_action(plan, 'unconfirmed')
