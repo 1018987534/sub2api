@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import threading
@@ -7,9 +8,11 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from collections import defaultdict, OrderedDict
 from core import Moderator, Store, PRIVILEGED
 from cleanup import Cleanup
-from classifier import Detector
+from classifier import Detector, quick_decision
+from media import collect_segments
 
 
 def log(kind, **values):
@@ -50,10 +53,24 @@ class Service:
         if config.get('mode') == 'enforce':
             self.moderator.cleanup = self.cleanup
         self.detector, self.media = Detector(config), MediaInspector(self.api)
+        self.init_pipeline()
         self.connected = False
         self.last_frame, self.last_classification = 0, None
         self.last_error = None
         self.model_ready = False
+
+    def init_pipeline(self):
+        self.model_cache = OrderedDict()
+        self.model_cache_lock = threading.Lock()
+        self.media_lock = threading.Lock()
+        self.member_locks = defaultdict(threading.RLock)
+        self.member_locks_lock = threading.Lock()
+        self.stopping = threading.Event()
+
+    @staticmethod
+    def text_media(event):
+        texts, _, _ = collect_segments(event.get('message', []))
+        return {'text': '\n'.join(texts)[:8000]}
 
     def preflight(self):
         login = self.api('get_login_info', {})
@@ -83,7 +100,8 @@ class Service:
             return
         if event.get('post_type') == 'message' and event.get('message_type') == 'group':
             self.cleanup.index(event)
-        self.store.put(event, self.group, self.self_id)
+        fast = bool(quick_decision(self.text_media(event)))
+        self.store.put(event, self.group, self.self_id, fast=fast)
 
     def listen(self):
         delay = 1
@@ -116,7 +134,18 @@ class Service:
             time.sleep(delay)
             delay = min(delay * 2, 30)
 
-    def process_event(self, event):
+    def process_event(self, event, defer=False):
+        started = time.monotonic()
+        timing = {'queue_ms': max(0, time.time_ns() // 1_000_000 -
+                                 event.get('_guard_received_ms', time.time_ns() // 1_000_000))}
+        immediate = quick_decision(self.text_media(event))
+        if (immediate and self.config.get('mode') == 'enforce'
+                and int(event['time']) >= int(self.config.get('policy_effective_at', 0))
+                and int(event['time']) >= self.store.activated_at
+                and int(time.time()) - int(event['time']) <= 600):
+            # apply() itself performs the fresh own/target permission check.
+            # There is no OCR/model interval requiring a preceding duplicate.
+            return self.complete(event, immediate, started, timing)
         member = self.moderator.roles(event['user_id'])
         if member['role'] in PRIVILEGED:
             return 'privileged'
@@ -129,12 +158,95 @@ class Service:
             return 'stale'
         if int(event['time']) < int(self.config.get('policy_effective_at', 0)):
             return 'before_policy_change'
-        decision = self.detector.evaluate(self.media.inspect(event))
+        decision = quick_decision(self.text_media(event))
+        if decision:
+            return self.complete(event, decision, started, timing)
+        media_started = time.monotonic()
+        with self.media_lock:
+            media = self.media.inspect(event, on_progress=quick_decision)
+        timing['media_ms'] = round((time.monotonic() - media_started) * 1000)
+        decision = media.pop('_quick_decision', None) or quick_decision(media)
+        if decision:
+            return self.complete(event, decision, started, timing)
+        if defer:
+            # Only the original event is durable. Decoded media stays in this
+            # bounded cache. A full cache must never stall OCR for later ads;
+            # uncached media can be reconstructed by the model worker.
+            with self.model_cache_lock:
+                if len(self.model_cache) < 16:
+                    key = (event['group_id'], str(event['message_id']))
+                    self.model_cache[key] = (media, started, timing, time.monotonic())
+            self.store.defer_model(event)
+            return None
+        analysis_started = time.monotonic()
+        decision = self.detector.evaluate(media)
+        timing['analysis_ms'] = round((time.monotonic() - analysis_started) * 1000)
+        return self.complete(event, decision, started, timing)
+
+    def complete(self, event, decision, started, timing):
         self.last_classification = {k: v for k, v in decision.items() if k not in ('evidence', 'visual_evidence')}
-        outcome = (self.moderator.apply(event, decision) if self.config.get('mode') == 'enforce' else decision['verdict'])
+        moderation_started = time.monotonic()
+        # Fast text and OCR can complete alongside the visual worker. Serialize
+        # each member's punishment so a burst still creates only one incident.
+        with self.member_locks_lock:
+            member_lock = self.member_locks[event['user_id']]
+        operations = {}
+        with member_lock:
+            outcome = (self.moderator.apply(event, decision, metrics=operations) if self.config.get('mode') == 'enforce' else decision['verdict'])
+        finished_ms = time.time_ns() // 1_000_000
+        received_ms = event.get('_guard_received_ms')
+        for operation, at_ms in operations.items():
+            if received_ms is not None:
+                timing['since_received_to_' + operation.removesuffix('_at_ms') + '_ms'] = max(0, at_ms - received_ms)
         log('classified', outcome=outcome, verdict=decision['verdict'], reason=decision['reason'],
-            recall=self.store.recall_state(event), model_duration_ms=decision.get('model_duration_ms'))
+            recall=self.store.recall_state(event), model_duration_ms=decision.get('model_duration_ms'),
+            modality=decision.get('modality'), visual_preview=decision.get('visual_preview', False),
+            message_ref=hashlib.sha256(str(event['message_id']).encode()).hexdigest()[:12],
+            processing_ms=round((time.monotonic() - started) * 1000),
+            moderation_ms=round((time.monotonic() - moderation_started) * 1000),
+            since_received_ms=max(0, finished_ms - event.get('_guard_received_ms', finished_ms)),
+            since_message_ms=max(0, finished_ms - int(event['time']) * 1000), **timing)
         return outcome
+
+    def finish_event(self, event, outcome):
+        needs_review = (outcome in ('review', 'unconfirmed') or outcome.startswith('muted_recall_')
+                        or outcome in ('member_cleanup_review', 'member_cleanup_failed',
+                                       'member_cleanup_unknown', 'member_cleanup_planned'))
+        self.store.finish(self.group, event['message_id'], 'review' if needs_review else 'done')
+
+    def model_work(self):
+        while not self.stopping.is_set():
+            event = self.store.next_event(model=True)
+            if not event:
+                self.store.wait_for_event(model=True)
+                continue
+            outcome = 'review'
+            try:
+                key = (event['group_id'], str(event['message_id']))
+                with self.model_cache_lock:
+                    cached = self.model_cache.pop(key, None)
+                if cached:
+                    media, started, timing, queued = cached
+                else:
+                    started = queued = time.monotonic()
+                    timing = {'media_rebuilt': True}
+                    with self.media_lock:
+                        media = self.media.inspect(event, on_progress=quick_decision)
+                    timing['media_ms'] = round((time.monotonic() - started) * 1000)
+                timing['model_queue_ms'] = round((time.monotonic() - queued) * 1000)
+                analysis_started = time.monotonic()
+                decision = media.pop('_quick_decision', None) or self.detector.evaluate(media)
+                timing['analysis_ms'] = round((time.monotonic() - analysis_started) * 1000)
+                outcome = self.complete(event, decision, started, timing)
+            except Exception as error:
+                self.last_error = type(error).__name__
+                log('message_review_required', error=self.last_error, lane='model')
+            finally:
+                try:
+                    self.finish_event(event, outcome)
+                except Exception as error:
+                    self.last_error = type(error).__name__
+                    log('worker_error', error=self.last_error, lane='model')
 
     def sweep(self):
         while True:
@@ -145,30 +257,28 @@ class Service:
                 log('cleanup_read_failed', error=self.last_error)
             time.sleep(1)
 
-    def work(self):
+    def work(self, fast=False):
         last_renew = 0
-        while True:
+        while not self.stopping.is_set():
             try:
-                if self.config.get('mode') == 'enforce':
+                if not fast and self.config.get('mode') == 'enforce':
                     for plan in self.store.pending():
                         self.moderator.reconcile(plan, plan.get('event_time') or plan['created_at'])
                     if time.time() - last_renew >= 3600:
                         self.moderator.renew()
                         last_renew = time.time()
-                event = self.store.next_event()
+                event = self.store.next_event(fast=fast)
                 if not event:
-                    time.sleep(1)
+                    self.store.wait_for_event(fast=fast)
                     continue
                 outcome = 'review'
                 try:
-                    outcome = self.process_event(event)
+                    outcome = self.process_event(event, defer=True)
                 except Exception as error:
                     self.last_error = type(error).__name__
                     log('message_review_required', error=self.last_error)
-                needs_review = (outcome in ('review', 'unconfirmed') or outcome.startswith('muted_recall_')
-                                or outcome in ('member_cleanup_review', 'member_cleanup_failed',
-                                               'member_cleanup_unknown', 'member_cleanup_planned'))
-                self.store.finish(self.group, event['message_id'], 'review' if needs_review else 'done')
+                if outcome is not None:
+                    self.finish_event(event, outcome)
             except Exception as error:
                 self.last_error = type(error).__name__
                 log('worker_error', error=self.last_error)
@@ -177,6 +287,7 @@ class Service:
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
                 'policy': 'suspected-ad-sexual-recall-permanent-v2', 'confidence': self.config.get('confidence', 0.55),
+                'pipeline': 'immediate-text-ocr-visual',
                 'policy_effective_at': self.config.get('policy_effective_at', 0),
                 'group_id': self.group, 'self_id': self.self_id, 'connected': self.connected, 'model_ready': self.model_ready,
                 'last_frame': self.last_frame, 'last_classification': self.last_classification,
@@ -186,6 +297,8 @@ class Service:
         self.preflight()
         threading.Thread(target=self.listen, daemon=True).start()
         threading.Thread(target=self.work, daemon=True).start()
+        threading.Thread(target=self.work, kwargs={'fast': True}, daemon=True).start()
+        threading.Thread(target=self.model_work, daemon=True).start()
         if self.config.get('mode') == 'enforce':
             threading.Thread(target=self.sweep, daemon=True).start()
         service = self

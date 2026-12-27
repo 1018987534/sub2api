@@ -3,6 +3,7 @@ import json
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 PRIVILEGED = {"admin", "owner"}
 LONG_BAN_SECONDS = 30 * 24 * 3600
@@ -11,6 +12,7 @@ LONG_BAN_SECONDS = 30 * 24 * 3600
 class Store:
     def __init__(self, path, activated_at=None):
         self.lock = threading.RLock()
+        self.ready = threading.Condition(self.lock)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -19,7 +21,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox(
           group_id INTEGER,message_id TEXT,user_id INTEGER,event_time INTEGER,
-          payload TEXT,state TEXT DEFAULT 'new',created_at INTEGER,
+          payload TEXT,state TEXT DEFAULT 'new',created_at INTEGER,received_at_ms INTEGER,
           PRIMARY KEY(group_id,message_id));
         CREATE TABLE IF NOT EXISTS strikes(
           group_id INTEGER,user_id INTEGER,count INTEGER,last_at INTEGER,
@@ -35,31 +37,53 @@ class Store:
           PRIMARY KEY(group_id,message_id));
         """)
         with self.db:
+            if 'received_at_ms' not in {row[1] for row in self.db.execute('PRAGMA table_info(inbox)')}:
+                self.db.execute('ALTER TABLE inbox ADD COLUMN received_at_ms INTEGER')
             self.db.execute("INSERT OR IGNORE INTO meta VALUES('activated_at',?)",
                             (str(int(activated_at if activated_at is not None else time.time())),))
-            self.db.execute("UPDATE inbox SET state='new' WHERE state='processing'")
+            self.db.execute("UPDATE inbox SET state='new_fast' WHERE state='processing_fast'")
+            self.db.execute("UPDATE inbox SET state='new' WHERE state IN ('processing','model_pending','model_processing')")
             self.db.execute("UPDATE recalls SET state='unknown' WHERE state='planned'")
         self.activated_at = int(self.db.execute("SELECT value FROM meta WHERE key='activated_at'").fetchone()[0])
 
-    def put(self, event, allowed_group, self_id):
+    def put(self, event, allowed_group, self_id, fast=False):
         if (event.get('post_type') != 'message' or event.get('message_type') != 'group'
                 or event.get('group_id') != allowed_group or event.get('user_id') == self_id
                 or not event.get('message_id') or not event.get('user_id')
                 or int(event.get('time', 0)) < self.activated_at):
             return False
         with self.lock, self.db:
-            cursor = self.db.execute("INSERT OR IGNORE INTO inbox(group_id,message_id,user_id,event_time,payload,created_at) VALUES(?,?,?,?,?,?)",
+            received = time.time_ns() // 1_000_000
+            cursor = self.db.execute("INSERT OR IGNORE INTO inbox(group_id,message_id,user_id,event_time,payload,state,created_at,received_at_ms) VALUES(?,?,?,?,?,?,?,?)",
                 (allowed_group, str(event['message_id']), event['user_id'], int(event['time']),
-                 json.dumps(event, ensure_ascii=False), int(time.time())))
+                 json.dumps(event, ensure_ascii=False), 'new_fast' if fast else 'new', received // 1000, received))
+            if cursor.rowcount == 1:
+                self.ready.notify_all()
             return cursor.rowcount == 1
 
-    def next_event(self):
+    def next_event(self, fast=False, model=False):
         with self.lock, self.db:
-            row = self.db.execute("SELECT * FROM inbox WHERE state='new' ORDER BY created_at,rowid LIMIT 1").fetchone()
+            row = self.db.execute("SELECT * FROM inbox WHERE state=? ORDER BY created_at,rowid LIMIT 1",
+                                  ('model_pending' if model else 'new_fast' if fast else 'new',)).fetchone()
             if not row:
                 return None
-            self.db.execute("UPDATE inbox SET state='processing' WHERE group_id=? AND message_id=?", (row['group_id'], row['message_id']))
-            return json.loads(row['payload'])
+            self.db.execute("UPDATE inbox SET state=? WHERE group_id=? AND message_id=?",
+                            ('model_processing' if model else 'processing_fast' if fast else 'processing', row['group_id'], row['message_id']))
+            event = json.loads(row['payload'])
+            event['_guard_received_ms'] = row['received_at_ms'] or row['created_at'] * 1000
+            return event
+
+    def wait_for_event(self, fast=False, timeout=1, model=False):
+        state = 'model_pending' if model else 'new_fast' if fast else 'new'
+        with self.ready:
+            return self.ready.wait_for(lambda: self.db.execute(
+                'SELECT 1 FROM inbox WHERE state=? LIMIT 1', (state,)).fetchone() is not None, timeout)
+
+    def defer_model(self, event):
+        with self.lock, self.db:
+            self.db.execute("UPDATE inbox SET state='model_pending' WHERE group_id=? AND message_id=?",
+                            (event['group_id'], str(event['message_id'])))
+            self.ready.notify_all()
 
     def finish(self, group, message, state='done'):
         with self.lock, self.db:
@@ -133,8 +157,10 @@ class Store:
         with self.lock:
             return {
                 'activatedAt': self.activated_at,
-                'queue': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state IN ('new','processing')").fetchone()[0],
-                'processed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state NOT IN ('new','processing')").fetchone()[0],
+                'queue': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state IN ('new','new_fast','processing','processing_fast','model_pending','model_processing')").fetchone()[0],
+                'fast_queue': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state IN ('new_fast','processing_fast')").fetchone()[0],
+                'model_queue': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state IN ('model_pending','model_processing')").fetchone()[0],
+                'processed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state NOT IN ('new','new_fast','processing','processing_fast','model_pending','model_processing')").fetchone()[0],
                 'review': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='review'").fetchone()[0],
                 'applied': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='applied'").fetchone()[0],
                 'unconfirmed': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='planned'").fetchone()[0],
@@ -152,15 +178,21 @@ class Moderator:
         self.cleanup = None
 
     def roles(self, user):
-        own = self.api('get_group_member_info', {'group_id': self.group_id, 'user_id': self.self_id, 'no_cache': True})
-        target = self.api('get_group_member_info', {'group_id': self.group_id, 'user_id': user, 'no_cache': True})
+        # Both identities are read afresh, in parallel. Each uncached QQ read
+        # can take hundreds of milliseconds; serial reads add no protection.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='qq-role') as reads:
+            own_read = reads.submit(self.api, 'get_group_member_info',
+                {'group_id': self.group_id, 'user_id': self.self_id, 'no_cache': True})
+            target_read = reads.submit(self.api, 'get_group_member_info',
+                {'group_id': self.group_id, 'user_id': user, 'no_cache': True})
+            own, target = own_read.result(), target_read.result()
         if own.get('role') not in PRIVILEGED:
             raise PermissionError('bot_not_group_admin')
         if target.get('role') not in {'member', 'admin', 'owner'}:
             raise PermissionError('target_role_unknown')
         return target
 
-    def apply(self, event, decision):
+    def apply(self, event, decision, metrics=None):
         if event.get('group_id') != self.group_id or event.get('user_id') == self.self_id:
             return 'out_of_scope'
         now = int(self.now())
@@ -176,8 +208,12 @@ class Moderator:
         # already muted. An uncertain recall is never blindly replayed.
         if self.store.claim_recall(event, now):
             try:
+                if metrics is not None:
+                    metrics['recall_requested_at_ms'] = time.time_ns() // 1_000_000
                 self.api('delete_msg', {'message_id': event['message_id']})
                 self.store.finish_recall(event, 'applied')
+                if metrics is not None:
+                    metrics['recall_confirmed_at_ms'] = time.time_ns() // 1_000_000
             except RuntimeError as error:
                 self.store.finish_recall(event, 'failed', type(error).__name__)
             except Exception as error:

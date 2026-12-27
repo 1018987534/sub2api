@@ -103,7 +103,7 @@ class MediaInspector:
                 result['images'].append(base64.b64encode(encoded.getvalue()).decode('ascii'))
         return result
 
-    def inspect(self, event):
+    def inspect(self, event, on_progress=None):
         texts, images, unsupported = collect_segments(event.get('message', []))
         result = {'text': '\n'.join(texts)[:8000], 'ocr': '', 'qr': [], 'images': [], 'incomplete': unsupported or len(images) > 8,
                   'reply': any(s.get('type') == 'reply' for s in event.get('message', [])), 'image_count': len(images)}
@@ -119,6 +119,12 @@ class MediaInspector:
                 result['qr'].extend(extracted['qr'])
                 result['images'].extend(extracted['images'])
                 result['incomplete'] |= extracted.get('incomplete', False)
+                result['ocr'] = '\n'.join(dict.fromkeys(ocr))[:10000]
+                if on_progress:
+                    decision = on_progress(result)
+                    if decision and decision.get('verdict') == 'ad':
+                        result['_quick_decision'] = decision
+                        return result
             except Exception:
                 result['incomplete'] = True
         result['ocr'] = '\n'.join(dict.fromkeys(ocr))[:10000]

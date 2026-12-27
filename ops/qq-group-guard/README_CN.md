@@ -14,9 +14,19 @@ QQ历史可能漏项、缓存回退、重复页或超过可撤回时限；空页
 
 运行需要Python3.12及requirements.txt。构建Docker镜像后，将私有config.json和onebot-token以只读方式挂载到/run/guard，将状态目录挂载到/data。服务与NotRainMeow共享容器网络命名空间，连接现有回环HTTP3000及本地模型11434；不发布额外公网端口。现有HTTP节点只需启用enableSse。
 
+消息通过实时SSE进入持久化队列后立即唤醒，不再额外等待1秒轮询。明确的推销组合（例如低价代充加下单/联系方式、完整促销活动）有独立快速通道，检查原文事实后直接进入同一套权限、撤回和禁言流程。单独的价格、网址、商品词、询问和否定表述仍交语义模型，不将关键词命中直接当作所有广告的判据；严格内容模式继续识别实际携带推销内容的引用/举报。
+
+图片下载与本地OCR独立于慢速语义/视觉推理；逐张发现明确广告即可提前撤回，不必读完其余图片。纯图片不再先请求一次空白文字推理。视觉先用448像素长边缩略图，命中后处置；未命中或预览异常时仍检查原1000像素版本，保留每张图及动画取样的原覆盖范围。
+
+文字、OCR和视觉工作线程分开，复杂图不阻塞新文字和可读海报。待模型处理的原始事件始终在SQLite，内存最多缓存16条预处理媒体，缓存满也继续接收和检查新广告；缺失缓存由模型线程重建。重启恢复各阶段未完成事件。单个成员的处罚串行，跨线程的连续发言不重复禁言。
+
+每次权限检查仍实时读取机器人和发送者身份，两次只读查询并行，缩短QQ网络往返。明确文字广告没有OCR/模型间隔，直接使用处罚入口的实时权限核对，避免紧接着重复检查；撤回前、禁言前及禁言回读继续检查角色，不缓存管理员身份。
+
+classified日志只记录消息ID摘要、处理通道及queue_ms、media_ms、model_queue_ms、analysis_ms、moderation_ms、since_received_ms、since_message_ms等耗时，不记录原文和图片。since_received_to_recall_requested_ms记录收到后发起撤回的耗时，since_received_to_recall_confirmed_ms只在接口确认撤回成功后记录，since_received_ms表示到处置流程完成；QQ消息时间仅有秒精度，since_message_ms不能当作毫秒级送达测量。缩短识别耗时不等于拦截发送：QQ先投递、机器人再撤回，不能保证其他成员完全看不到。
+
 私有配置按config.example.json生成，填写实际群号、QQ号及站点域名。mode=enforce启用处罚；mode=observe只识别。凭据只写保护文件和密码库，不提交Git。首次及再次禁言时长为当前固定策略，修改策略需同步core.py与测试。
 
-本地验证：在本目录运行 python3 -m unittest -v test_guard.py test_cleanup.py。容器内使用相同命令验证提交快照。真实OCR、视觉模型和延迟另由合成样本验证；单元测试不代表模型在所有广告上的准确率。
+本地验证：在本目录运行 python3 -m unittest -v test_guard.py test_cleanup.py test_latency.py。容器内使用相同命令验证提交快照。额外覆盖慢视觉不阻塞新文字/OCR、满缓存、旧库迁移、阶段恢复、立即唤醒和并发去重。真实OCR、视觉模型和延迟另由合成样本验证；单元测试不代表模型在所有广告上的准确率。
 
 查看健康状态：docker exec qq-group-guard python service.py --status。停止自动处理：systemctl stop qq-group-guard.service。停止服务不自动解除已生效禁言；可由群管理员在QQ正常解禁。人工解禁事件会取消对应长期续期。
 

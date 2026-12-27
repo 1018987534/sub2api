@@ -90,12 +90,14 @@ class CleanupTests(unittest.TestCase):
 
     def service(self, mode='enforce'):
         service = object.__new__(Service)
+        service.init_pipeline()
         service.config = {'mode': mode, 'policy_effective_at': 9900}
         service.store, service.moderator, service.cleanup = self.store, self.guard, self.cleanup
         service.group, service.self_id, service.api = 123, 99, self.qq
         service.detector = Mock()
         service.detector.evaluate.return_value = {'verdict': 'clean', 'reason': 'fixture'}
         service.media = Mock()
+        service.media.inspect.return_value = {'text': '', 'ocr': '', 'qr': [], 'images': [], 'incomplete': False}
         return service
 
     def test_existing_clean_review_inbox_metadata_fills_missing_history(self):
