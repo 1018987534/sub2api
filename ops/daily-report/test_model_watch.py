@@ -1,4 +1,5 @@
 import copy
+from decimal import Decimal
 import unittest
 import model_watch
 
@@ -12,6 +13,25 @@ def fixture():
 
 
 class ModelWatchTests(unittest.TestCase):
+    def test_inherited_attention_requires_all_scoped_groups_and_keeps_saved_local_prices(self):
+        d,w=fixture();d['accounts'][0]['base_origin']='https://supplier.test'
+        d['usage'][0].update(upstream_response_model='mapped',upstream_model_mismatch=True,
+            input_tokens=100,output_tokens=1,cache_read_tokens=0,cache_creation_tokens=0,
+            input_cost='.0002',output_cost='.000012',cache_read_cost='0',cache_creation_cost='0',total_cost='.000212')
+        q={'group_id':2,'effective_billing_model':'mapped',
+           'comparison_status':'expected_upstream_mapping_high_price','model_chain':{'status':'exact'}}
+        w['probes']=[{'model':'new-model','origin':'https://supplier.test','comparisons':[q]}]
+        preference={'inherited_quote_attention':[{'model':'new-model','group_ids':[2],
+            'supplier_base_quote_points':[{'origin':'https://supplier.test'}]}]}
+        result=model_watch.reconcile_inherited_quotes(preference,w,d,{})
+        self.assertEqual(result['inherited_quote_attention'],[])
+        evidence=result['explained_inherited_mappings'][0]['local_historical_evidence'][0]
+        self.assertEqual(Decimal(evidence['rates']['input']),Decimal('2'))
+        self.assertIsNone(evidence['rates']['cache_write'])
+        self.assertFalse(evidence['exact_cross_site_request_attribution'])
+        preference['inherited_quote_attention'][0]['group_ids'].append(3)
+        self.assertEqual(len(model_watch.reconcile_inherited_quotes(preference,w,d,{})['inherited_quote_attention']),1)
+
     def test_known_bill_does_not_remove_previously_verified_result(self):
         d,w=fixture();w['catalogue_results']=[{'model':'old-verified','status':'verified'},
             {'model':'historical','status':'historical_billed'}]
@@ -59,6 +79,13 @@ class ModelWatchTests(unittest.TestCase):
     def test_unused_catalogue_model_keeps_pending_result(self):
         d,w=fixture();w['probes']=[{'model':'never-called','supplier':'S','status':'budget_pending','checks':[]}]
         r=model_watch.compare(d,w);self.assertEqual(r['counts']['new_supplier_group_models'],1);self.assertEqual(r['new_models'][0]['model'],'never-called')
+
+    def test_normal_mapped_quote_does_not_hide_unused_cache_evidence_gap(self):
+        d,w=fixture();w['probes']=[{'model':'mapped','comparisons':[
+            {'comparison_status':'expected_upstream_mapping_high_price','unknown_components':['cache_write']}]}]
+        counts=model_watch.compare(d,w)['counts']
+        self.assertEqual(counts['expected_mapped_quote_models'],1)
+        self.assertEqual(counts['pending_or_unverified_models'],1)
 
     def test_window_end_excluded(self):
         d,w=fixture();d['usage'][0]['created_at']=d['end']

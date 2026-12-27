@@ -181,5 +181,20 @@ class PricingBriefTests(unittest.TestCase):
         self.assertIn('本期新增真实调用1次',text);self.assertIn('既有实测',text);self.assertIn('本期新调用',text)
         self.assertEqual(len(catalogue['new_models']),3)
 
+    def test_old_normal_mapped_quote_is_kept_in_attachments_not_the_problem_body(self):
+        current,bills,proof=fixture()
+        mapped={'supplier':'S','origin':'https://vendor.test','model':'old-mapped',
+            'group_id':1,'status':'verified','checks':[{'started_at':'2026-12-18T08:00:00Z'}],
+            'comparisons':[{'group_id':1,'group':'G','rates':{'input':'2'},
+                'comparison_status':'expected_upstream_mapping_high_price',
+                'effective_billing_model':'mapped-model','differences':[],
+                'unknown_components':['cache_write']}]}
+        watch={'observed_at':'2026-12-19T08:00:00Z','executed_requests':0,
+            'plaza':{'status':'collected','models':[]},'probes':[mapped]}
+        catalogue=brief.build(current,bills,proof,{}, {}, {},watch)['model_catalogue']
+        self.assertNotIn('old-mapped',brief.catalogue_html(catalogue))
+        self.assertEqual(catalogue['new_models'][0],mapped)
+        self.assertEqual(catalogue['counts']['expected_mapped_quote_models'],1)
+
 
 if __name__=='__main__':unittest.main()

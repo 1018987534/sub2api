@@ -143,7 +143,7 @@ export async function run(input,{vault,execute=false,call=http,store=new Session
      const sec=secrets.get(JSON.stringify([row.origin,row.account_ref,row.key_id])),check=row.checks.at(-1);
      if(sec)try{const rows=readBills(row.origin,sec.headers,row.key_id,check.started_at),link=matchBill(check,rows);check.billing=link;
       const bill=link.status==='exact_request_id'?rows.find(r=>r.id===link.bill_id):null;
-      if(bill&&bill.model===row.model&&bill.group_id===row.group_id){row.bill=bill;row.measured_rates=measuredRates(bill);row.status=check.status==='passed'?'verified':'call_failed_billed';}
+      if(bill&&bill.api_key_id===row.key_id&&bill.group_id===row.group_id){row.bill=bill;row.measured_rates=measuredRates(bill);row.status=check.status==='passed'?'verified':'call_failed_billed';}
       row.bill_rechecked_at=new Date().toISOString();
      }catch(e){row.billing_error=safeReason(e);}
     }
@@ -160,7 +160,7 @@ export async function run(input,{vault,execute=false,call=http,store=new Session
     await wait(1800);
     const rows=readBills(row.origin,sec.headers,row.key_id,check.started_at),link=matchBill(check,rows);check.billing=link;
     const bill=link.status==='exact_request_id'?rows.find(r=>r.id===link.bill_id):null;
-    if(bill&&bill.model===row.model&&bill.group_id===row.group_id){row.bill=bill;row.measured_rates=measuredRates(bill);row.status=check.status==='passed'?'verified':'call_failed_billed';row.comparisons=compareQuotes(row);
+    if(bill&&bill.api_key_id===row.key_id&&bill.group_id===row.group_id){row.bill=bill;row.measured_rates=measuredRates(bill);row.status=check.status==='passed'?'verified':'call_failed_billed';if(quote)quote(row);else row.comparisons=compareQuotes(row);
      const cost=Number(bill.actual_cost);if(!Number.isFinite(cost)||cost<0)stopped.add(row.origin);
      else{costs.set(row.origin,(costs.get(row.origin)??0)+cost);if(costs.get(row.origin)>=.05)stopped.add(row.origin);}
     }else{row.status=check.status==='passed'?'bill_unverified':'call_failed';stopped.add(row.origin);}

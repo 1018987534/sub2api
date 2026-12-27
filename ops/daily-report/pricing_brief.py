@@ -370,7 +370,7 @@ def catalogue_html(catalogue):
         comparisons = [{**q, 'group': '、'.join(q['group_names'])} for q in combined.values()]
         for q in comparisons:
             note = '；'.join(d['component'] + '：上游' + number(d['supplier']) + '，本站' + number(d['local']) for d in q.get('differences', []))
-            if not note: note = '已触发费项一致，其余未知' if q.get('comparison_status') == 'partially_equal' else '按图片计费，不能按Token反推' if q.get('reason') == 'NATIVE_UNIT_PRICE_NOT_TOKEN_PRICE' else '本站分组或适用价仍待核实'
+            if not note: note = q.get('comparison_note') or ('已触发费项一致，其余未知' if q.get('comparison_status') == 'partially_equal' else '按图片计费，不能按Token反推' if q.get('reason') == 'NATIVE_UNIT_PRICE_NOT_TOKEN_PRICE' else '本站分组或适用价仍待核实')
             error = r['checks'][-1].get('error_code')
             supplier_rate = rate(r.get('measured_rates'))
             local_rate = rate(q.get('rates'))

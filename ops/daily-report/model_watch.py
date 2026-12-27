@@ -4,8 +4,60 @@ A current catalogue is not historical proof. A successful HTTP status is not a
 successful generation. Unknown fee components stay unknown; plaza is display only.
 """
 from collections import Counter, defaultdict
+from copy import deepcopy
 from datetime import datetime
+from decimal import Decimal
 import stability
+
+
+def reconcile_inherited_quotes(preference, watch, current, components):
+    """Replace stale alias-only attention with scoped, observed mapping quotes.
+
+    Current quotes never rewrite historical fees or assert a cross-site join.
+    Historical local price points come only from the saved per-usage components.
+    """
+    result = deepcopy(preference)
+    remaining = []
+    explained = result.setdefault('explained_inherited_mappings', [])
+    accounts = {a['id']: a for a in current.get('accounts', [])}
+    token_fields = (('input', 'input_tokens', 'input_cost'), ('output', 'output_tokens', 'output_cost'),
+                    ('cache_read', 'cache_read_tokens', 'cache_read_cost'), ('cache_write', 'cache_creation_tokens', 'cache_creation_cost'))
+    for attention in result.get('inherited_quote_attention', []):
+        origins = {p.get('origin') for p in attention.get('supplier_base_quote_points', [])}
+        quotes = [q for row in watch.get('probes', []) if row.get('model') == attention.get('model')
+                  and row.get('origin') in origins for q in row.get('comparisons', [])
+                  if q.get('comparison_status') in ('expected_upstream_mapping', 'expected_upstream_mapping_high_price')
+                  and q.get('model_chain', {}).get('status') == 'exact']
+        group_ids = set(attention.get('group_ids', []))
+        if not group_ids or not group_ids.issubset({q.get('group_id') for q in quotes}):
+            remaining.append(attention)
+            continue
+        quotes = [q for q in quotes if q.get('group_id') in group_ids]
+        matched = [r for r in current.get('usage', []) if r.get('model') == attention['model']
+                   and r.get('group_id') in group_ids and accounts.get(r.get('account_id'), {}).get('base_origin') in origins
+                   and r.get('upstream_model_mismatch') is True
+                   and any(q.get('group_id') == r.get('group_id') and q.get('effective_billing_model') == r.get('upstream_response_model') for q in quotes)]
+        actual = []
+        for row in {r['id']: r for r in matched}.values():
+            saved = {**row, **components.get(row['id'], {})}
+            if any(saved.get(c) is None for _, _, c in token_fields):
+                continue
+            actual.append({'usage_id': row['id'], 'group_id': row['group_id'], 'account_id': row['account_id'],
+                'requested_model': row.get('requested_model') or row['model'], 'sent_model': row.get('upstream_model'),
+                'response_model': row.get('upstream_response_model'), 'created_at': row['created_at'],
+                'rates': {key: str(Decimal(str(saved[cost])) * 1000000 / Decimal(str(saved[tokens])))
+                    if saved.get(tokens) else None for key, tokens, cost in token_fields},
+                'base_cost': saved.get('total_cost'), 'evidence': 'persisted_local_usage_components',
+                'exact_cross_site_request_attribution': False})
+        explained.append({**attention, 'classification': 'current_quote_explained_by_observed_model_mapping',
+            'current_effective_quotes': quotes, 'local_historical_rows': len(actual), 'local_historical_evidence': actual,
+            'note': '按已精确关联的探测响应/账单及当前模型链取高报价排除请求别名静态价误报；历史分项独立保存，不把当前配置写回历史、不声称跨站逐笔关联。'})
+        for row in result.get('review_rows', []):
+            if row.get('model') == attention['model'] and row.get('inherited_quote_attention'):
+                row['inherited_quote_attention'] = False
+                row['mapping_quote_status'] = 'explained_by_observed_model_mapping'
+    result['inherited_quote_attention'] = remaining
+    return result
 
 
 def visible_ids(models, group_id=None):
@@ -92,5 +144,8 @@ def compare(current, watch, suppliers=None):
         'exact_bill_verified_models': sum(r.get('status') == 'verified' for r in watch.get('catalogue_results', probes)),
         'historical_billed_models': sum(r.get('status') == 'historical_billed' for r in watch.get('catalogue_results', [])),
         'catalogue_result_rows': len(watch.get('catalogue_results', [])),
-        'pending_or_unverified_models': sum(not r.get('comparisons') or any(q.get('comparison_status') != 'equal' for q in r['comparisons']) for r in probes)}
+        'pending_or_unverified_models': sum(not r.get('comparisons') or any(q.get('comparison_status') not in
+            ('equal', 'expected_upstream_mapping', 'expected_upstream_mapping_high_price') or q.get('unknown_components') for q in r['comparisons']) for r in probes),
+        'expected_mapped_quote_models': sum(any(q.get('comparison_status') in
+            ('expected_upstream_mapping', 'expected_upstream_mapping_high_price') for q in r.get('comparisons', [])) for r in probes)}
     return result

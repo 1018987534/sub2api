@@ -1001,6 +1001,9 @@ def execute(args):
         if preference_path.is_file():
             preference = daily.load(preference_path)
             if preference.get('historical_window') == quality_window:
+                preference = brief.model_watch.reconcile_inherited_quotes(preference, watch, diagnostic, components)
+                atomic_json(preference_path, preference)
+                daily.csv_write(price_output / 'general-preference-review.csv', preference.get('review_rows', []))
                 pricing_brief['general_preference_review'] = preference
         result['pricing_brief']=pricing_brief
         dest = output / day

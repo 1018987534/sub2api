@@ -1,5 +1,6 @@
 // Read current, literal group/channel/default cards. Never use plaza as billing truth.
 import {http,SafeError} from './upstream.mjs';
+import {matchBill} from '../upstream-onboarding/probe.mjs';
 const unwrap=x=>x.data?.data??x.data;
 const fields={input:'input_price',output:'output_price',cache_read:'cache_read_price',cache_write:'cache_write_price'};
 const safe=e=>e instanceof SafeError?e.message:'LOCAL_PRICE_READ_FAILED';
@@ -12,11 +13,12 @@ export function literalCard(cards,model){
  return {};
 }
 export function resolvedFlat(group,channels,model,base){
- let selected=literalCard(group.model_pricing,model),source='group';
+ const scopedCards=cards=>(cards??[]).filter(p=>!p.platform||!group.platform||p.platform===group.platform);
+ let selected=literalCard(scopedCards(group.model_pricing),model),source='group';
  if(selected.reason)return {status:'unverified',reason:selected.reason};
  if(!selected.card){
-  const matching=channels.filter(c=>(c.group_ids??[]).includes(group.id)&&c.status!=='disabled');
-  const cards=matching.map(c=>literalCard(c.model_pricing,model));
+  const matching=channels.filter(c=>(c.group_ids??[]).includes(group.id)&&!['disabled','inactive'].includes(c.status));
+  const cards=matching.map(c=>literalCard(scopedCards(c.model_pricing),model));
   if(cards.some(x=>x.reason))return {status:'unverified',reason:cards.find(x=>x.reason).reason};
   const hits=cards.filter(c=>c.card);if(hits.length>1)return {status:'unverified',reason:'MULTIPLE_CHANNEL_PRICE_CARDS'};
   selected=hits[0]??{};source=selected.card?'channel':'base_catalog_or_fallback';
@@ -75,28 +77,115 @@ export async function context(vault,call=http){
   accounts.push(...d.items.map(a=>({id:a.id,group_ids:a.group_ids??a.groups?.map(g=>g.id)??[]})));
   if(accounts.length>=d.total)break;if(!d.items.length||page===100)throw new SafeError('LOCAL_ACCOUNT_PAGE_INCOMPLETE');
  }
- const cache=new Map();
+ const cache=new Map(),catalogues=new Map();
  const getBase=model=>{if(!cache.has(model))cache.set(model,read('/channels/model-pricing?model='+encodeURIComponent(model)));return cache.get(model);};
- return {generalWatch:()=>generalPriceWatch(groups,channels,getBase),quote:row=>{
+ const quoteModel=(row,model,{identify=false}={})=>{
   const ids=new Set((row.local_accounts??[]).flatMap(a=>accounts.find(x=>x.id===a)?.group_ids??[]));
   if(!ids.size)return [{status:'unverified',reason:'NO_CURRENT_LOCAL_GROUP_BINDING'}];
-  const base=getBase(row.model);
-  return [...ids].map(id=>{const group=groups.find(g=>g.id===id);return {group_id:id,group:group?.name??String(id),...(group?resolvedFlat(group,channels,row.model,base.found?base:{}):{status:'unverified',reason:'GROUP_NOT_FOUND'})};});
- }};
+  const base=getBase(model);
+  return [...ids].map(id=>{
+   const group=groups.find(g=>g.id===id);
+   const q={group_id:id,group:group?.name??String(id),model,checked_at:new Date().toISOString(),
+    ...(group?resolvedFlat(group,channels,model,base?.found?base:{}):{status:'unverified',reason:'GROUP_NOT_FOUND'})};
+   if(!identify||q.status!=='quoted')return q;
+   if(!group.platform||group.platform==='composite')return {...q,status:'unverified',reason:'MAPPING_PLATFORM_REQUIRES_RESOLVER'};
+   const scoped=channels.filter(c=>(c.group_ids??[]).includes(id)&&!['disabled','inactive'].includes(c.status));
+   const explicit=[...(group.model_pricing??[]),...scoped.flatMap(c=>c.model_pricing??[])].some(p=>
+    (p.models??[]).includes(model)&&(!p.platform||p.platform===group.platform)&&Object.values(fields).some(f=>p[f]!=null));
+   if(!explicit){
+    if(!catalogues.has(group.platform)){
+     const data=read('/channels/pricing/sync-models?platform='+encodeURIComponent(group.platform));
+     if(!Array.isArray(data.models))throw new SafeError('IDENTIFIED_PRICE_CATALOGUE_UNAVAILABLE');
+     catalogues.set(group.platform,new Set(data.models));
+    }
+    if(!catalogues.get(group.platform).has(model))return {...q,status:'unverified',reason:'RESPONSE_MODEL_PRICE_NOT_IDENTIFIED'};
+   }
+   return {...q,pricing_identified:true};
+  });
+ };
+ return {generalWatch:()=>generalPriceWatch(groups,channels,getBase),quote:row=>quoteModel(row,row.model),quoteModel};
+}
+const names=values=>[...new Set(values.filter(v=>typeof v==='string'&&v.trim()).map(v=>v.trim()))];
+export function modelChainEvidence(row){
+ const bill=row.bill,checks=row.checks??[];
+ const hints=names([row.model,row.upstream_response_model,...checks.map(x=>x.response_model),
+  bill?.model,bill?.requested_model,bill?.upstream_model,bill?.upstream_response_model]);
+ if(hints.length<2&&!bill?.model_mapping_chain)return {status:'none',models:hints};
+ const linked=bill?checks.filter(c=>c.status==='passed'&&c.billing?.status==='exact_request_id'&&
+  String(c.billing.bill_id)===String(bill.id)&&matchBill(c,[bill]).status==='exact_request_id'):[];
+ if(linked.length!==1||(row.key_id!=null&&bill?.api_key_id!==row.key_id)||
+  (row.group_id!=null&&bill?.group_id!==row.group_id))return {status:'unverified',reason:'MODEL_CHAIN_WITHOUT_EXACT_PROBE_BILL',models:hints};
+ const check=linked[0];
+ const responses=names([check.response_model,bill.upstream_response_model]);
+ if(responses.length>1||check.upstream_response_model_conflict||bill.upstream_response_model_conflict||row.upstream_response_model_conflict)
+  return {status:'unverified',reason:'RESPONSE_MODEL_CONFLICT',models:hints};
+ const chain=typeof bill.model_mapping_chain==='string'?bill.model_mapping_chain.split('→'):[];
+ const models=names([row.model,bill.requested_model,...chain,bill.model,bill.upstream_model,...responses]);
+ return {status:models.length>1?'exact':'none',models,requested_model:row.model,
+  sent_model:bill.upstream_model??row.model,response_model:responses[0]??null,
+  bill_id:bill.id,request_id:check.request_id,observed_at:check.started_at,source:'exact_probe_response_and_bill'};
+}
+function rateComparison(measured,rates){
+ const differences=[],unknown=[];
+ for(const key of Object.keys(fields)){
+  const a=measured?.[key],b=rates?.[key];
+  if(a!=null&&b!=null&&Math.abs(Number(a)-Number(b))>1e-4)differences.push({component:key,supplier:a,local:b});
+  if(a==null||b==null)unknown.push(key);
+ }
+ return {differences,unknown,compared:Object.keys(fields).filter(k=>measured?.[k]!=null&&rates?.[k]!=null)};
+}
+const tokenFields={input:'input_tokens',output:'output_tokens',cache_read:'cache_read_tokens',cache_write:'cache_creation_tokens'};
+function quoteCost(bill,rates){
+ let total=0;
+ for(const [key,field] of Object.entries(tokenFields)){
+  const n=bill?.[field];
+  if(n==null||!Number.isSafeInteger(Number(n))||Number(n)<0)return null;
+  if(Number(n)===0)continue;
+  if(rates?.[key]==null||!Number.isFinite(Number(rates[key]))||Number(rates[key])<0)return null;
+  total+=Number(n)*Number(rates[key])/1e6;
+ }
+ return total;
 }
 export function compareQuotes(row){
  return (row.local_quotes??[]).map(q=>{
   if(row.bill&&((row.bill.billing_mode&&!['token',''].includes(row.bill.billing_mode))||Number(row.bill.image_count??0)>0))return {...q,rates:null,differences:[],unknown_components:Object.keys(fields),comparison_status:'unverified',reason:'NATIVE_UNIT_PRICE_NOT_TOKEN_PRICE'};
-  const differences=[];for(const key of Object.keys(fields)){
-   const a=row.measured_rates?.[key],b=q.rates?.[key];
-   if(a!=null&&b!=null&&Math.abs(Number(a)-Number(b))>1e-4)differences.push({component:key,supplier:a,local:b});
+  const requested=rateComparison(row.measured_rates,q.rates);
+  const evidence=modelChainEvidence(row);
+  if(evidence.status!=='none'){
+   const unknown=reason=>({...q,rates:null,requested_rates:q.rates,requested_differences:requested.differences,
+    differences:[],unknown_components:Object.keys(fields),comparison_status:'unverified',reason,model_chain:evidence});
+   if(evidence.status!=='exact')return unknown(evidence.reason);
+   if(!row.measured_rates||row.bill?.long_context_billing_applied||
+    ![null,undefined,'','default','standard'].includes(row.bill?.service_tier))return unknown('MAPPED_TIER_OR_COMPONENTS_UNVERIFIED');
+   const candidates=evidence.models.map(model=>(row.model_quotes??[]).find(x=>
+    String(x.group_id)===String(q.group_id)&&x.model===model));
+   if(candidates.some(x=>x?.status!=='quoted'||x.pricing_identified!==true))return unknown('MAPPED_MODEL_QUOTE_UNVERIFIED');
+   const quoted=candidates.map(x=>({...x,base_cost:quoteCost(row.bill,x.rates)}));
+   if(quoted.some(x=>x.base_cost==null))return unknown('MAPPED_USED_COMPONENT_PRICE_UNKNOWN');
+   // Compare each complete quote on the exact same usage; never mix component maxima.
+   let chosen=quoted[0];for(const x of quoted)if(x.base_cost>chosen.base_cost+1e-12)chosen=x;
+   const effective=rateComparison(row.measured_rates,chosen.rates);
+   const high=chosen.model!==row.model&&chosen.base_cost>quoted[0].base_cost+1e-12;
+   const same=effective.differences.length===0&&Math.abs(chosen.base_cost-Number(row.bill.total_cost))<=2e-8;
+   return {...chosen,requested_rates:q.rates,requested_differences:requested.differences,model_chain:evidence,
+    effective_billing_model:chosen.model,quote_costs:quoted.map(x=>({model:x.model,base_cost:x.base_cost})),
+    differences:effective.differences,unknown_components:effective.unknown,
+    comparison_status:same?(high?'expected_upstream_mapping_high_price':'expected_upstream_mapping'):'different',
+    supplier_base_cost:row.bill.total_cost,base_fee_difference:chosen.base_cost-Number(row.bill.total_cost),
+    comparison_note:same?'精确上游探测账单与模型链取高后的本站当前配置价一致；未触发费项仍未知，此报价对照不证明本站实际扣费。':'已按实际模型链完整取高，仍有基础分项或费用差，继续待核。',
+    local_actual_billing_verified:false};
   }
-  const unknown=Object.keys(fields).filter(k=>row.measured_rates?.[k]==null||q.rates?.[k]==null);
-  return {...q,differences,unknown_components:unknown,comparison_status:differences.length?'different':q.status!=='quoted'||!row.measured_rates?'unverified':unknown.length?'partially_equal':'equal'};
+  return {...q,differences:requested.differences,unknown_components:requested.unknown,comparison_status:requested.differences.length?'different':q.status!=='quoted'||!row.measured_rates?'unverified':requested.unknown.length?'partially_equal':'equal'};
  });
 }
 export async function attachQuotes(out,vault,call=http){
  let local;try{local=await context(vault,call);}catch(e){out.gaps.push({supplier:'本站',reason:safe(e)});out.general_price_watch={checked_at:new Date().toISOString(),status:'unavailable',reason:safe(e),alerts:[],unverified:[]};return null;}
  out.general_price_watch=local.generalWatch();
- return row=>{try{row.local_quotes=local.quote(row);row.comparisons=compareQuotes(row);}catch(e){row.local_quotes=[{status:'unverified',reason:safe(e)}];row.comparisons=compareQuotes(row);}};
+ return row=>{try{
+  delete row.effective_quotes;delete row.effective_billing_model;delete row.response_model_evidence;
+  row.local_quotes=local.quote(row);row.model_quotes=[];
+  const evidence=modelChainEvidence(row);
+  if(evidence.status==='exact')for(const model of evidence.models)row.model_quotes.push(...local.quoteModel(row,model,{identify:true}));
+  row.comparisons=compareQuotes(row);
+ }catch(e){row.local_quotes=[{status:'unverified',reason:safe(e)}];row.comparisons=compareQuotes(row);}};
 }
