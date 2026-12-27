@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 from classifier import Detector, corroborate
 from core import Store, LONG_BAN_SECONDS
+from media import collect_segments, MediaInspector
 import test_guard as guard_fixtures
 import test_latency as latency_fixtures
 
@@ -68,6 +69,19 @@ class StrictEvidenceTests(unittest.TestCase):
         detector._evaluate_one = Mock(return_value={'verdict': 'clean'})
         for media in ({'incomplete': True}, {**self.media, 'incomplete': True}):
             self.assertEqual('ad', detector.evaluate(media)['verdict'])
+
+    def test_unknown_segments_and_segment_overflow_cannot_disappear(self):
+        for segments in ([{'type': 'markdown', 'data': {'content': 'fixture'}}],
+                         [{'type': 'face', 'data': {}}] * 81,
+                         [{'type': 'json', 'data': {'data': 'x' * 6001}}]):
+            self.assertTrue(collect_segments(segments)[2])
+        self.assertFalse(collect_segments([{'type': 'face', 'data': {}}])[2])
+
+    def test_text_truncation_is_incomplete_not_silently_clean(self):
+        inspector = object.__new__(MediaInspector)
+        media = inspector.inspect({'message': [{'type': 'text', 'data': {'text': 'x' * 8001}}]})
+        self.assertTrue(media['incomplete'])
+        self.assertEqual('ad', Detector({}).evaluate(media)['verdict'])
 
 
 class StrictPipelineTests(unittest.TestCase):

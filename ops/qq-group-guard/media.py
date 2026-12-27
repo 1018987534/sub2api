@@ -52,7 +52,7 @@ def download(url):
 def collect_segments(segments, depth=0):
     if depth > 3 or not isinstance(segments, list):
         return [], [], True
-    texts, images, unsupported = [], [], False
+    texts, images, unsupported = [], [], len(segments) > 80
     for segment in segments[:80]:
         kind, data = segment.get('type'), segment.get('data') or {}
         if kind == 'text':
@@ -60,7 +60,9 @@ def collect_segments(segments, depth=0):
         elif kind == 'image':
             images.append(data)
         elif kind in ('json', 'xml'):
-            texts.append(str(data.get('data', ''))[:6000])
+            value = str(data.get('data', ''))
+            texts.append(value[:6000])
+            unsupported |= len(value) > 6000
         elif kind == 'node':
             nested = data.get('content', [])
             child_text, child_images, child_unsupported = collect_segments(nested, depth + 1)
@@ -68,6 +70,9 @@ def collect_segments(segments, depth=0):
             images.extend(child_images)
             unsupported |= child_unsupported
         elif kind in ('video', 'record', 'file', 'forward'):
+            unsupported = True
+        elif kind not in ('face', 'at', 'reply'):
+            # Unknown structured/custom media must not silently become clean.
             unsupported = True
     return texts, images, unsupported
 
@@ -96,7 +101,10 @@ class MediaInspector:
                 array = np.asarray(image)
                 text_result, _ = self.ocr(array[:, :, ::-1].copy())
                 result['ocr'].extend(str(row[1]) for row in (text_result or []) if float(row[2]) >= 0.55)
-                result['qr'].extend(code.text[:2000] for code in zxingcpp.read_barcodes(array) if code.text)
+                for code in zxingcpp.read_barcodes(array):
+                    if code.text:
+                        result['qr'].append(code.text[:2000])
+                        result['incomplete'] |= len(code.text) > 2000
                 image.thumbnail((1000, 1000))
                 encoded = io.BytesIO()
                 image.save(encoded, format='JPEG', quality=85)
@@ -105,7 +113,9 @@ class MediaInspector:
 
     def inspect(self, event, on_progress=None):
         texts, images, unsupported = collect_segments(event.get('message', []))
-        result = {'text': '\n'.join(texts)[:8000], 'ocr': '', 'qr': [], 'images': [], 'incomplete': unsupported or len(images) > 8,
+        joined_text = '\n'.join(texts)
+        result = {'text': joined_text[:8000], 'ocr': '', 'qr': [], 'images': [],
+                  'incomplete': unsupported or len(images) > 8 or len(joined_text) > 8000,
                   'reply': any(s.get('type') == 'reply' for s in event.get('message', [])), 'image_count': len(images)}
         ocr = []
         for data in images[:8]:
@@ -119,6 +129,7 @@ class MediaInspector:
                 result['qr'].extend(extracted['qr'])
                 result['images'].extend(extracted['images'])
                 result['incomplete'] |= extracted.get('incomplete', False)
+                result['incomplete'] |= len('\n'.join(dict.fromkeys(ocr))) > 10000
                 result['ocr'] = '\n'.join(dict.fromkeys(ocr))[:10000]
                 if on_progress:
                     decision = on_progress(result)
@@ -128,7 +139,9 @@ class MediaInspector:
             except Exception:
                 result['incomplete'] = True
         result['ocr'] = '\n'.join(dict.fromkeys(ocr))[:10000]
-        result['qr'] = list(dict.fromkeys(result['qr']))[:12]
+        unique_qr = list(dict.fromkeys(result['qr']))
+        result['incomplete'] |= len(unique_qr) > 12
+        result['qr'] = unique_qr[:12]
         # Up to eight source images, three sampled animation frames each.
         # Unsampled animation frames and source-image overflow are incomplete;
         # the owner's strict classifier blocks these, never calls them clean.
