@@ -197,9 +197,12 @@ class EvidenceTests(unittest.TestCase):
             sample = {**self.media, 'text': text}
             self.assertEqual('review', corroborate({**self.result, 'evidence': [text]}, sample)['verdict'])
 
-    def test_quotes_questions_hallucinated_evidence_and_low_confidence(self):
-        for changed in [{'quote_or_question': True}, {'evidence': ['不存在的原文']}, {'confidence': 0.2}, {'confidence': float('nan')}]:
+    def test_hallucinated_evidence_and_low_confidence(self):
+        for changed in [{'evidence': ['不存在的原文']}, {'confidence': 0.2}, {'confidence': float('nan')}]:
             self.assertEqual('review', corroborate({**self.result, **changed}, self.media)['verdict'])
+
+    def test_strict_ad_content_cannot_be_exempted_by_a_quote_label(self):
+        self.assertEqual('ad', corroborate({**self.result, 'quote_or_question': True}, self.media)['verdict'])
 
     def test_incomplete_image_cannot_supply_only_evidence(self):
         sample = {**self.media, 'text': '', 'ocr': self.media['text'], 'incomplete': True}
