@@ -29,11 +29,16 @@ class Store:
           group_id INTEGER,message_id TEXT,user_id INTEGER,state TEXT,strike INTEGER,
           duration INTEGER,requested_until INTEGER,created_at INTEGER,detail TEXT,
           PRIMARY KEY(group_id,message_id));
+        CREATE TABLE IF NOT EXISTS recalls(
+          group_id INTEGER,message_id TEXT,user_id INTEGER,state TEXT,
+          created_at INTEGER,detail TEXT,
+          PRIMARY KEY(group_id,message_id));
         """)
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO meta VALUES('activated_at',?)",
                             (str(int(activated_at if activated_at is not None else time.time())),))
             self.db.execute("UPDATE inbox SET state='new' WHERE state='processing'")
+            self.db.execute("UPDATE recalls SET state='unknown' WHERE state='planned'")
         self.activated_at = int(self.db.execute("SELECT value FROM meta WHERE key='activated_at'").fetchone()[0])
 
     def put(self, event, allowed_group, self_id):
@@ -83,8 +88,26 @@ class Store:
                 return False
             self.db.execute("UPDATE actions SET state='applied' WHERE group_id=? AND message_id=?", (plan['group_id'], plan['message_id']))
             self.db.execute("INSERT INTO strikes VALUES(?,?,?,?,?,?,?) ON CONFLICT(group_id,user_id) DO UPDATE SET count=excluded.count,last_at=excluded.last_at,last_event_time=excluded.last_event_time,muted_until=excluded.muted_until,permanent=excluded.permanent",
-                (plan['group_id'], plan['user_id'], plan['strike'], now, event_time, actual_until, int(plan['strike'] >= 2)))
+                (plan['group_id'], plan['user_id'], plan['strike'], now, event_time, actual_until,
+                 int(plan['duration'] >= LONG_BAN_SECONDS)))
             return True
+
+    def claim_recall(self, event, now):
+        with self.lock, self.db:
+            inserted = self.db.execute("INSERT OR IGNORE INTO recalls VALUES(?,?,?,?,?,?)",
+                (event['group_id'], str(event['message_id']), event['user_id'], 'planned', now, ''))
+            return inserted.rowcount == 1
+
+    def finish_recall(self, event, state, detail=''):
+        with self.lock, self.db:
+            self.db.execute("UPDATE recalls SET state=?,detail=? WHERE group_id=? AND message_id=?",
+                (state, detail, event['group_id'], str(event['message_id'])))
+
+    def recall_state(self, event):
+        with self.lock:
+            row = self.db.execute("SELECT state FROM recalls WHERE group_id=? AND message_id=?",
+                (event['group_id'], str(event['message_id']))).fetchone()
+            return row['state'] if row else None
 
     def mark_action(self, plan, state):
         with self.lock, self.db:
@@ -116,6 +139,9 @@ class Store:
                 'applied': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='applied'").fetchone()[0],
                 'unconfirmed': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='planned'").fetchone()[0],
                 'permanent': self.db.execute("SELECT COUNT(*) FROM strikes WHERE permanent=1").fetchone()[0],
+                'recalled': self.db.execute("SELECT COUNT(*) FROM recalls WHERE state='applied'").fetchone()[0],
+                'recall_failed': self.db.execute("SELECT COUNT(*) FROM recalls WHERE state='failed'").fetchone()[0],
+                'recall_unknown': self.db.execute("SELECT COUNT(*) FROM recalls WHERE state IN ('planned','unknown')").fetchone()[0],
             }
 
 
@@ -145,10 +171,23 @@ class Moderator:
             return 'privileged'
         if decision.get('verdict') != 'ad':
             return decision.get('verdict', 'review')
+        # Recall each detected message, including a queued burst from a member
+        # already muted. An uncertain recall is never blindly replayed.
+        if self.store.claim_recall(event, now):
+            try:
+                self.api('delete_msg', {'message_id': event['message_id']})
+                self.store.finish_recall(event, 'applied')
+            except RuntimeError as error:
+                self.store.finish_recall(event, 'failed', type(error).__name__)
+            except Exception as error:
+                self.store.finish_recall(event, 'unknown', type(error).__name__)
         state = self.store.member(self.group_id, event['user_id'])
-        if state and (int(event['time']) <= state['last_at'] + 2 or int(target.get('shut_up_timestamp', 0)) > now):
+        if state and state['permanent'] and (int(event['time']) <= state['last_at'] + 2 or int(target.get('shut_up_timestamp', 0)) > now):
             return 'same_incident'
-        duration = LONG_BAN_SECONDS if state and state['count'] >= 1 else 3600
+        duration = LONG_BAN_SECONDS
+        target = self.roles(event['user_id'])
+        if target['role'] in PRIVILEGED:
+            return 'privileged'
         plan, created = self.store.plan(event, duration, decision, now)
         if not created:
             return plan['state']
@@ -157,7 +196,9 @@ class Moderator:
             self.api('set_group_ban', {'group_id': self.group_id, 'user_id': event['user_id'], 'duration': duration})
         except Exception:
             pass
-        return self.reconcile(plan, int(event['time']))
+        outcome = self.reconcile(plan, int(event['time']))
+        recalled = self.store.recall_state(event)
+        return 'muted_recall_' + recalled if outcome == 'applied' and recalled != 'applied' else outcome
 
     def reconcile(self, plan, event_time):
         target = self.roles(plan['user_id'])

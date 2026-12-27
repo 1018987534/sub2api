@@ -5,9 +5,9 @@
   "model_url": "http://127.0.0.1:11434",
   "model": "qwen3-vl:2b-instruct",
   "state_path": "/data/state.db",
-  "first_mute_seconds": 3600,
+  "first_mute_seconds": 2592000,
   "repeat_mute_seconds": 2592000,
-  "confidence": 0.95,
+  "confidence": 0.55,
   "health_port": 17101,
   "mode": "enforce",
   "self_domains": [

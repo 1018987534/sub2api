@@ -127,18 +127,18 @@ class Service:
                         outcome = 'privileged'
                     elif int(time.time()) - int(event['time']) > 600:
                         outcome = 'stale'
-                    elif self.store.member(self.group, event['user_id']) and int(member.get('shut_up_timestamp', 0)) > int(time.time()):
-                        outcome = 'same_incident'
+                    elif int(event['time']) < int(self.config.get('policy_effective_at', 0)):
+                        outcome = 'before_policy_change'
                     else:
                         decision = self.detector.evaluate(self.media.inspect(event))
-                        self.last_classification = {k: v for k, v in decision.items() if k != 'evidence'}
+                        self.last_classification = {k: v for k, v in decision.items() if k not in ('evidence', 'visual_evidence')}
                         outcome = (self.moderator.apply(event, decision) if self.config.get('mode') == 'enforce' else decision['verdict'])
                         log('classified', outcome=outcome, verdict=decision['verdict'], reason=decision['reason'],
-                            model_duration_ms=decision.get('model_duration_ms'))
+                            recall=self.store.recall_state(event), model_duration_ms=decision.get('model_duration_ms'))
                 except Exception as error:
                     self.last_error = type(error).__name__
                     log('message_review_required', error=self.last_error)
-                self.store.finish(self.group, event['message_id'], 'review' if outcome in ('review', 'unconfirmed') else 'done')
+                self.store.finish(self.group, event['message_id'], 'review' if outcome in ('review', 'unconfirmed') or outcome.startswith('muted_recall_') else 'done')
             except Exception as error:
                 self.last_error = type(error).__name__
                 log('worker_error', error=self.last_error)
@@ -146,6 +146,8 @@ class Service:
 
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
+                'policy': 'suspected-ad-sexual-recall-permanent-v2', 'confidence': self.config.get('confidence', 0.55),
+                'policy_effective_at': self.config.get('policy_effective_at', 0),
                 'group_id': self.group, 'self_id': self.self_id, 'connected': self.connected, 'model_ready': self.model_ready,
                 'last_frame': self.last_frame, 'last_classification': self.last_classification,
                 'last_error': self.last_error, **self.store.status()}

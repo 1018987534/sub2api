@@ -2,8 +2,8 @@ import os
 import tempfile
 import unittest
 from core import Store, Moderator, LONG_BAN_SECONDS
-from classifier import corroborate
-from media import allowed_media_url
+from classifier import corroborate, Detector
+from media import allowed_media_url, MediaInspector
 from unittest.mock import patch
 
 
@@ -14,10 +14,17 @@ class FakeQQ:
         self.own_role = 'admin'
         self.until = 0
         self.bans = []
+        self.deletes = []
+        self.recall_error = None
         self.fail_after_apply = False
         self.fail_before_apply = False
 
     def __call__(self, action, params):
+        if action == 'delete_msg':
+            self.deletes.append(params['message_id'])
+            if self.recall_error:
+                raise self.recall_error
+            return None
         if action == 'get_group_member_info':
             return {'role': self.own_role if params['user_id'] == 99 else self.role,
                     'shut_up_timestamp': 0 if params['user_id'] == 99 else self.until}
@@ -48,10 +55,12 @@ class ModerationTests(unittest.TestCase):
         self.store.db.close()
         self.directory.cleanup()
 
-    def test_first_one_hour_then_repeat_long_and_persistent(self):
+    def test_first_recalled_and_permanent_then_repeat_persistent(self):
         self.assertEqual('applied', self.guard.apply(self.event, self.ad))
-        self.assertEqual(3600, self.qq.bans[0]['duration'])
-        self.now[0] += 3601
+        self.assertEqual(LONG_BAN_SECONDS, self.qq.bans[0]['duration'])
+        self.assertEqual([-876], self.qq.deletes)
+        self.assertEqual(1, self.store.member(123, 7)['permanent'])
+        self.now[0] += LONG_BAN_SECONDS + 1
         self.qq.until = 0
         event = {**self.event, 'message_id': -875, 'time': self.now[0]}
         self.assertEqual('applied', self.guard.apply(event, self.ad))
@@ -71,6 +80,7 @@ class ModerationTests(unittest.TestCase):
         self.assertEqual('same_incident', self.guard.apply(burst, self.ad))
         self.assertEqual(1, len(self.qq.bans))
         self.assertEqual(1, self.store.member(123, 7)['count'])
+        self.assertEqual([-876, 234], self.qq.deletes)
 
     def test_group_owner_admin_and_self_exempt(self):
         for role in ['owner', 'admin']:
@@ -78,6 +88,7 @@ class ModerationTests(unittest.TestCase):
             self.assertEqual('privileged', self.guard.apply(self.event, self.ad))
         self.assertEqual('out_of_scope', self.guard.apply({**self.event, 'user_id': 99}, self.ad))
         self.assertFalse(self.qq.bans)
+        self.assertFalse(self.qq.deletes)
 
     def test_bot_permission_and_unknown_role_fail_closed(self):
         self.qq.own_role = 'member'
@@ -111,28 +122,54 @@ class ModerationTests(unittest.TestCase):
         self.assertEqual(1, len(self.qq.bans))
         self.assertIsNone(self.store.member(123, 7))
 
+    def test_recall_failure_does_not_skip_permanent_mute(self):
+        self.qq.recall_error = RuntimeError('onebot_delete_msg_retcode_1')
+        self.assertEqual('muted_recall_failed', self.guard.apply(self.event, self.ad))
+        self.assertEqual(1, self.store.member(123, 7)['permanent'])
+        self.assertEqual(1, self.store.status()['recall_failed'])
+        self.assertEqual('same_incident', self.guard.apply(self.event, self.ad))
+        self.assertEqual(1, len(self.qq.deletes))
+
+    def test_unknown_recall_never_replayed_after_restart(self):
+        self.qq.recall_error = TimeoutError()
+        self.assertEqual('muted_recall_unknown', self.guard.apply(self.event, self.ad))
+        self.store.db.close()
+        self.store = Store(self.path)
+        self.guard.store = self.store
+        self.assertEqual('same_incident', self.guard.apply(self.event, self.ad))
+        self.assertEqual(1, len(self.qq.deletes))
+        self.assertEqual(1, len(self.qq.bans))
+        self.assertEqual(1, self.store.status()['recall_unknown'])
+
+    def test_recall_is_attempted_before_mute(self):
+        calls = []
+        original = self.guard.api
+        def api(action, params):
+            calls.append(action)
+            return original(action, params)
+        self.guard.api = api
+        self.guard.apply(self.event, self.ad)
+        self.assertLess(calls.index('delete_msg'), calls.index('set_group_ban'))
+
     def make_permanent(self):
         self.guard.apply(self.event, self.ad)
-        self.now[0] += 3601
-        self.qq.until = 0
-        self.guard.apply({**self.event, 'message_id': 789, 'time': self.now[0]}, self.ad)
 
     def test_renew_long_ban_and_respect_manual_unmute(self):
         self.make_permanent()
         self.now[0] = self.qq.until - 300
         self.guard.renew()
-        self.assertEqual(3, len(self.qq.bans))
+        self.assertEqual(2, len(self.qq.bans))
         self.assertEqual(LONG_BAN_SECONDS, self.qq.bans[-1]['duration'])
         self.qq.until = 0
         self.guard.renew()
-        self.assertEqual(3, len(self.qq.bans))
+        self.assertEqual(2, len(self.qq.bans))
         self.assertEqual(0, self.store.member(123, 7)['permanent'])
 
     def test_promotion_cancels_renewal(self):
         self.make_permanent()
         self.qq.role = 'admin'
         self.guard.renew()
-        self.assertEqual(2, len(self.qq.bans))
+        self.assertEqual(1, len(self.qq.bans))
         self.assertEqual(0, self.store.member(123, 7)['permanent'])
 
     def test_durable_inbox_scoped_and_deduplicated(self):
@@ -161,7 +198,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual('review', corroborate({**self.result, 'evidence': [text]}, sample)['verdict'])
 
     def test_quotes_questions_hallucinated_evidence_and_low_confidence(self):
-        for changed in [{'quote_or_question': True}, {'evidence': ['不存在的原文']}, {'confidence': 0.8}, {'confidence': float('nan')}]:
+        for changed in [{'quote_or_question': True}, {'evidence': ['不存在的原文']}, {'confidence': 0.2}, {'confidence': float('nan')}]:
             self.assertEqual('review', corroborate({**self.result, **changed}, self.media)['verdict'])
 
     def test_incomplete_image_cannot_supply_only_evidence(self):
@@ -180,6 +217,57 @@ class EvidenceTests(unittest.TestCase):
         with patch('socket.getaddrinfo', return_value=addresses):
             with self.assertRaises(ValueError):
                 allowed_media_url('https://gchat.qpic.cn/image')
+
+    def test_suspected_promotion_without_contact_or_price_is_enforced(self):
+        sample = {**self.media, 'text': '限时特价 免费试用'}
+        result = {**self.result, 'is_ad': False, 'suspected_ad': True,
+                  'confidence': 0.6, 'evidence': ['限时特价']}
+        self.assertEqual('ad', corroborate(result, sample)['verdict'])
+
+    def test_sexual_text_without_any_commercial_or_contact_evidence(self):
+        result = {**self.result, 'is_ad': False, 'is_sexual': True,
+                  'intent': 'adult', 'confidence': 0.8, 'evidence': ['裸聊']}
+        self.assertEqual('ad', corroborate(result, {**self.media, 'text': '裸聊'})['verdict'])
+
+    def test_visual_only_ad_and_sexual_paths_do_not_require_ocr(self):
+        sample = {'text': '', 'ocr': '', 'qr': [], 'images': ['synthetic-placeholder'], 'incomplete': False}
+        for sexual in (False, True):
+            result = {**self.result, 'is_ad': not sexual, 'is_sexual': sexual,
+                      'evidence': [], 'visual_evidence': '合成视觉审核结果占位，不是真实色情图片',
+                      'intent': 'adult' if sexual else 'sale'}
+            self.assertEqual('ad', corroborate(result, sample)['verdict'])
+            self.assertEqual('review', corroborate(result, {**sample, 'images': []})['verdict'])
+
+    def test_invalid_new_flags_and_out_of_range_confidence_not_enforced(self):
+        for changed in [{'is_sexual': 'true'}, {'suspected_ad': 1},
+                        {'visual_evidence': ['bad']}, {'confidence': 1.1}]:
+            self.assertEqual('review', corroborate({**self.result, **changed}, self.media)['verdict'])
+
+    def test_fifth_image_is_still_classified_and_hit_returns_immediately(self):
+        detector = Detector({})
+        seen = []
+        def evaluate(sample):
+            seen.extend(sample['images'])
+            return {'verdict': 'ad' if sample['images'] == ['hit'] else 'clean', 'reason': 'mock'}
+        detector._evaluate_one = evaluate
+        result = detector.evaluate({'images': ['a', 'b', 'c', 'd', 'hit', 'unused']})
+        self.assertEqual('ad', result['verdict'])
+        self.assertEqual(4, result['image_index'])
+        self.assertEqual(['a', 'b', 'c', 'd', 'hit'], seen)
+
+    def test_unsupported_or_unreadable_is_review_not_automatic_punishment(self):
+        detector = Detector({})
+        detector._evaluate_one = lambda media: {'verdict': 'clean', 'reason': 'mock'}
+        self.assertEqual('review', detector.evaluate({'images': [], 'incomplete': True})['verdict'])
+
+    def test_media_no_longer_silently_discards_frames_after_first_four(self):
+        inspector = object.__new__(MediaInspector)
+        inspector.image = lambda content: {'ocr': [], 'qr': [], 'images': ['frame'] * 3}
+        event = {'message': [{'type': 'image', 'data': {'url': 'https://gchat.qpic.cn/test'}}] * 8}
+        with patch('media.download', return_value=b'synthetic'):
+            result = inspector.inspect(event)
+        self.assertEqual(24, len(result['images']))
+        self.assertFalse(result['incomplete'])
 
 
 if __name__ == '__main__':

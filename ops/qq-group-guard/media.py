@@ -83,11 +83,12 @@ class MediaInspector:
         import zxingcpp
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = 24_000_000
-        result = {'ocr': [], 'qr': [], 'images': []}
+        result = {'ocr': [], 'qr': [], 'images': [], 'incomplete': False}
         with Image.open(io.BytesIO(content)) as opened:
             if opened.width * opened.height > 24_000_000:
                 raise ValueError('image_pixel_limit')
             frames = sorted(set([0, max(0, getattr(opened, 'n_frames', 1) // 2), max(0, getattr(opened, 'n_frames', 1) - 1)]))[:3]
+            result['incomplete'] = getattr(opened, 'n_frames', 1) > len(frames)
             for frame in frames:
                 opened.seek(frame)
                 image = opened.convert('RGB')
@@ -117,9 +118,12 @@ class MediaInspector:
                 ocr.extend(extracted['ocr'])
                 result['qr'].extend(extracted['qr'])
                 result['images'].extend(extracted['images'])
+                result['incomplete'] |= extracted.get('incomplete', False)
             except Exception:
                 result['incomplete'] = True
         result['ocr'] = '\n'.join(dict.fromkeys(ocr))[:10000]
         result['qr'] = list(dict.fromkeys(result['qr']))[:12]
-        result['images'] = result['images'][:4]
+        # Up to eight source images, three sampled animation frames each.
+        # Unsampled animation frames and source-image overflow remain review,
+        # never a claim that the whole message was inspected and clean.
         return result
