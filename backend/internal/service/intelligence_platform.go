@@ -17,7 +17,9 @@ import (
 	"github.com/google/uuid"
 )
 
-const IntelligenceRequestHeader = "X-Sub2API-Intelligence-Request"
+// The public edge strips X-Sub2API-* ingress identity headers. This receipt
+// is untrusted input; normal Key auth and the one-use Redis binding validate it.
+const IntelligenceRequestHeader = "X-Intelligence-Request"
 
 // This short-lived routing receipt contains no credentials. The normal API
 // key middleware must authenticate every HTTP request before it can be used.

@@ -151,6 +151,15 @@ func TestIntelligencePlatformNormalHandlersRecordEveryConfiguredAdminKey(t *test
 				keys[secret] = &service.APIKey{ID: id, UserID: 1, User: user, GroupID: &group.ID, Group: group, Status: service.StatusActive, Key: secret}
 			}
 			router := gin.New()
+			// Match the deployed edge's trust boundary before normal API auth.
+			router.Use(func(c *gin.Context) {
+				for name := range c.Request.Header {
+					if strings.HasPrefix(strings.ToLower(name), "x-sub2api-") {
+						c.Request.Header.Del(name)
+					}
+				}
+				c.Next()
+			})
 			router.Use(middleware.ClientRequestID())
 			router.Use(func(c *gin.Context) {
 				key := keys[strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")]

@@ -95,6 +95,7 @@ test("preserves the body, authentication, cookies and redirect, overwrites spoof
       "CF-Connecting-IP": "203.0.113.20", "X-Forwarded-For": "203.0.113.99",
       "X-Real-IP": "203.0.113.99", "X-Sub2API-Origin-Auth": "fake",
       "X-Sub2API-Client-IP": "203.0.113.99", "X-Sub2API-Node-ID": "fake",
+      "X-Intelligence-Request": "one-use-untrusted-receipt",
     },
   }), env);
   // Consume in the fetch stub in production; a clone held by the test may be inspected here.
@@ -108,6 +109,7 @@ test("preserves the body, authentication, cookies and redirect, overwrites spoof
   assert.equal(calls[0].headers.get("x-real-ip"), "203.0.113.20");
   assert.equal(calls[0].headers.get("x-forwarded-for"), null);
   assert.equal(calls[0].headers.get("x-sub2api-node-id"), null);
+  assert.equal(calls[0].headers.get("x-intelligence-request"), "one-use-untrusted-receipt");
   assert.equal(calls[0].redirect, "manual");
   assert.equal(resp.headers.get("location"), "/admin");
   assert.equal(resp.headers.get("set-cookie"), "auth=fixture; Secure");

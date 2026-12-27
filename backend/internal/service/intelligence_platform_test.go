@@ -215,6 +215,36 @@ func TestIntelligencePlatformUnconfirmedAnswerCannotAffectAccount(t *testing.T) 
 	require.Equal(t, "fixed_account_admission_rejected", writer.platformFailure.code)
 }
 
+func TestIntelligencePlatformUnconfirmedRoundStaysError(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"21"}]}]}`)
+			}))
+			defer server.Close()
+			c := intelligence.DefaultConfig(79)
+			c.APIKeyID, c.UpdatedBy = 1381, 1
+			probe := &intelligence.HTTPProbe{Endpoint: server.URL, Resolve: func(context.Context, intelligence.Config) (string, error) { return "configured-platform-key", nil }}
+			ctx, cancel := context.WithTimeout(WithIntelligencePlatformRequests(context.Background(), c, probe, ""), time.Minute)
+			defer cancel()
+			svc := &OpenAIGatewayService{cache: &intelligenceReceiptCache{}}
+			result := svc.runIntelligenceFixedAccount(ctx, cancel, &Account{ID: 7}, c, func(context.Context) (intelligence.DubiasScorer, error) {
+				return fixedFingerprintScorer{"normal"}, nil
+			}, &intelligence.DubiasSelection{Source: "scheduler"})
+			require.Equal(t, 1, calls, "unconfirmed calls must not repeat billed requests")
+			require.Equal(t, "error", result.Status)
+			require.Len(t, result.Fingerprint.Samples, 1)
+			require.Equal(t, "fixed_account_admission_rejected", result.Fingerprint.Samples[0].ErrorCode)
+			require.Equal(t, "platform_unconfirmed", result.Fingerprint.Samples[0].StopReason)
+			require.False(t, failedIntelligenceSample(result, 7), "serialized diagnostics must not punish the account")
+		})
+	}
+}
+
 func TestIntelligencePlatformIsRequiredForProductionRunners(t *testing.T) {
 	c := intelligence.DefaultConfig(79)
 	svc := &OpenAIGatewayService{}
