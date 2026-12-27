@@ -37,6 +37,13 @@ class ModelWatchTests(unittest.TestCase):
         w['plaza']['models']=[{'id':'public-model','tiers':[{'input':1}]}]
         self.assertEqual(model_watch.compare(d,w)['counts']['missing_models'],0)
 
+    def test_display_identity_is_case_insensitive_but_missing_sku_stays_exact(self):
+        d,w=fixture();d['usage'][0]['model']='DeepSeek-New'
+        w['plaza']['models']=[{'id':'deepseek-new','tiers':[{}]}]
+        self.assertEqual(model_watch.compare(d,w)['counts']['missing_models'],0)
+        w['plaza']['models']=[]
+        self.assertEqual(model_watch.compare(d,w)['missing_successful_models'][0]['model'],'DeepSeek-New')
+
     def test_group_only_offer_does_not_cover_other_group(self):
         d,w=fixture();w['plaza']['models']=[{'id':'new-model','group_only':True,'group_offers':[{'group_id':9,'unit':'tokens','tiers':[{}]}]}]
         self.assertEqual(model_watch.compare(d,w)['missing_successful_models'][0]['reason'],'group_offer_missing')

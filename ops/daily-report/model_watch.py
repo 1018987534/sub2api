@@ -17,7 +17,7 @@ def visible_ids(models, group_id=None):
                       offer.get('unit') in ('requests', 'pages', 'characters', 'seconds', 'images'))
                      for offer in model.get('group_offers', []))
         if standard or offers:
-            visible.add(model['id'])
+            visible.add(model['id'].lower())
     return visible
 
 
@@ -38,7 +38,9 @@ def compare(current, watch, suppliers=None):
     if not isinstance(models, list) or any(not isinstance(m.get('id'), str) for m in models):
         result['reason'] = 'MODEL_PLAZA_SCHEMA_INVALID'
         return result
-    by_group = {}; present = {m['id'] for m in models}; all_visible = visible_ids(models)
+    # The display service keys IDs case-insensitively. Historical/billing SKUs
+    # and reported names remain exact; only display membership uses this key.
+    by_group = {}; present = {m['id'].lower() for m in models}; all_visible = visible_ids(models)
     groups = {g['id']: g.get('name', str(g['id'])) for g in current.get('groups', [])}
     accounts = {a['id']: a for a in current.get('accounts', [])}
     grouped = {}; success = 0; excluded = 0
@@ -58,15 +60,15 @@ def compare(current, watch, suppliers=None):
             continue
         success += 1; gid = row.get('group_id')
         shown = by_group.setdefault(gid, visible_ids(models, gid))
-        if name in shown:
+        if name.lower() in shown:
             continue
         account = accounts.get(row.get('account_id'), {})
         supplier = suppliers.get(account.get('base_origin'), '归属未核实')
         key = (name, supplier)
         item = grouped.setdefault(key, {'model': name, 'supplier': supplier,
             'successful_requests': 0, 'groups': Counter(), 'sample_usage_ids': [],
-            'reason': 'model_absent' if name not in present else
-                'no_rendered_price_row' if name not in all_visible else 'group_offer_missing'})
+            'reason': 'model_absent' if name.lower() not in present else
+                'no_rendered_price_row' if name.lower() not in all_visible else 'group_offer_missing'})
         item['successful_requests'] += 1; item['groups'][groups.get(gid, str(gid))] += 1
         if len(item['sample_usage_ids']) < 2:
             item['sample_usage_ids'].append(row['id'])

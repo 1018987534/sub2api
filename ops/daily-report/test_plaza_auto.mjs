@@ -59,6 +59,28 @@ test('real executor writes only display endpoint, verifies public, rerun no-op',
  const f=fakeApi(),watch={directories:[{models:[{id:'deepseek-new'}]}]};let r=await syncDetected(f.api,{watch,execute:true});assert.equal(r.applied.length,1);assert.equal(r.billing_unchanged,true);assert.deepEqual(r.missing_after,[]);
  r=await syncDetected(f.api,{watch,execute:true});assert.equal(r.applied.length,0);assert.equal(f.writes.length,1);
 });
+test('canonical existing display keeps offers and is not recreated for a case variant',async()=>{
+ const f=fakeApi(),canonical='deepseek-v4.1-flash-1017';
+ const offers=[{group_id:128,group_name:'DeepSeek',unit:'tokens',tiers:[{min_tokens:0,max_tokens:0,input:1,output:4}],time_pricing:{timezone:'Asia/Shanghai',periods:[]}}];
+ await f.api('POST','/admin/custom-model-plaza',{...prior,id:canonical,group_offers:offers});f.writes.length=0;
+ const r=await syncDetected(f.api,{watch:{directories:[{models:[{id:'DeepSeek-V4.1-Flash-1017'}]}]},execute:true});
+ assert.equal(r.applied.length,0);assert.equal(f.writes.length,0);assert.deepEqual(r.missing_after,[]);
+ assert.deepEqual((await f.api('GET','/admin/custom-model-plaza'))[0].group_offers,offers);
+});
+test('case variant cannot reveal a manually hidden canonical model',async()=>{
+ const f=fakeApi();await f.api('POST','/admin/custom-model-plaza',{...prior,id:'deepseek-new',hidden:true});f.writes.length=0;
+ const r=await syncDetected(f.api,{watch:{directories:[{models:[{id:'DeepSeek-New'}]}]},execute:true});
+ assert.equal(r.plan[0].status,'preserved_hidden');assert.equal(f.writes.length,0);
+});
+test('extending a case variant writes the canonical ID and preserves prior offers',async()=>{
+ const f=fakeApi(),offers=[{group_id:9,group_name:'Original',unit:'tokens',tiers:[{input:33}]}];
+ await f.api('POST','/admin/custom-model-plaza',{...prior,id:'deepseek-new',group_offers:offers});f.writes.length=0;
+ const groups=[{...group,model_pricing:[{models:['DeepSeek-New'],input_price:.000002,output_price:.000008}]}];
+ const api=async(m,p,b)=>p==='/admin/groups/all'?structuredClone(groups):f.api(m,p,b);
+ const r=await syncDetected(api,{watch:{directories:[{models:[{id:'DeepSeek-New'}]}]},execute:true});
+ assert.equal(r.applied.length,1);assert.equal(f.writes[0].method,'PUT');assert.equal(f.writes[0].body.id,'deepseek-new');
+ assert.deepEqual(f.writes[0].body.group_offers[0],offers[0]);assert.equal(r.billing_unchanged,true);assert.deepEqual(r.missing_after,[]);
+});
 test('dry run has reviewable plan and no writes',async()=>{
  const f=fakeApi();const r=await syncDetected(f.api,{watch:{directories:[{models:[{id:'never-called'}]}]},execute:false});assert.equal(r.plan.length,1);assert.equal(f.writes.length,0);
 });

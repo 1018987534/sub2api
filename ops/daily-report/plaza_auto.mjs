@@ -8,6 +8,9 @@ import {resolve,join} from 'node:path';
 import {homedir} from 'node:os';
 import {http} from './upstream.mjs';
 const copy=x=>JSON.parse(JSON.stringify(x));
+// The display service stores one settings key per case-insensitive model ID.
+// Keep billing SKU matching exact, and use this key only for display identity.
+const displayKey=id=>String(id).toLowerCase();
 const rateFields={input:'input_price',output:'output_price',cache_read:'cache_read_price',cache_write:'cache_write_price',cache_write_1h:'cache_write_1h_price',cache_write_12h:'cache_write_12h_price'};
 const perMillion=x=>x==null?null:Number((Number(x)*1e6).toFixed(10));
 const internal=/上游|供应商|供應商|内部|內部|账单|帳單|模型映射|\bupstream\b|\bsupplier\b|https?:\/\/|(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}(?:\b|\/)/i;
@@ -72,7 +75,7 @@ export function planModel(prior,model,groups,channels,{unhideDiscovered=false,so
  }
  const needsGeneric=Boolean(prior?.group_only&&model.reasons.includes('usage'));
  if(prior&&!prior.hidden&&!changed&&!needsGeneric)return {id:model.id,status:'already_present',issues};
- const config={id:model.id,family:prior?.family??familyOf(model.id),hidden:false,group_offers:offers};
+ const config={id:prior?.id??model.id,family:prior?.family??familyOf(model.id),hidden:false,group_offers:offers};
  // A formerly group-only row needs a generic unknown/default row for other applicable groups.
  if(prior?.group_only&&model.reasons.includes('usage'))config.group_only=false;
  assertCustomerOffers(offers);
@@ -84,13 +87,13 @@ export async function syncDetected(api,{current={},watch={},execute=false,unhide
  const groups=await api('GET','/admin/groups/all'),channelsRaw=await api('GET','/admin/channels?page=1&page_size=100');
  const channels=channelItems(channelsRaw);assert.ok(Array.isArray(groups),'GROUP_LIST_SCHEMA');
  const result={version:1,run_id:runId,started_at:new Date().toISOString(),execute,before,public_before:publicBefore,candidates:candidateModels(current,watch),plan:[],applied:[],issues:[],billing_unchanged:false};
- for(const model of result.candidates)try{const item=planModel(before.find(x=>x.id===model.id),model,groups,channels,{unhideDiscovered,sources});result.plan.push(item);result.issues.push(...(item.issues??[]).map(issue=>({id:model.id,...issue})));}catch(e){result.issues.push({id:model.id,reason:e.message});}
+ for(const model of result.candidates)try{const item=planModel(before.find(x=>displayKey(x.id)===displayKey(model.id)),model,groups,channels,{unhideDiscovered,sources});result.plan.push(item);result.issues.push(...(item.issues??[]).map(issue=>({id:model.id,...issue})));}catch(e){result.issues.push({id:model.id,reason:e.message});}
  checkpoint(result);if(!execute)return result;
  for(const planned of result.plan){
   if(!planned.config)continue;
   // Concurrent changes are re-read by the existing per-ID executor; omission keeps user fields.
   try{
-   const latest=await api('GET','/admin/custom-model-plaza');const now=latest.find(x=>x.id===planned.id),old=before.find(x=>x.id===planned.id);
+   const latest=await api('GET','/admin/custom-model-plaza');const now=latest.find(x=>displayKey(x.id)===displayKey(planned.id)),old=before.find(x=>displayKey(x.id)===displayKey(planned.id));
    assert.deepEqual(now,old,'CONCURRENT_DISPLAY_CHANGE_REVIEW_REQUIRED');
    const saved=await upsertPlaza(api,planned.config,true,x=>{result.pending={id:planned.id,...x};checkpoint(result);});
    result.applied.push({id:planned.id,method:saved.method,before:saved.before,config:saved.config,admin:saved.admin,public:saved.public});
@@ -101,12 +104,12 @@ export async function syncDetected(api,{current={},watch={},execute=false,unhide
   }
  }
  const after=await api('GET','/admin/custom-model-plaza'),publicAfter=await api('GET','/custom-model-plaza');
- const changed=new Set(result.applied.map(x=>x.id));
- assert.deepEqual(after.filter(x=>!changed.has(x.id)),before.filter(x=>!changed.has(x.id)),'UNRELATED_DISPLAY_CHANGED');
+ const changed=new Set(result.applied.map(x=>displayKey(x.id)));
+ assert.deepEqual(after.filter(x=>!changed.has(displayKey(x.id))),before.filter(x=>!changed.has(displayKey(x.id))),'UNRELATED_DISPLAY_CHANGED');
  assert.deepEqual(await api('GET','/admin/groups/all'),groups,'BILLING_GROUP_CONFIG_CHANGED');
  assert.deepEqual(await api('GET','/admin/channels?page=1&page_size=100'),channelsRaw,'BILLING_CHANNEL_CONFIG_CHANGED');
  result.billing_unchanged=true;result.public_after=publicAfter;result.public_before_count=publicBefore.length;result.public_after_count=publicAfter.length;
- result.missing_after=result.candidates.filter(x=>!publicAfter.some(m=>m.id===x.id)).map(x=>x.id);
+ result.missing_after=result.candidates.filter(x=>!publicAfter.some(m=>displayKey(m.id)===displayKey(x.id))).map(x=>x.id);
  result.finished_at=new Date().toISOString();checkpoint(result);return result;
 }
 
