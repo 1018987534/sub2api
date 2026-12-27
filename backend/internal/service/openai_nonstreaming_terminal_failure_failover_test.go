@@ -295,7 +295,10 @@ func TestNonStreamingSSEToJSON_DeterministicClientErrorAfterCompactKeepaliveComm
 	body := rec.Body.String()
 	require.Contains(t, body, "event: response.failed")
 	require.Contains(t, body, `"code":"invalid_prompt"`)
-	require.Contains(t, body, "json_object")
+	require.Contains(t, streamErr.Message, "text.format", "internal diagnostics retain the full request-specific message")
+	require.Contains(t, body, "The service could not complete this request")
+	require.NotContains(t, body, "text.format", "customer output must not expose domain-like source strings")
+	require.NotContains(t, body, "json_object")
 }
 
 func TestIsOpenAIStreamDeterministicClientError_GuardsProviderAndTransientErrors(t *testing.T) {
