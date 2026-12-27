@@ -200,7 +200,7 @@ class Service:
                 timing['since_received_to_' + operation.removesuffix('_at_ms') + '_ms'] = max(0, at_ms - received_ms)
         log('classified', outcome=outcome, verdict=decision['verdict'], reason=decision['reason'],
             recall=self.store.recall_state(event), model_duration_ms=decision.get('model_duration_ms'),
-            modality=decision.get('modality'), visual_preview=decision.get('visual_preview', False),
+            modality=decision.get('modality'), cache_hit=decision.get('cache_hit', False),
             message_ref=hashlib.sha256(str(event['message_id']).encode()).hexdigest()[:12],
             processing_ms=round((time.monotonic() - started) * 1000),
             moderation_ms=round((time.monotonic() - moderation_started) * 1000),

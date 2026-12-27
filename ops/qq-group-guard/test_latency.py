@@ -1,5 +1,6 @@
 """Latency and isolation tests. No network or real QQ mutations."""
 import json
+import io
 import os
 import sqlite3
 import tempfile
@@ -40,33 +41,16 @@ class FastEvidenceTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(quick_decision({'text': text}))
 
-    def test_preview_non_hit_always_runs_original_image(self):
+    def test_pure_image_skips_blank_text_request_and_keeps_original(self):
         detector = Detector({})
         seen = []
         def evaluate(media):
             seen.extend(media['images'])
             return {'verdict': 'ad' if media['images'] == ['original'] else 'clean', 'reason': 'fixture'}
         detector._evaluate_one = evaluate
-        with patch('classifier.compact_image', return_value='preview'):
-            decision = detector.evaluate({'images': ['original']})
+        decision = detector.evaluate({'images': ['original']})
         self.assertEqual('ad', decision['verdict'])
-        self.assertEqual(['preview', 'original'], seen)
-
-    def test_preview_hit_returns_without_a_second_visual_request(self):
-        detector = Detector({})
-        detector._evaluate_one = Mock(return_value={'verdict': 'ad', 'reason': 'fixture'})
-        with patch('classifier.compact_image', return_value='preview'):
-            decision = detector.evaluate({'images': ['original', 'later']})
-        self.assertTrue(decision['visual_preview'])
-        self.assertEqual(1, detector._evaluate_one.call_count)
-
-    def test_preview_failure_falls_back_to_full_visual_analysis(self):
-        detector = Detector({})
-        detector._evaluate_one = Mock(side_effect=[TimeoutError(), {'verdict': 'ad', 'reason': 'fixture'}])
-        with patch('classifier.compact_image', return_value='preview'):
-            decision = detector.evaluate({'images': ['original']})
-        self.assertEqual('ad', decision['verdict'])
-        self.assertEqual(['original'], detector._evaluate_one.call_args.args[0]['images'])
+        self.assertEqual(['original'], seen)
 
     def test_ad_on_first_image_stops_before_downloading_later_images(self):
         inspector = object.__new__(MediaInspector)
@@ -76,6 +60,29 @@ class FastEvidenceTests(unittest.TestCase):
             result = inspector.inspect(event, on_progress=quick_decision)
         self.assertEqual('ad', result['_quick_decision']['verdict'])
         self.assertEqual(1, download.call_count)
+
+    def test_exact_confirmed_ad_is_cached_but_changed_context_is_not(self):
+        detector = Detector({'model': 'synthetic', 'model_url': 'http://127.0.0.1:11434'})
+        result = {'is_ad': True, 'suspected_ad': False, 'is_sexual': False, 'confidence': 0.99,
+                  'intent': 'sale', 'quote_or_question': False, 'evidence': ['低价代充'], 'visual_evidence': ''}
+        encoded = json.dumps({'message': {'content': json.dumps(result)}, 'total_duration': 1000000}).encode()
+        detector.opener.open = Mock(side_effect=lambda *args, **kwargs: io.BytesIO(encoded))
+        media = {'text': ADVERTISEMENT, 'images': []}
+        self.assertEqual('ad', detector._evaluate_one(media)['verdict'])
+        self.assertTrue(detector._evaluate_one(media)['cache_hit'])
+        self.assertEqual(1, detector.opener.open.call_count)
+        detector._evaluate_one({**media, 'text': ADVERTISEMENT + '第二个上下文'})
+        self.assertEqual(2, detector.opener.open.call_count)
+
+    def test_clean_model_result_does_not_suppress_later_review(self):
+        detector = Detector({'model': 'synthetic', 'model_url': 'http://127.0.0.1:11434'})
+        result = {'is_ad': False, 'suspected_ad': False, 'is_sexual': False, 'confidence': 0.9,
+                  'intent': 'normal', 'quote_or_question': False, 'evidence': [], 'visual_evidence': ''}
+        encoded = json.dumps({'message': {'content': json.dumps(result)}}).encode()
+        detector.opener.open = Mock(side_effect=lambda *args, **kwargs: io.BytesIO(encoded))
+        for _ in range(2):
+            self.assertEqual('clean', detector._evaluate_one({'text': '普通技术讨论', 'images': []})['verdict'])
+        self.assertEqual(2, detector.opener.open.call_count)
 
 
 class DurableQueueTests(unittest.TestCase):
