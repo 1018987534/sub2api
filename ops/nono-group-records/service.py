@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Independent authenticated views + passive collection. Python standard library."""
 import argparse
-import ipaddress
 import json
 import os
 import sqlite3
@@ -20,11 +19,62 @@ NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 READ_ACTIONS = {'get_login_info', 'get_group_member_list', 'get_group_msg_history', 'get_msg'}
 
 
+# The deployed OneBot listens only inside the existing QQ network namespace.
+# Use docker's supported exec transport; no host port or QQ configuration changes.
+REMOTE_READER = r"""
+import json,sys,urllib.request
+try:
+ p=json.loads(sys.stdin.readline())
+ allowed={'/_events','/get_login_info','/get_group_member_list','/get_group_msg_history','/get_msg'}
+ if p['path'] not in allowed:raise ValueError('read_only_path_required')
+ token=open('/run/guard/onebot-token').read().strip()
+ request=urllib.request.Request('http://127.0.0.1:3000'+p['path'],
+  data=None if p['data'] is None else json.dumps(p['data']).encode(),
+  headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+ opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+ with opener.open(request,timeout=60 if p['path']=='/_events' else 25) as response:
+  if p['path']=='/_events':
+   for line in response:
+    sys.stdout.buffer.write(line);sys.stdout.buffer.flush()
+  else:sys.stdout.buffer.write(response.read(4000000))
+except Exception as e:
+ print(type(e).__name__,file=sys.stderr);sys.exit(2)
+"""
+
+
+class StreamResponse:
+    def __init__(self, process):
+        self.process = process
+    def __enter__(self):
+        return self.process.stdout
+    def __exit__(self, kind, value, tb):
+        process = self.process
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill(); process.wait()
+        process.stdout.close(); process.stderr.close()
+        if kind is None and process.returncode not in {0, -15}:
+            raise RuntimeError('onebot_stream_ended')
+
+
 class OneBot:
-    def __init__(self, url, token_path):
-        self.url, self.token_path = url, token_path
+    def __init__(self, url, token_path, container=None):
+        self.url, self.token_path, self.container = url, token_path, container
+
+    def command(self):
+        return ['docker','exec','-i',self.container,'python','-u','-c',REMOTE_READER]
 
     def open(self, path, data=None, timeout=30):
+        if self.container:
+            if path != '/_events':
+                raise ValueError('stream_path_required')
+            process = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            process.stdin.write((json.dumps({'path':path,'data':data})+'\n').encode())
+            process.stdin.close()
+            return StreamResponse(process)
         token = Path(self.token_path).read_text().strip()
         return NO_PROXY.open(urllib.request.Request(self.url + path,
             data=None if data is None else json.dumps(data).encode(),
@@ -33,8 +83,15 @@ class OneBot:
     def call(self, action, data):
         if action not in READ_ACTIONS:
             raise ValueError('read_only_action_required')
-        with self.open('/' + action, data) as response:
-            result = json.load(response)
+        if self.container:
+            result = subprocess.run(self.command(), input=(json.dumps({'path':'/'+action,'data':data})+'\n').encode(),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
+            if result.returncode:
+                raise RuntimeError('onebot_read_failed')
+            result = json.loads(result.stdout)
+        else:
+            with self.open('/' + action, data) as response:
+                result = json.load(response)
         if result.get('retcode') != 0 or result.get('status') == 'failed':
             raise RuntimeError('onebot_read_failed')
         return result.get('data')
@@ -209,14 +266,10 @@ def main():
     parser.add_argument('--config', required=True)
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
-    host = subprocess.check_output(['docker', 'inspect', 'notrainmeow-trial', '--format',
-                                   '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'], text=True).strip()
-    if not ipaddress.ip_address(host).is_private:
-        raise ValueError('private_onebot_address_required')
     os.umask(0o077)
     Path(config['database']).parent.mkdir(parents=True, exist_ok=True)
     archive = Archive(config['database'], config['group_id'])
-    api = OneBot('http://' + host + ':3000', config['token_file'])
+    api = OneBot('http://127.0.0.1:3000', config['token_file'], config.get('onebot_container', 'qq-group-guard'))
     identity = api.call('get_login_info', {})
     if number(identity.get('user_id')) != int(config['self_id']):
         raise RuntimeError('identity_mismatch')

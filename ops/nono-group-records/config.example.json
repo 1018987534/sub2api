@@ -1,4 +1,5 @@
 {
+  "onebot_container": "qq-group-guard",
   "group_id": 1104882094,
   "self_id": 2311475757,
   "database": "/opt/nono-group-records/data/records.db",

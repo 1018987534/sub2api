@@ -4,7 +4,7 @@
 
 ## 运行
 
-Python 3.11+ 标准库。源码按 Git 提交发布至 /opt/nono-group-records/releases/提交号，current 指向本次版本。配置见 config.example.json，令牌只读现有私有文件，不把秘密写入配置或仓库。独立 systemd 服务监听 127.0.0.1:15100；启动时读取既有 QQ 容器私网地址并验证机器人身份。
+Python 3.11+ 标准库。源码按 Git 提交发布至 /opt/nono-group-records/releases/提交号，current 指向本次版本。配置见 config.example.json，令牌只读现有私有文件，不把秘密写入配置或仓库。独立 systemd 服务监听 127.0.0.1:15100；启动时通过 Docker 正式 exec 入口进入既有 guard 网络命名空间，并验证机器人身份；原 OneBot 回环监听不变，不额外开放网络端口。
 
 Nginx 仅把 /group-records、/group-records/、/group-records-assets/ 和 /api/group-records/ 代理至该服务。在原 HTML 结束 head 处加一条外部 menu.js 引用，插入“群数据”菜单；原 bundle 和服务完全不改。原 location 保留 WebSocket、超时、缓存等配置。启用前保存一份 Nginx 业务发布备份并执行 nginx -t，失败恢复原配置。
 
