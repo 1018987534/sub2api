@@ -115,3 +115,22 @@ func TestCustomerGatewayErrorWriters(t *testing.T) {
 	require.Equal(t, "rate_limit_error", CustomerFacingErrorType("rate_limit_error"))
 	require.Equal(t, "invalid_parameter", CustomerFacingErrorCode("invalid_parameter"))
 }
+
+func TestCustomerRequestScopedSSEErrorOmitsSourceDiagnostics(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	message := "MDKJ upstream https://mdkj.lol account 12540 failed"
+	writeOpenAICompactSSERequestScopedFailureEvent(c, 400, "upstream_error", "upstream_rejected", message)
+	require.Contains(t, w.Body.String(), "event: response.failed")
+	require.Contains(t, w.Body.String(), "service could not complete")
+	for _, term := range []string{"upstream", "MDKJ", "mdkj.lol", "12540"} {
+		require.NotContains(t, w.Body.String(), term)
+	}
+	internal, ok := GetOpsStreamError(c)
+	require.True(t, ok)
+	require.True(t, internal.RequestScoped)
+	require.Equal(t, message, internal.Message)
+	require.Equal(t, "upstream_rejected", internal.Code)
+}

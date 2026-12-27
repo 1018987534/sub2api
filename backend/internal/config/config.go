@@ -776,14 +776,15 @@ type PricingConfig struct {
 type ServerConfig struct {
 	Host                     string    `mapstructure:"host"`
 	Port                     int       `mapstructure:"port"`
-	Mode                     string    `mapstructure:"mode"`                 // debug/release
-	EnableServerTiming       bool      `mapstructure:"enable_server_timing"` // Admin UI Server-Timing response header
-	FrontendURL              string    `mapstructure:"frontend_url"`         // 前端基础 URL，用于生成邮件中的外部链接
-	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`  // 读取请求头超时（秒）
-	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`     // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
-	IdleTimeout              int       `mapstructure:"idle_timeout"`         // 空闲连接超时（秒）
-	TrustedProxies           []string  `mapstructure:"trusted_proxies"`      // 可信代理列表（CIDR/IP）
-	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`  // 是否显式配置了可信代理列表
+	Mode                     string    `mapstructure:"mode"`                   // debug/release
+	EnableServerTiming       bool      `mapstructure:"enable_server_timing"`   // Admin UI Server-Timing response header
+	FrontendURL              string    `mapstructure:"frontend_url"`           // 前端基础 URL，用于生成邮件中的外部链接
+	FrontendURLAllowlist     []string  `mapstructure:"frontend_url_allowlist"` // 允许生成密码重置链接的前端基础 URL 白名单
+	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`    // 读取请求头超时（秒）
+	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`       // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
+	IdleTimeout              int       `mapstructure:"idle_timeout"`           // 空闲连接超时（秒）
+	TrustedProxies           []string  `mapstructure:"trusted_proxies"`        // 可信代理列表（CIDR/IP）
+	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`    // 是否显式配置了可信代理列表
 	TrustedIngressPeer       string    `mapstructure:"trusted_ingress_peer"`
 	TrustedIngressTokenFile  string    `mapstructure:"trusted_ingress_token_file"`
 	MaxRequestBodySize       int64     `mapstructure:"max_request_body_size"` // 全局最大请求体限制
@@ -1057,6 +1058,11 @@ type ConcurrencyConfig struct {
 	PingInterval int `mapstructure:"ping_interval"`
 }
 
+type AlphaSearchConfig struct {
+	MaxConcurrentPerUser int `mapstructure:"max_concurrent_per_user"`
+	WaitTimeoutSeconds   int `mapstructure:"wait_timeout_seconds"`
+}
+
 type ImageConcurrencyConfig struct {
 	// Enabled: 是否启用图片生成独立并发限制，默认关闭以保持现有行为
 	Enabled bool `mapstructure:"enabled"`
@@ -1108,6 +1114,9 @@ type GatewayConfig struct {
 	TotalDurationCircuitBreakThresholdSeconds int `mapstructure:"total_duration_circuit_break_threshold_seconds"`
 	TotalDurationCircuitBreakCount            int `mapstructure:"total_duration_circuit_break_count"`
 	TotalDurationCircuitBreakWindowSeconds    int `mapstructure:"total_duration_circuit_break_window_seconds"`
+	// OpenAIFirstOutputTimeoutMaxSwitches: 首个语义输出超时后最多切换账号次数，默认 1，范围 1-3。
+	// HTTP Responses 的其他出字前切换（如空闲超时）共用此预算；零值 Config（未经 Load 加载）按默认 1 处理。
+	OpenAIFirstOutputTimeoutMaxSwitches int `mapstructure:"openai_first_output_timeout_max_switches"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
@@ -1168,6 +1177,8 @@ type GatewayConfig struct {
 	// OpenAICodexTicket: ChatGPT OAuth 账号按 (账号, 模型) 捕获 292 长度
 	// x-codex-turn-state，并在住宅 IP 业务请求中注入该头。默认关闭。
 	OpenAICodexTicket OpenAICodexTicketConfig `mapstructure:"openai_codex_ticket"`
+	// AlphaSearch: 独立搜索端点的进程内用户并发限制。
+	AlphaSearch AlphaSearchConfig `mapstructure:"alpha_search"`
 	// OpenAIWS: OpenAI Responses WebSocket 配置（默认开启，可按需回滚到 HTTP）
 	OpenAIWS GatewayOpenAIWSConfig `mapstructure:"openai_ws"`
 	// Live: ChatGPT Frameless Live 会话配置。
@@ -1239,6 +1250,9 @@ type GatewayConfig struct {
 
 	// 是否允许对部分 400 错误触发 failover（默认关闭以避免改变语义）
 	FailoverOn400 bool `mapstructure:"failover_on_400"`
+
+	// Explicitly trusted HTTPS gateways where request_filtered means channel availability.
+	OpenAIRequestFilteredHosts []string `mapstructure:"openai_request_filtered_hosts"`
 
 	// 推理重试总预算：失败一次重新选号，候选轮完后循环；单号也消耗一次预算。
 	MaxAccountSwitches int `mapstructure:"max_account_switches"`
@@ -2051,6 +2065,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 		// 配置文件不存在时使用默认值
 	}
 	trustedProxiesEnv, trustedProxiesEnvConfigured := os.LookupEnv("SERVER_TRUSTED_PROXIES")
+	frontendURLAllowlistEnv, frontendURLAllowlistEnvConfigured := os.LookupEnv("SERVER_FRONTEND_URL_ALLOWLIST")
 	forwardedClientIPHeadersEnv, forwardedClientIPHeadersEnvConfigured := os.LookupEnv("SECURITY_FORWARDED_CLIENT_IP_HEADERS")
 	trustedProxiesConfigured := viper.InConfig("server.trusted_proxies") ||
 		viper.IsSet("server.trusted_proxies") || trustedProxiesEnvConfigured
@@ -2061,6 +2076,9 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	}
 	if trustedProxiesEnvConfigured {
 		cfg.Server.TrustedProxies = normalizeStringSlice(strings.Split(trustedProxiesEnv, ","))
+	}
+	if frontendURLAllowlistEnvConfigured {
+		cfg.Server.FrontendURLAllowlist = normalizeStringSlice(strings.Split(frontendURLAllowlistEnv, ","))
 	}
 	if forwardedClientIPHeadersEnvConfigured {
 		cfg.Security.ForwardedClientIPHeaders = normalizeStringSlice(strings.Split(forwardedClientIPHeadersEnv, ","))
@@ -2262,6 +2280,7 @@ func setDefaults() {
 	viper.SetDefault("server.frontend_url", "")
 	viper.SetDefault("server.trusted_ingress_peer", "")
 	viper.SetDefault("server.trusted_ingress_token_file", "")
+	viper.SetDefault("server.frontend_url_allowlist", []string{})
 	viper.SetDefault("server.read_header_timeout", 10) // 10秒读取请求头
 	viper.SetDefault("server.max_header_bytes", 64*1024)
 	viper.SetDefault("server.idle_timeout", 120) // 120秒空闲超时
@@ -2659,11 +2678,13 @@ func setDefaults() {
 	viper.SetDefault("gateway.total_duration_circuit_break_threshold_seconds", 180)
 	viper.SetDefault("gateway.total_duration_circuit_break_count", 16)
 	viper.SetDefault("gateway.total_duration_circuit_break_window_seconds", 1800)
+	viper.SetDefault("gateway.openai_first_output_timeout_max_switches", 1)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
 	viper.SetDefault("gateway.retry_after_max_seconds", 300)
 	viper.SetDefault("gateway.inject_beta_for_apikey", false)
 	viper.SetDefault("gateway.failover_on_400", false)
+	viper.SetDefault("gateway.openai_request_filtered_hosts", []string{})
 	viper.SetDefault("gateway.max_account_switches", 10)
 	viper.SetDefault("gateway.max_account_switches_gemini", 3)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
@@ -2684,6 +2705,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_codex_ticket.fail_closed", true)
 	viper.SetDefault("gateway.openai_codex_ticket.models", []string{"gpt-6-astra", "gpt-5.6-sol"})
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)
+	viper.SetDefault("gateway.alpha_search.max_concurrent_per_user", 3)
+	viper.SetDefault("gateway.alpha_search.wait_timeout_seconds", 15)
 	// OpenAI Responses WebSocket（默认开启；可通过 force_http 紧急回滚）
 	viper.SetDefault("gateway.openai_ws.enabled", true)
 	viper.SetDefault("gateway.openai_ws.mode_router_v2_enabled", false)
@@ -3150,6 +3173,16 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("server.frontend_url invalid: must not include userinfo")
 		}
 		warnIfInsecureURL("server.frontend_url", c.Server.FrontendURL)
+	}
+	if len(c.Server.FrontendURLAllowlist) > 0 {
+		normalizedAllowlist, err := NormalizeFrontendURLAllowlist(c.Server.FrontendURLAllowlist)
+		if err != nil {
+			return fmt.Errorf("server.frontend_url_allowlist invalid: %w", err)
+		}
+		c.Server.FrontendURLAllowlist = normalizedAllowlist
+		for _, entry := range c.Server.FrontendURLAllowlist {
+			warnIfInsecureURL("server.frontend_url_allowlist", entry)
+		}
 	}
 	if c.WebAuthn.Enabled {
 		c.WebAuthn.RPDisplayName = strings.TrimSpace(c.WebAuthn.RPDisplayName)
@@ -3685,6 +3718,9 @@ func (c *Config) Validate() error {
 	if c.Gateway.TotalDurationCircuitBreakWindowSeconds <= 0 {
 		return fmt.Errorf("gateway.total_duration_circuit_break_window_seconds must be positive")
 	}
+	if c.Gateway.OpenAIFirstOutputTimeoutMaxSwitches < 1 || c.Gateway.OpenAIFirstOutputTimeoutMaxSwitches > 3 {
+		return fmt.Errorf("gateway.openai_first_output_timeout_max_switches must be between 1-3")
+	}
 	if c.Gateway.Live.MaxSessionDurationSeconds <= 0 {
 		c.Gateway.Live.MaxSessionDurationSeconds = 3600
 	}
@@ -3695,6 +3731,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("gateway.connection_pool_isolation must be one of: %s/%s/%s",
 				ConnectionPoolIsolationProxy, ConnectionPoolIsolationAccount, ConnectionPoolIsolationAccountProxy)
 		}
+	}
+	if c.Gateway.AlphaSearch.MaxConcurrentPerUser < 0 {
+		return fmt.Errorf("gateway.alpha_search.max_concurrent_per_user must be non-negative")
+	}
+	if c.Gateway.AlphaSearch.MaxConcurrentPerUser > 0 && c.Gateway.AlphaSearch.WaitTimeoutSeconds <= 0 {
+		return fmt.Errorf("gateway.alpha_search.wait_timeout_seconds must be positive when enabled")
 	}
 	if c.Gateway.ImageConcurrency.MaxConcurrentRequests < 0 {
 		return fmt.Errorf("gateway.image_concurrency.max_concurrent_requests must be non-negative")
@@ -4227,6 +4269,58 @@ func ValidateAbsoluteHTTPURL(raw string) error {
 		return fmt.Errorf("must not include fragment")
 	}
 	return nil
+}
+
+// ValidateFrontendBaseURL validates and normalizes a frontend base URL.
+// It requires an absolute http(s) URL with a valid host and valid optional port,
+// forbids userinfo, query strings, and fragments, and strips trailing slashes.
+func ValidateFrontendBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if err := ValidateAbsoluteHTTPURL(trimmed); err != nil {
+		return "", err
+	}
+	if strings.Contains(trimmed, "#") {
+		return "", fmt.Errorf("must not include fragment")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if u.Hostname() == "" || !httpguts.ValidHostHeader(u.Host) || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(u.Host, "*%") {
+		return "", fmt.Errorf("invalid host")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", fmt.Errorf("invalid port")
+		}
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return "", fmt.Errorf("must not include query")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("must not include userinfo")
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
+// NormalizeFrontendURLAllowlist validates, trims trailing slashes, and deduplicates
+// frontend allowlist URLs while preserving order.
+func NormalizeFrontendURLAllowlist(entries []string) ([]string, error) {
+	normalized := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		cleaned, err := ValidateFrontendBaseURL(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid frontend URL %q: %w", entry, err)
+		}
+		if _, exists := seen[cleaned]; exists {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		normalized = append(normalized, cleaned)
+	}
+	return normalized, nil
 }
 
 // ValidateFrontendRedirectURL 验证前端重定向 URL（可以是绝对 URL 或相对路径）

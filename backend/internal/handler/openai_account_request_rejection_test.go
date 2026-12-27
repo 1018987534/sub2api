@@ -49,11 +49,12 @@ func TestOpenAIResponsesAccountRequestRejectionFailover(t *testing.T) {
 		stream              bool
 		allFail             bool
 		fallbackPassthrough bool
+		wantFailover        bool
 	}{
-		{"instruction_policy_to_native", http.StatusBadRequest, instructionPolicyRejectionFixture, false, false, false},
-		{"instruction_policy_stream", http.StatusBadRequest, instructionPolicyRejectionFixture, true, false, true},
-		{"missing_model_404", http.StatusNotFound, `{"error":{"type":"model_not_found","message":"Model is not supported by any configured account in this group"}}`, false, false, true},
-		{"instruction_policy_all_reject", http.StatusBadRequest, instructionPolicyRejectionFixture, false, true, true},
+		{"instruction_policy_to_native", http.StatusBadRequest, instructionPolicyRejectionFixture, false, false, false, false},
+		{"instruction_policy_stream", http.StatusBadRequest, instructionPolicyRejectionFixture, true, false, true, false},
+		{"missing_model_404", http.StatusNotFound, `{"error":{"type":"model_not_found","message":"Model is not supported by any configured account in this group"}}`, false, false, true, true},
+		{"instruction_policy_all_reject", http.StatusBadRequest, instructionPolicyRejectionFixture, false, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
@@ -98,16 +99,21 @@ func TestOpenAIResponsesAccountRequestRejectionFailover(t *testing.T) {
 
 			h.Responses(c)
 
-			require.Equal(t, []int64{12440, 12431}, upstream.accountIDs, "the handler must select a different account exactly once")
+			wantAccounts := []int64{12440, 12431}
+			if !tc.wantFailover {
+				// An explicit safety refusal is request-scoped and remains terminal under v0.2.33.
+				wantAccounts = []int64{12440}
+			}
+			require.Equal(t, wantAccounts, upstream.accountIDs, "account selection must follow the rejection classification")
 			for _, body := range upstream.bodies {
 				require.Equal(t, "gpt-6.1-sol", gjson.GetBytes(body, "model").String())
 				require.Equal(t, "Follow the project conventions.", gjson.GetBytes(body, "instructions").String())
 				require.Equal(t, "Summarize this repository.", gjson.GetBytes(body, "input").String())
 			}
-			if tc.allFail {
+			if !tc.wantFailover {
 				require.Equal(t, http.StatusBadRequest, rec.Code)
-				require.Equal(t, "content_policy_violation", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
-				require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "请检查客户端指令配置")
+				require.Equal(t, "api_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+				require.NotContains(t, strings.ToLower(rec.Body.String()), "upstream")
 				require.NotContains(t, rec.Body.String(), "completed")
 			} else {
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
