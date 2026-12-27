@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import IntelligenceView from '../IntelligenceView.vue'
-import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, getIntelligenceRecoveryHistory, getIntelligenceSchedule, getIntelligenceKeyOptions, saveIntelligenceConfig, saveIntelligencePauseThreshold, runIntelligenceCheck, type IntelligenceConfig, type IntelligenceRecord } from '@/api/intelligence'
+import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, getIntelligenceRecoveryHistory, getIntelligenceSchedule, getIntelligenceKeyOptions, saveIntelligenceConfig, saveIntelligencePauseThreshold, saveIntelligenceDetectorMode, runIntelligenceCheck, type IntelligenceConfig, type IntelligenceRecord } from '@/api/intelligence'
 import { getAll } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 
@@ -9,7 +9,7 @@ vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<mai
 vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn() }))
 vi.mock('@/api/admin/groups', () => ({ getAll: vi.fn() }))
 vi.mock('@/api/intelligence', () => ({
-  addIntelligenceModel: vi.fn(), deleteIntelligenceModel: vi.fn(), getIntelligenceConfigs: vi.fn(), getIntelligenceHistory: vi.fn(), getIntelligenceRecoveryHistory: vi.fn(), getIntelligenceSchedule: vi.fn(), getIntelligenceKeyOptions: vi.fn(), saveIntelligenceConfig: vi.fn(), saveIntelligencePauseThreshold: vi.fn(), runIntelligenceCheck: vi.fn()
+  addIntelligenceModel: vi.fn(), deleteIntelligenceModel: vi.fn(), getIntelligenceConfigs: vi.fn(), getIntelligenceHistory: vi.fn(), getIntelligenceRecoveryHistory: vi.fn(), getIntelligenceSchedule: vi.fn(), getIntelligenceKeyOptions: vi.fn(), saveIntelligenceConfig: vi.fn(), saveIntelligencePauseThreshold: vi.fn(), saveIntelligenceDetectorMode: vi.fn(), runIntelligenceCheck: vi.fn()
 }))
 const config: IntelligenceConfig = {
   group_id: 1, version: 2, enabled: false, interval_minutes: 10, timeout_seconds: 30,
@@ -191,12 +191,12 @@ describe('intelligence admin', () => {
       }
     }], has_more: false })
     const wrapper = mountView(); await flushPromises()
-    expect(wrapper.text()).toContain('每轮只选一个账号并锁定完成 3 次采样')
-    expect(wrapper.text()).toContain('中途失败不切换其他账号拼样本')
-    expect(wrapper.text()).toContain('分组检测和恢复检测均为每轮三题合计最多重试 10 次，受整轮超时限制')
+    expect(wrapper.text()).toContain('每轮只选一个账号并固定检测')
+    expect(wrapper.text()).toContain('不拼接其他账号的回答')
+    expect(wrapper.text()).toContain('整轮最多额外重试 10 次')
     expect(wrapper.text()).not.toContain('每次采样不自动重试')
     expect(wrapper.text()).not.toContain('不会据此自动转备用')
-    expect(wrapper.text()).toContain('本轮直接按降智计数，不重抽')
+    expect(wrapper.text()).toContain('按原保护规则计数')
     expect(wrapper.get('.history-row').text()).toContain('账号 sample-primary')
     expect(wrapper.get('.history-row').text()).toContain('检测档位 low')
     expect(wrapper.get('.history-row').text()).toContain('记录 #321')
@@ -331,9 +331,9 @@ describe('intelligence admin', () => {
     await wrapper.get('[role="tab"][aria-selected="false"]').trigger('click'); await flushPromises()
     expect(getIntelligenceRecoveryHistory).toHaveBeenCalledWith(0, expect.any(AbortSignal))
     expect(wrapper.get('[aria-label="恢复检测调度"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('三题合计最多重试 10 次')
+    expect(wrapper.text()).toContain('整轮最多额外重试 10 次')
     expect(wrapper.text()).toContain('正文中断 240 秒且回答未完成，会重试原题')
-    expect(wrapper.text()).toContain('三题指纹一致才恢复')
+    expect(wrapper.text()).toContain('按当前全局检测方式复测通过才恢复')
     await wrapper.findAll('[role="tab"]').find(b => b.text() === '分组检测')!.trigger('click')
     expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe('unsaved-model')
     wrapper.unmount()
@@ -343,7 +343,7 @@ describe('intelligence admin', () => {
     expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('Dubias 三样本指纹检测 · 近 60 次 · 按配置间隔运行')
     expect(wrapper.get('[data-testid="public-model-label"]').text()).toBe('actual-model · low')
     expect(wrapper.findAll('textarea')).toHaveLength(0)
-    expect(wrapper.text()).toContain('Dubias 模型指纹')
+    expect(wrapper.text()).toContain('指纹检测')
     await wrapper.findAll('.config-panel input[type="number"]')[0].setValue(15)
     expect(wrapper.get('[data-testid="public-caption"]').text()).toBe('Dubias 三样本指纹检测 · 近 60 次 · 按配置间隔运行')
     vi.mocked(saveIntelligenceConfig).mockImplementation(async c => ({ ...c, version: 3 }))
@@ -595,4 +595,30 @@ describe('intelligence admin', () => {
     expect(wrapper.text()).toContain('已保存 Key #12')
     wrapper.unmount()
   })
+})
+
+it('switches the global mode in both directions and keeps every model setting', async () => {
+ let detector: 'dubias-v1' | 'candy-v1' = 'dubias-v1', version = 0
+ vi.mocked(getIntelligenceConfigs).mockImplementation(async () => ({
+  items: [{ ...config, detector, detector_version: version || undefined }],
+  defaults: { ...config, detector, detector_version: version || undefined, group_id: 0, version: 0 },
+  detector_mode: { detector, version }, pause_threshold: 1, max_pause_threshold: 100,
+ }))
+ vi.mocked(saveIntelligenceDetectorMode).mockImplementation(async mode => {
+  expect(mode.version).toBe(version); detector = mode.detector; version++; return { detector, version }
+ })
+ const wrapper = mountView(); await flushPromises()
+ const form = wrapper.get('form[aria-label="全局检测模式"]')
+ await form.get('input[value="candy-v1"]').setValue(true)
+ await form.trigger('submit'); await flushPromises()
+ expect(saveIntelligenceDetectorMode).toHaveBeenLastCalledWith({ detector: 'candy-v1', version: 0 })
+ expect(wrapper.get('[data-testid="public-caption"]').text()).toContain('糖果单题测试')
+ expect(wrapper.text()).toContain('答错立即记为未通过，不重抽、不重试答案')
+ expect((wrapper.get('input[maxlength="128"]').element as HTMLInputElement).value).toBe(config.model)
+ expect((wrapper.get('[data-testid="intelligence-key-picker"]').element as HTMLSelectElement).value).toBe('12')
+ await form.get('input[value="dubias-v1"]').setValue(true)
+ await form.trigger('submit'); await flushPromises()
+ expect(saveIntelligenceDetectorMode).toHaveBeenLastCalledWith({ detector: 'dubias-v1', version: 1 })
+ expect(wrapper.get('[data-testid="public-caption"]').text()).toContain('Dubias 三样本指纹')
+ wrapper.unmount()
 })

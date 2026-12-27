@@ -30,6 +30,7 @@
       :show-stability="showStability"
       :records="probes[String(row.group_id)]"
       :probe-metadata="probeMetadata[String(row.group_id)]"
+      :detector="currentDetector"
       :models="probeModels[String(row.group_id)]"
       :now="now + serverOffset"
       :countdown="countdown"
@@ -61,6 +62,7 @@ const snapshotRead = ref<{ response: MonitorSnapshot; range: MonitorRange } | nu
 const timeline = computed(() => monitorTimelines[matrixRead.value?.range ?? range.value])
 const snapshot = computed(() => snapshotRead.value?.response)
 const showStability = computed(() => matrixRead.value?.response.show_stability ?? snapshot.value?.config.show_stability ?? true)
+const currentDetector = ref('dubias-v1')
 const probes = ref<Record<string, IntelligenceRecord[]>>({})
 const probeMetadata = ref<Record<string, IntelligenceMetadata>>({})
 const probeModels = ref<Record<string, IntelligenceModelTimeline[]>>({})
@@ -102,6 +104,7 @@ async function load() {
     probes.value = Object.assign({}, ...results.map(result => result.groups))
     probeMetadata.value = Object.assign({}, ...results.map(result => result.metadata || {}))
     probeModels.value = Object.assign({}, ...results.map(result => result.models || {}))
+    if (results.length) currentDetector.value = results[0].detector_mode?.detector || Object.values(results[0].metadata || {})[0]?.detector || Object.values(results[0].models || {})[0]?.[0]?.detector || 'dubias-v1'
     if (results.length) serverOffset.value = Date.parse(results[0].server_time) - Date.now()
     probeError.value = false
    } catch { if (current === generation && !signal.aborted) probeError.value = true }

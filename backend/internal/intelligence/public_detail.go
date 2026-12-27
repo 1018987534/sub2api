@@ -5,11 +5,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // PublicRecordDetail is an explicit customer DTO. Never embed Record, Config,
 // DubiasResult or an SDK analysis here: they contain private routing identities.
 type PublicRecordDetail struct {
+	Detector        string             `json:"detector,omitempty"`
+	Candy           *PublicCandy       `json:"candy,omitempty"`
 	ID              int64              `json:"id"`
 	GroupID         int64              `json:"group_id"`
 	Status          string             `json:"status"`
@@ -21,6 +25,14 @@ type PublicRecordDetail struct {
 	DurationMS      int64              `json:"duration_ms"`
 	Protocol        string             `json:"protocol,omitempty"`
 	Fingerprint     *PublicFingerprint `json:"fingerprint,omitempty"`
+}
+
+type PublicCandy struct {
+	Message    string `json:"message"`
+	Question   string `json:"question"`
+	Answer     string `json:"answer"`
+	Expected   string `json:"expected"`
+	RetryCount int    `json:"retry_count"`
 }
 
 // Use only labels from the reviewed, embedded reference bank. A stored result
@@ -76,12 +88,49 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 	if r.Config == nil {
 		return detail
 	}
+	detail.Detector = r.Config.Detector
 	// These are the saved request model and effort already shown on the public
 	// timeline, never a predicted model or a reference class/display-name alias.
 	detail.Model, detail.ReasoningEffort = r.Config.Model, r.Config.ReasoningEffort
 	switch r.Config.Protocol {
 	case "responses", "chat_completions", "messages":
 		detail.Protocol = r.Config.Protocol
+	}
+	if r.Config.Detector == DetectorCandy {
+		result := r.Candy
+		if result == nil {
+			result = DecodeCandy(r.Answer)
+		}
+		candy := &PublicCandy{Message: "糖果测试未取得有效结果。", Question: CandyPrompt, Expected: "21"}
+		if result != nil {
+			candy.RetryCount = len(result.Sample.Retries)
+			// Numeric-only projection: untrusted text can identify a private source.
+			value := strings.TrimSpace(norm.NFKC.String(result.Answer))
+			if len(value) > 0 && len(value) <= 12 {
+				safe := true
+				for _, r := range value {
+					if r < '0' || r > '9' {
+						safe = false
+						break
+					}
+				}
+				if safe {
+					candy.Answer = value
+				}
+			}
+			switch result.Reason {
+			case "answer_match":
+				candy.Message = "糖果测试通过：最终答案符合要求。"
+			case "answer_mismatch":
+				candy.Message = "糖果测试未通过：最终答案不符合要求。"
+			case "sample_failed":
+				detail.Status, detail.Unscorable = "error", true
+				candy.Message = "糖果测试请求未取得有效回答，无法判定。"
+			}
+		}
+		detail.Answer = candy.Message
+		detail.Candy = candy
+		return detail
 	}
 	if r.Config.Detector != DetectorDubias {
 		return detail

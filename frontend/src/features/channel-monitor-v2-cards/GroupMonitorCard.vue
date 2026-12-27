@@ -25,12 +25,12 @@
    <div class="mt-1 flex justify-between text-[9px] uppercase tracking-widest text-gray-400"><span>PAST</span><span>NOW</span></div>
 
   </div>
-  <section v-if="row.platform === 'openai' || records !== undefined || models?.length" class="intelligence-section mt-4 border-t border-gray-200/70 pt-3 dark:border-dark-700/60" aria-label="指纹检测">
-   <h4 class="text-xs font-semibold">指纹检测</h4>
-   <p class="intelligence-caption mb-2 mt-1 text-[10px] leading-[15px] text-gray-500 dark:text-gray-400">{{ INTELLIGENCE_CAPTION }}</p>
+  <section v-if="row.platform === 'openai' || records !== undefined || models?.length" class="intelligence-section mt-4 border-t border-gray-200/70 pt-3 dark:border-dark-700/60" :aria-label="detectorName(currentDetector)">
+   <h4 class="text-xs font-semibold">{{ detectorName(currentDetector) }}</h4>
+   <p class="intelligence-caption mb-2 mt-1 text-[10px] leading-[15px] text-gray-500 dark:text-gray-400">{{ intelligenceCaption(currentDetector) }}</p>
    <div class="divide-y divide-gray-200/70 dark:divide-dark-700/60 [&>*+*]:mt-2 [&>*+*]:pt-2">
-    <IntelligenceTimelineRow v-if="probeMetadata || !models?.length" :key="'legacy:' + (probeMetadata?.model ?? '')" :probe-id="0" :records="records" :metadata="probeMetadata" :now="now" @open="openRecord" />
-    <IntelligenceTimelineRow v-for="model in models" :key="model.probe_id + ':' + model.model" :probe-id="model.probe_id" :records="model.records" :metadata="model" :now="now" @open="openRecord" />
+    <IntelligenceTimelineRow v-if="probeMetadata || !models?.length" :key="'legacy:' + (probeMetadata?.model ?? '') + ':' + currentDetector + ':' + probeMetadata?.detector_version" :detector="currentDetector" :probe-id="0" :records="records" :metadata="probeMetadata" :now="now" @open="openRecord" />
+    <IntelligenceTimelineRow v-for="model in models" :key="model.probe_id + ':' + model.model + ':' + model.detector + ':' + model.detector_version" :detector="currentDetector" :probe-id="model.probe_id" :records="model.records" :metadata="model" :now="now" @open="openRecord" />
    </div>
   </section>
   <Teleport to="body">
@@ -38,7 +38,7 @@
     <div v-if="tooltip" :id="tooltipId" class="timeline-tooltip" role="tooltip" :style="{ left: tooltip.left + 'px', top: tooltip.top + 'px', '--tooltip-x': tooltip.x }">{{ tooltip.text }}</div>
    </Transition>
   </Teleport>
-  <BaseDialog :show="selectedRecord !== null" title="Dubias 检测详情" width="wide" :close-on-click-outside="true" @close="closeRecord">
+  <BaseDialog :show="selectedRecord !== null" :title="detectorName(recordDetail?.detector || currentDetector) + '详情'" width="wide" :close-on-click-outside="true" @close="closeRecord">
    <p v-if="detailLoading" role="status" class="py-8 text-center text-sm text-gray-500">正在读取检测详情…</p>
    <div v-else-if="detailError" role="alert" class="space-y-3 py-6 text-center text-sm">
     <p class="text-red-600 dark:text-red-400">检测详情加载失败，请重试。</p>
@@ -58,9 +58,10 @@ import { createMonitorDisplay, type DisplayBucket } from './displayData'
 import { getIntelligenceRecordDetail, type IntelligenceRecord, type IntelligenceMetadata, type IntelligenceModelTimeline, type IntelligenceRecordDetail } from '@/api/intelligence'
 import IntelligenceTimelineRow from './IntelligenceTimelineRow.vue'
 import IntelligenceRecordEvidence from './IntelligenceRecordEvidence.vue'
-import { INTELLIGENCE_CAPTION } from './constants'
+import { detectorName, intelligenceCaption } from './constants'
 import { healthLabels, groupMultiplier, availabilityPercent, cachePercent, latency, platformName, platformIconClass, platformBadgeClass, passiveColor, barHeight } from './presentation'
-const props = withDefaults(defineProps<{ row: MonitorMatrixRow; showStability?: boolean; records?: IntelligenceRecord[]; probeMetadata?: IntelligenceMetadata; models?: IntelligenceModelTimeline[]; now: number; countdown: number; timelineLength?: number; bucketSeconds?: number; windowEnd?: string }>(), { showStability: true, timelineLength: 18, bucketSeconds: 300 })
+const props = withDefaults(defineProps<{ row: MonitorMatrixRow; detector?: string; showStability?: boolean; records?: IntelligenceRecord[]; probeMetadata?: IntelligenceMetadata; models?: IntelligenceModelTimeline[]; now: number; countdown: number; timelineLength?: number; bucketSeconds?: number; windowEnd?: string }>(), { showStability: true, timelineLength: 18, bucketSeconds: 300 })
+const currentDetector = computed(() => props.detector || props.probeMetadata?.detector || props.models?.[0]?.detector)
 const stabilityRate = computed(() => {
  const value = props.row.stability
  return value?.has_samples && value.rate != null && Number.isFinite(value.rate) && value.rate >= 0 && value.rate <= 1 ? value.rate : null

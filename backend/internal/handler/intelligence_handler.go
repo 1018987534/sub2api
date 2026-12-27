@@ -31,12 +31,15 @@ type IntelligenceHandler struct {
 	access          channelMonitorV2GroupAuthorizer
 	monitor         *service.ChannelMonitorV2Service
 	settings        *service.SettingService
+	detectorMode    *intelligence.SQLDetectorSettings
 }
 
 func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyRepository, groups service.GroupRepository, access *service.APIKeyService, settings *service.SettingService, monitor *service.ChannelMonitorV2Service, gateway *service.OpenAIGatewayService) *IntelligenceHandler {
-	store := &intelligence.SQLStore{DB: db, PauseThreshold: settings.GetIntelligencePauseThreshold}
+	mode := &intelligence.SQLDetectorSettings{DB: db}
+	store := &intelligence.SQLStore{DB: db, PauseThreshold: settings.GetIntelligencePauseThreshold, Mode: mode}
 	h := &IntelligenceHandler{store: store, keys: keys, groups: groups, access: access, monitor: monitor, settings: settings}
-	recoveryStore := &intelligence.SQLRecoveryStore{DB: db}
+	h.detectorMode = mode
+	recoveryStore := &intelligence.SQLRecoveryStore{DB: db, Mode: mode}
 	h.recoveryAdmin = recoveryStore
 	if gateway != nil && groups != nil {
 		h.scheduleConfig = store.ScheduleConfig
@@ -143,6 +146,15 @@ func (h *IntelligenceHandler) credential(ctx context.Context, c intelligence.Con
 	return key.Key, nil
 }
 func (h *IntelligenceHandler) Configs(c *gin.Context) {
+	mode := intelligence.DetectorMode{Detector: intelligence.DetectorDubias}
+	if h.detectorMode != nil {
+		var err error
+		mode, err = h.detectorMode.Get(c.Request.Context())
+		if err != nil {
+			response.InternalError(c, "无法读取检测模式")
+			return
+		}
+	}
 	items, err := h.store.Configs(c.Request.Context())
 	if err != nil {
 		response.InternalError(c, "无法读取降智检测配置")
@@ -154,9 +166,32 @@ func (h *IntelligenceHandler) Configs(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{
-		"items": items, "defaults": intelligence.DefaultConfig(0), "max_models_per_group": intelligence.MaxGroupModels,
+		"items": items, "defaults": mode.Apply(intelligence.DefaultConfig(0)), "max_models_per_group": intelligence.MaxGroupModels, "detector_mode": mode,
 		"pause_threshold": threshold, "max_pause_threshold": intelligence.MaxPauseThreshold,
 	})
+}
+
+func (h *IntelligenceHandler) UpdateDetectorMode(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input intelligence.DetectorMode
+	if c.ShouldBindJSON(&input) != nil || h.detectorMode == nil {
+		response.BadRequest(c, "无效的检测模式")
+		return
+	}
+	saved, err := h.detectorMode.Set(c.Request.Context(), input)
+	if errors.Is(err, intelligence.ErrConflict) {
+		response.Error(c, 409, "检测模式已变更，请刷新后重试")
+		return
+	}
+	if errors.Is(err, intelligence.ErrInvalid) {
+		response.BadRequest(c, "仅支持糖果测试检测或指纹检测")
+		return
+	}
+	if err != nil {
+		response.InternalError(c, "无法切换检测模式")
+		return
+	}
+	response.Success(c, saved)
 }
 
 func (h *IntelligenceHandler) UpdatePauseThreshold(c *gin.Context) {
@@ -472,6 +507,8 @@ type intelligenceDisplayMetadata struct {
 	Protocol        string `json:"protocol"`
 	IntervalMinutes int    `json:"interval_minutes"`
 	Enabled         bool   `json:"enabled"`
+	Detector        string `json:"detector"`
+	DetectorVersion int    `json:"detector_version"`
 }
 
 type intelligenceModelTimeline struct {
@@ -481,6 +518,15 @@ type intelligenceModelTimeline struct {
 }
 
 func (h *IntelligenceHandler) Status(c *gin.Context) {
+	mode := intelligence.DetectorMode{Detector: intelligence.DetectorDubias}
+	if h.detectorMode != nil {
+		var err error
+		mode, err = h.detectorMode.Get(c.Request.Context())
+		if err != nil {
+			response.InternalError(c, "无法读取检测模式")
+			return
+		}
+	}
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "unauthorized")
@@ -530,7 +576,7 @@ func (h *IntelligenceHandler) Status(c *gin.Context) {
 		if records == nil {
 			records = []intelligence.TimelineRecord{}
 		}
-		meta := intelligenceDisplayMetadata{cfg.Model, cfg.ReasoningEffort, cfg.Protocol, cfg.IntervalMinutes, cfg.Enabled}
+		meta := intelligenceDisplayMetadata{cfg.Model, cfg.ReasoningEffort, cfg.Protocol, cfg.IntervalMinutes, cfg.Enabled, cfg.Detector, cfg.DetectorVersion}
 		if cfg.ProbeID == 0 {
 			// Preserve legacy response fields for pages already open during rollout.
 			groups[cfg.GroupID], metadata[cfg.GroupID] = records, meta
@@ -538,7 +584,7 @@ func (h *IntelligenceHandler) Status(c *gin.Context) {
 			models[cfg.GroupID] = append(models[cfg.GroupID], intelligenceModelTimeline{meta, cfg.ProbeID, records})
 		}
 	}
-	response.Success(c, gin.H{"groups": groups, "metadata": metadata, "models": models, "window_minutes": 7 * 24 * 60, "record_limit": recordLimit, "server_time": now.UTC()})
+	response.Success(c, gin.H{"groups": groups, "metadata": metadata, "models": models, "detector_mode": mode, "window_minutes": 7 * 24 * 60, "record_limit": recordLimit, "server_time": now.UTC()})
 }
 
 // Schedule is administrator-only. Resolve the persisted probe in the exact

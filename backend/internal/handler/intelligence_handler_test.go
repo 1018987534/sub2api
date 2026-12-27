@@ -213,7 +213,7 @@ func TestIntelligenceStatusAuthorizationAndRedaction(t *testing.T) {
 	require.Equal(t, 60, store.limit)
 	require.WithinDuration(t, time.Now().Add(-7*24*time.Hour), store.since, 5*time.Second)
 	require.Len(t, decoded.Data.Groups, 1)
-	require.Equal(t, map[string]intelligenceDisplayMetadata{"1": {Model: "configured-model", ReasoningEffort: "high", Protocol: "responses", IntervalMinutes: 10}}, decoded.Data.Metadata)
+	require.Equal(t, map[string]intelligenceDisplayMetadata{"1": {Model: "configured-model", ReasoningEffort: "high", Protocol: "responses", IntervalMinutes: 10, Detector: intelligence.DetectorDubias}}, decoded.Data.Metadata)
 	require.Equal(t, "normal", decoded.Data.Groups["1"][0].Status)
 	require.Len(t, decoded.Data.Models, 1)
 	require.Len(t, decoded.Data.Models["1"], 2)
@@ -272,7 +272,7 @@ func TestIntelligenceRecordDetailReturnsSavedMetadataWithoutPrivateFields(t *tes
 			require.Equal(t, http.StatusOK, w.Code)
 			var body struct{ Data map[string]any }
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-			require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": status, "answer": "Dubias 指纹检测：无有效结果。", "model": "saved-model", "reasoning_effort": "high",
+			require.Equal(t, map[string]any{"id": float64(42), "group_id": float64(1), "status": status, "answer": "Dubias 指纹检测：无有效结果。", "detector": intelligence.DetectorDubias, "model": "saved-model", "reasoning_effort": "high",
 				"checked_at": store.record.CheckedAt.Format(time.RFC3339Nano), "duration_ms": float64(12345), "protocol": "responses"}, body.Data)
 			require.Equal(t, []int64{1}, store.requested)
 			require.Equal(t, int64(42), store.recordID)
@@ -305,7 +305,7 @@ func TestIntelligenceRecordDetailReturnsReviewedSampleEvidence(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	var body struct{ Data map[string]any }
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	require.ElementsMatch(t, []string{"id", "group_id", "status", "model", "reasoning_effort", "answer", "checked_at", "duration_ms", "protocol", "fingerprint"}, mapKeys(body.Data))
+	require.ElementsMatch(t, []string{"id", "group_id", "status", "model", "reasoning_effort", "answer", "checked_at", "duration_ms", "protocol", "fingerprint", "detector"}, mapKeys(body.Data))
 	require.Equal(t, "error", body.Data["status"])
 	require.Equal(t, cfg.Model, body.Data["model"])
 	fingerprint, ok := body.Data["fingerprint"].(map[string]any)

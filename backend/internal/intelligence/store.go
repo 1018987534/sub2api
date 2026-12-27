@@ -29,6 +29,7 @@ type Store interface {
 
 type SQLStore struct {
 	DB                 *sql.DB
+	Mode               *SQLDetectorSettings
 	Protect            func(context.Context, Config, int64) (bool, error)
 	ProtectionEligible func(context.Context, Config) (bool, error)
 	PauseThreshold     func(context.Context) (int, error)
@@ -51,6 +52,15 @@ func (s *SQLStore) ReconcileGroupEligibility(ctx context.Context) error {
 }
 
 func (s *SQLStore) Configs(ctx context.Context) ([]Config, error) {
+	var mode DetectorMode
+	if s.Mode != nil {
+		var err error
+		mode, err = s.Mode.Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if err := s.ReconcileGroupEligibility(ctx); err != nil {
 		return nil, err
 	}
@@ -74,6 +84,9 @@ func (s *SQLStore) Configs(ctx context.Context) ([]Config, error) {
 		if err != nil {
 			return nil, err
 		}
+		if s.Mode != nil {
+			c = mode.Apply(c)
+		}
 		configs = append(configs, c)
 	}
 	return configs, rows.Err()
@@ -96,15 +109,28 @@ func (s *SQLStore) save(ctx context.Context, c Config, addModel bool) (Config, e
 	if err := c.Validate(); err != nil {
 		return c, err
 	}
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return c, err
-	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return c, err
 	}
 	defer tx.Rollback()
+	if s.Mode != nil {
+		if _, err = tx.ExecContext(ctx, detectorLock); err != nil {
+			return c, err
+		}
+		mode, e := readDetectorMode(ctx, tx)
+		if e != nil {
+			return c, e
+		}
+		if c.DetectorVersion != mode.Version || c.Detector != mode.Detector {
+			return c, ErrConflict
+		}
+		c = mode.Apply(c)
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return c, err
+	}
 	// Serialize config writers for this group, including checks spanning both tables.
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('intelligence_check_configs'),hashtext($1::text))`, c.GroupID); err != nil {
 		return c, err
@@ -193,11 +219,25 @@ func (s *SQLStore) DeleteModel(ctx context.Context, key ProbeKey, version int) e
 
 func (s *SQLStore) Claim(ctx context.Context, key ProbeKey, manual bool) (*Claim, error) {
 	token := uuid.NewString()
+	var q modeQuery = s.DB
+	var tx *sql.Tx
+	if s.Mode != nil {
+		var err error
+		tx, err = s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, detectorLock); err != nil {
+			return nil, err
+		}
+		q = tx
+	}
 	// Choose the oldest due check across both tables, or the exact manual target.
 	// Skipping locked rows and fencing keep overlapping runs out of a probe's history.
 	const claimable = eligibleGroupSQL + ` AND ($1=0 OR c.group_id=$1) AND ($3 OR (c.enabled AND c.next_run_at<=NOW())) AND (c.lease_until IS NULL OR c.lease_until<NOW())`
 	const lease = ` SET lease_token=$2,lease_until=NOW()+((timeout_seconds+60)*INTERVAL '1 second'),next_run_at=NOW()+(interval_minutes*INTERVAL '1 minute')`
-	row := s.DB.QueryRowContext(ctx, `WITH next_primary AS (
+	row := q.QueryRowContext(ctx, `WITH next_primary AS (
  SELECT c.group_id,0::bigint AS probe_id,c.next_run_at FROM intelligence_check_configs c JOIN groups g ON g.id=c.group_id
  WHERE `+claimable+` AND $4=0 ORDER BY c.next_run_at,c.group_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
  ), next_model AS (
@@ -224,6 +264,16 @@ func (s *SQLStore) Claim(ctx context.Context, key ProbeKey, manual bool) (*Claim
 	if err != nil {
 		return nil, err
 	}
+	if tx != nil {
+		mode, e := readDetectorMode(ctx, tx)
+		if e != nil {
+			return nil, e
+		}
+		c = mode.Apply(c)
+		if e = tx.Commit(); e != nil {
+			return nil, e
+		}
+	}
 	return &Claim{Config: c, Token: token}, nil
 }
 
@@ -238,7 +288,7 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 	// Usage is persisted asynchronously after the completed response. Wait only
 	// for this exact request/key/group, never guess from recent group traffic.
 	// Every model contributes to the same attributed account protection history.
-	if claim.Config.Detector != DetectorDubias && s.Protect != nil && r.RequestID != "" {
+	if claim.Config.Detector == "" && s.Protect != nil && r.RequestID != "" {
 		lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		r.AccountID = s.resolveAccount(lookupCtx, claim.Config, r.RequestID)
 		cancel()
@@ -248,6 +298,18 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 		return err
 	}
 	defer tx.Rollback()
+	currentMode := true
+	if s.Mode != nil {
+		if _, err = tx.ExecContext(ctx, detectorLock); err != nil {
+			return err
+		}
+		mode, e := readDetectorMode(ctx, tx)
+		if e != nil {
+			return e
+		}
+		currentMode = mode.Matches(claim.Config)
+	}
+
 	var result sql.Result
 	if claim.Config.ProbeID == 0 {
 		result, err = tx.ExecContext(ctx, `UPDATE intelligence_check_configs SET lease_token=NULL,lease_until=NULL WHERE group_id=$1 AND lease_token=$2`, claim.Config.GroupID, claim.Token)
@@ -277,6 +339,7 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 	// Dubias control-plane probes select once and hold that account through all
 	// samples. HTTP-only/old pooled rounds have no trusted AccountID and do not
 	// gain attribution from a header or from recent group traffic.
+	eligible = eligible && currentMode
 	if eligible && r.AccountID > 0 {
 		// Lock before reading AND writing history. Results from different groups
 		// must observe each other's committed protection and recovery.
@@ -296,7 +359,7 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 				return err
 			}
 		} else if !r.CheckedAt.Before(cutoff) && r.Status == "degraded" && s.Protect != nil {
-			thresholdReached, err := s.pauseThresholdReached(ctx, tx, r.AccountID, cutoff)
+			thresholdReached, err := s.pauseThresholdReached(ctx, tx, r.AccountID, cutoff, claim.Config)
 			if err != nil {
 				slog.Error("intelligence pause threshold check failed", "group_id", r.GroupID, "account_id", r.AccountID, "error", err)
 			} else if thresholdReached {
@@ -320,7 +383,7 @@ func (s *SQLStore) Finish(ctx context.Context, claim *Claim, r Record) error {
 
 // The current result is already known to be degraded. Check only the prior
 // results for this account, under the same lock used to append the current run.
-func (s *SQLStore) pauseThresholdReached(ctx context.Context, tx *sql.Tx, accountID int64, cutoff time.Time) (bool, error) {
+func (s *SQLStore) pauseThresholdReached(ctx context.Context, tx *sql.Tx, accountID int64, cutoff time.Time, configs ...Config) (bool, error) {
 	threshold := DefaultPauseThreshold
 	if s.PauseThreshold != nil {
 		var err error
@@ -336,10 +399,16 @@ func (s *SQLStore) pauseThresholdReached(ctx context.Context, tx *sql.Tx, accoun
 		return true, nil
 	}
 	var reached bool
+	filter := ""
+	args := []any{accountID, cutoff, threshold - 1}
+	if s.Mode != nil && len(configs) > 0 {
+		filter = " AND config_snapshot->>'detector'=$4 AND COALESCE((config_snapshot->>'detector_version')::int,0)=$5"
+		args = append(args, configs[0].Detector, configs[0].DetectorVersion)
+	}
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*)=$3 AND COALESCE(BOOL_AND(status='degraded'),false)
  FROM (SELECT status FROM intelligence_check_runs
- WHERE account_id=$1 AND protection_eligible AND checked_at >= $2
- ORDER BY id DESC LIMIT $3) recent`, accountID, cutoff, threshold-1).Scan(&reached)
+ WHERE account_id=$1 AND protection_eligible AND checked_at >= $2`+filter+`
+ ORDER BY id DESC LIMIT $3) recent`, args...).Scan(&reached)
 	return reached, err
 }
 
@@ -442,6 +511,7 @@ WHERE ($1=0 OR r.id<$1) ORDER BY r.id DESC LIMIT $2`
 			return nil, err
 		}
 		r.Fingerprint = DecodeDubias(r.Answer)
+		r.Candy = DecodeCandy(r.Answer)
 		// The evidence is a snapshot: renaming/deleting the account cannot change it.
 		if r.Fingerprint != nil {
 			for i := range r.Fingerprint.Samples {
@@ -520,6 +590,7 @@ func scanRecord(row interface{ Scan(...any) error }) (Record, error) {
 	}
 	err := json.Unmarshal(raw, &r.Config)
 	r.Fingerprint = DecodeDubias(r.Answer)
+	r.Candy = DecodeCandy(r.Answer)
 	return r, err
 }
 
@@ -528,7 +599,10 @@ func (s *SQLStore) Timelines(ctx context.Context, configs []Config, since time.T
 		return nil, nil
 	}
 	groups, probes, models := make([]int64, 0, len(configs)), make([]int64, 0, len(configs)), make([]string, 0, len(configs))
+	detectors, versions := []string{}, []int{}
 	for _, c := range configs {
+		detectors = append(detectors, c.ForExecution().Detector)
+		versions = append(versions, c.DetectorVersion)
 		groups, probes, models = append(groups, c.GroupID), append(probes, c.ProbeID), append(models, c.Model)
 	}
 	// Filter by the saved model before applying the per-probe limit. A model
@@ -537,12 +611,12 @@ func (s *SQLStore) Timelines(ctx context.Context, configs []Config, since time.T
 	// so avoid an unconditional JSON cast or returning any answers to the chart.
 	rows, err := s.DB.QueryContext(ctx, `SELECT c.group_id,c.probe_id,r.id,r.checked_at,r.duration_ms,r.status,
  CASE WHEN r.status='degraded' THEN r.answer ELSE '' END
- FROM unnest($1::bigint[],$2::bigint[],$3::text[]) AS c(group_id,probe_id,model)
+ FROM unnest($1::bigint[],$2::bigint[],$3::text[],$6::text[],$7::int[]) AS c(group_id,probe_id,model,detector,detector_version)
  CROSS JOIN LATERAL (
    SELECT id,checked_at,duration_ms,status,answer FROM intelligence_check_runs
-   WHERE group_id=c.group_id AND probe_id=c.probe_id AND checked_at>=$4 AND config_snapshot->>'model'=c.model AND config_snapshot->>'detector'='dubias-v1'
+   WHERE group_id=c.group_id AND probe_id=c.probe_id AND checked_at>=$4 AND config_snapshot->>'model'=c.model AND config_snapshot->>'detector'=c.detector AND COALESCE((config_snapshot->>'detector_version')::int,0)=c.detector_version
    ORDER BY id DESC LIMIT $5
- ) r ORDER BY c.group_id,c.probe_id,r.id DESC`, pq.Array(groups), pq.Array(probes), pq.Array(models), since, limit)
+ ) r ORDER BY c.group_id,c.probe_id,r.id DESC`, pq.Array(groups), pq.Array(probes), pq.Array(models), since, limit, pq.Array(detectors), pq.Array(versions))
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +630,7 @@ func (s *SQLStore) Timelines(ctx context.Context, configs []Config, since time.T
 			return nil, err
 		}
 		var header struct{ Detector, Reason string }
-		if len(answer) > 0 && json.Unmarshal(answer, &header) == nil && header.Detector == DetectorDubias {
+		if len(answer) > 0 && json.Unmarshal(answer, &header) == nil && (header.Detector == DetectorDubias || header.Detector == DetectorCandy) {
 			r.Status, r.Unscorable = publicVerdict(r.Status, header.Reason)
 		}
 		r.GroupID = key.GroupID
@@ -611,7 +685,7 @@ func (s *SQLStore) reconcileProtection(ctx context.Context, changedScopesOnly bo
 	}
 	query := `SELECT a.id,r.status,r.config_snapshot FROM accounts a
  JOIN LATERAL (SELECT status,config_snapshot FROM intelligence_check_runs
- WHERE account_id=a.id AND protection_eligible AND config_snapshot->>'detector'='dubias-v1' ORDER BY id DESC LIMIT 1) r ON TRUE
+ WHERE account_id=a.id AND protection_eligible AND config_snapshot->>'detector' IN ('dubias-v1','candy-v1') ORDER BY id DESC LIMIT 1) r ON TRUE
  WHERE ((a.temp_unschedulable_until>NOW() AND a.temp_unschedulable_reason LIKE 'intelligence:%')
  OR a.extra->'intelligence_recovery_required'='true'::jsonb)`
 	if changedScopesOnly {
@@ -674,5 +748,13 @@ func (s *SQLStore) ScheduleConfig(ctx context.Context, key ProbeKey) (Config, er
 	if err != nil {
 		return Config{}, err
 	}
-	return scanConfig(raw, version, key)
+	c, err := scanConfig(raw, version, key)
+	if err == nil && s.Mode != nil {
+		mode, e := s.Mode.Get(ctx)
+		if e != nil {
+			return c, e
+		}
+		c = mode.Apply(c)
+	}
+	return c, err
 }

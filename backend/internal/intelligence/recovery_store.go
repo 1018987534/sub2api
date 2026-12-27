@@ -41,6 +41,7 @@ type RecoveryStore interface {
 // survive process restarts and fence concurrent control instances.
 type SQLRecoveryStore struct {
 	DB      *sql.DB
+	Mode    *SQLDetectorSettings
 	Recover func(context.Context, int64) error
 }
 
@@ -85,6 +86,18 @@ func (s *SQLRecoveryStore) ClaimRecovery(ctx context.Context, c Config) (*Recove
 		return nil, err
 	}
 	defer tx.Rollback()
+	var mode DetectorMode
+	if s.Mode != nil {
+		if _, err = tx.ExecContext(ctx, detectorLock); err != nil {
+			return nil, err
+		}
+		mode, err = readDetectorMode(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		claim.Config = mode.Apply(c)
+	}
+
 	err = tx.QueryRowContext(ctx, `UPDATE intelligence_recovery_queue SET lease_token=$1,
  lease_until=NOW()+($2::integer * INTERVAL '1 second')
  WHERE account_id=(SELECT q.account_id FROM intelligence_recovery_queue q
@@ -115,6 +128,9 @@ func (s *SQLRecoveryStore) ClaimRecovery(ctx context.Context, c Config) (*Recove
 			return nil, err
 		}
 		saved = saved.ForExecution()
+		if s.Mode != nil {
+			saved = mode.Apply(saved)
+		}
 		if err = saved.Validate(); err != nil {
 			return nil, err
 		}
@@ -142,6 +158,25 @@ func (s *SQLRecoveryStore) FinishRecovery(ctx context.Context, claim *RecoveryCl
 		return err
 	}
 	defer tx.Rollback()
+	if s.Mode != nil {
+		if _, err = tx.ExecContext(ctx, detectorLock); err != nil {
+			return err
+		}
+		mode, e := readDetectorMode(ctx, tx)
+		if e != nil {
+			return e
+		}
+		if !mode.Matches(claim.Config) {
+			if _, err = tx.ExecContext(ctx, `UPDATE intelligence_recovery_queue SET lease_token=NULL,lease_until=NULL WHERE account_id=$1 AND generation=$2 AND lease_token=$3`, claim.AccountID, claim.Generation, claim.Token); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE intelligence_recovery_runs SET status=$2,outcome='superseded',finished_at=NOW(),duration_ms=$3 WHERE lease_token=$1 AND status='running'`, claim.Token, r.Status, r.DurationMS); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+	}
+
 	// Share the monitor protection lock: a delayed normal must never clear a
 	// newer isolation episode, and monitor/recovery cannot race each other.
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('intelligence_account_protection'))`); err != nil {

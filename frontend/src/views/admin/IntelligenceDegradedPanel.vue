@@ -7,7 +7,7 @@
       </div>
       <button type="button" class="btn-secondary inline-flex items-center gap-2" :disabled="loading" @click="load()"><Icon name="refresh" size="sm" />刷新</button>
     </header>
-      <p class="muted">每条记录代表一次进入降智备用的触发事件；同一保护周期内的重复检测会合并。上线前只能补录仍保留的记录，之后会永久保存。点击查看触发原因、三题样本和实际配置。</p>
+      <p class="muted">每条记录代表一次进入降智备用的触发事件；同一保护周期内的重复检测会合并。上线前只能补录仍保留的记录，之后会永久保存。点击查看触发原因、实际检测方式、样本和配置。</p>
     <p v-if="error" role="alert" class="degraded-error">{{ error }}</p>
     <div class="degraded-table-scroll">
       <table aria-label="进入降智记录">
@@ -33,7 +33,7 @@
         <p class="break-all">{{ accountLabel(detail, '固定被测账号') }}{{ detail.paused ? ' · 已转备用' : '' }} · {{ detail.group_name || ('分组 #' + detail.group_id) }}</p>
         <section class="cause-box"><h3>进入原因</h3><p class="mt-2">{{ intelligenceReason(detail) }}</p></section>
         <p v-if="detail.fingerprint?.selection">选号依据 · {{ intelligenceSelection(detail.fingerprint.selection) }}</p>
-        <section v-if="detail.fingerprint">
+        <section v-if="detail.candy"><h3>糖果测试</h3><p>{{ intelligenceReason(detail) }}</p><p>最终答案：{{ detail.candy.answer || '未取得完整回答' }} · 要求：21</p></section><section v-if="detail.fingerprint">
           <h3>Dubias 指纹评分</h3>
           <p class="mt-2">{{ intelligenceReason(detail) }} · 参考库 {{ detail.fingerprint.built_at }}</p>
           <p class="mt-1">闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p>
@@ -49,8 +49,8 @@
           </details>
           <details class="mt-3"><summary>原始检测数据</summary><p class="text-xs text-gray-500">账号编号以名称代替，不修改保存的原文。</p><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><pre class="whitespace-pre-wrap break-words">{{ adminEvidence(detail) }}</pre></details>
         </section>
-        <section v-else><h3>检测错误</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ detail.error || '未保存检测明细' }}</pre></section>
-        <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.detector === 'dubias-v1' ? 'Dubias' : '历史旧方案' }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>
+        <section v-else-if="!detail.candy"><h3>检测错误</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ detail.error || '未保存检测明细' }}</pre></section>
+        <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.detector === 'candy-v1' ? '糖果测试检测' : detail.config.detector === 'dubias-v1' ? '指纹检测' : '历史旧方案' }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>
       </div>
     </BaseDialog>
   </section>

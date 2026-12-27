@@ -121,6 +121,12 @@ function sampleFailureDescription(sample: Sample): string {
 }
 
 export function intelligenceReason(record: IntelligenceRecord): string {
+  if (record.candy) {
+    const c = record.candy
+    if (c.reason === 'answer_match') return '糖果测试通过：最终答案为 21'
+    if (c.reason === 'answer_mismatch') return '糖果测试未通过：最终答案不为 21' + (record.paused ? '，已转备用' : '')
+    return '糖果测试请求失败：' + sampleFailure(c.sample) + (record.paused ? '，已转备用' : '')
+  }
   const fingerprint = record.fingerprint
   const reason = record.error || fingerprint?.reason || ''
   const analysis = fingerprint?.analysis
