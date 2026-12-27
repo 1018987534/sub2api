@@ -73,6 +73,11 @@ func WithIntelligencePlatformRequests(ctx context.Context, c intelligence.Config
 	return context.WithValue(ctx, intelligencePlatformKey{}, &intelligencePlatform{probe: probe, config: c, generation: recoveryGeneration})
 }
 
+func hasIntelligencePlatformTransport(ctx context.Context) bool {
+	platform, _ := ctx.Value(intelligencePlatformKey{}).(*intelligencePlatform)
+	return platform != nil && platform.probe != nil && platform.config.APIKeyID > 0 && platform.config.UpdatedBy > 0
+}
+
 func IsIntelligencePlatformRequest(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(intelligencePlatformBoundKey{}) != nil
 }

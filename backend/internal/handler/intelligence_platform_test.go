@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -86,9 +87,10 @@ func (r *platformCostBilling) Apply(context.Context, *service.UsageBillingComman
 }
 
 type platformCostUpstream struct {
-	t     *testing.T
-	mu    sync.Mutex
-	calls int
+	t         *testing.T
+	mu        sync.Mutex
+	calls     int
+	failFirst bool
 }
 
 func (u *platformCostUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
@@ -99,6 +101,9 @@ func (u *platformCostUpstream) Do(req *http.Request, _ string, accountID int64, 
 	u.calls++
 	n := u.calls
 	u.mu.Unlock()
+	if u.failFirst && n == 1 {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","message":"temporary fixture overload"}}`))}, nil
+	}
 	payload := `data: {"type":"response.completed","response":{"id":"fixture-response","model":"gpt-6.3-astra","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"21"}]}],"usage":{"input_tokens":100,"output_tokens":20}}}` + "\n\n"
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "X-Request-Id": {fmt.Sprintf("supplier-%d", n)}}, Body: io.NopCloser(strings.NewReader(payload))}, nil
 }
@@ -130,7 +135,7 @@ func TestIntelligencePlatformNormalHandlersRecordEveryConfiguredAdminKey(t *test
 			users := &platformCostUsers{user: user}
 			logs := &platformCostLogs{}
 			billing := &platformCostBilling{}
-			upstream := &platformCostUpstream{t: t}
+			upstream := &platformCostUpstream{t: t, failFirst: true}
 			billingCache := service.NewBillingCacheService(nil, users, nil, nil, nil, nil, cfg, nil)
 			t.Cleanup(billingCache.Stop)
 			slots := service.NewConcurrencyService(&concurrencyCacheMock{
@@ -178,6 +183,10 @@ func TestIntelligencePlatformNormalHandlersRecordEveryConfiguredAdminKey(t *test
 				result := gateway.RunIntelligenceCheck(service.WithIntelligencePlatformRequests(context.Background(), c, probe, ""), c, group)
 				require.NotNil(t, result.Fingerprint, "%+v", result)
 				require.Len(t, result.Fingerprint.Samples, 3, "%+v", result.Fingerprint)
+				if keyID == 1381 {
+					require.Len(t, result.Fingerprint.Samples[0].Retries, 1, "temporary failure must return to the shared round retry controller")
+					require.Equal(t, 503, result.Fingerprint.Samples[0].Retries[0].HTTPStatus)
+				}
 				for _, sample := range result.Fingerprint.Samples {
 					require.Empty(t, sample.ErrorCode, "%+v", sample)
 					require.EqualValues(t, 7, sample.AccountID)
@@ -186,10 +195,31 @@ func TestIntelligencePlatformNormalHandlersRecordEveryConfiguredAdminKey(t *test
 					ids[sample.RequestID] = true
 				}
 			}
+			recoveryCalls := 0
+			if protocol == "responses" {
+				generation := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+				account.Extra["intelligence_pause_until"] = generation
+				account.Extra["intelligence_recovery_required"] = true
+				c := intelligence.DefaultConfig(79)
+				c.Model, c.Protocol, c.APIKeyID, c.UpdatedBy = "gpt-6.3-astra", protocol, 1381, 1
+				probe := &intelligence.HTTPProbe{Endpoint: server.URL, Resolve: func(_ context.Context, config intelligence.Config) (string, error) {
+					for secret, key := range keys {
+						if key.ID == config.APIKeyID {
+							return secret, nil
+						}
+					}
+					return "", errors.New("unknown configured key")
+				}, LoadDubias: func(context.Context) (intelligence.DubiasScorer, error) { return platformCostScorer{}, nil }}
+				claim := &intelligence.RecoveryClaim{AccountID: account.ID, Generation: generation, Config: c}
+				result := gateway.RunIntelligenceRecovery(service.WithIntelligencePlatformRequests(context.Background(), c, probe, generation), claim)
+				require.EqualValues(t, account.ID, result.AccountID)
+				require.Empty(t, result.Answer, "recovery history stays status-only")
+				recoveryCalls = 3
+			}
 			rows := logs.snapshot()
-			require.Len(t, rows, 6)
+			require.Len(t, rows, 6+recoveryCalls)
 			totals := map[int64]float64{}
-			for _, row := range rows {
+			for _, row := range rows[:6] {
 				require.EqualValues(t, 1, row.UserID)
 				require.True(t, ids[row.RequestID], row.RequestID)
 				require.Equal(t, 100, row.InputTokens)
@@ -204,10 +234,18 @@ func TestIntelligencePlatformNormalHandlersRecordEveryConfiguredAdminKey(t *test
 			}
 			require.Positive(t, totals[1381])
 			require.InDelta(t, totals[1381], totals[1384], 1e-12)
+			if recoveryCalls > 0 {
+				for _, row := range rows[6:] {
+					require.EqualValues(t, 1, row.UserID)
+					require.EqualValues(t, 1381, row.APIKeyID)
+					require.EqualValues(t, 7, row.AccountID)
+					require.Positive(t, row.ActualCost)
+				}
+			}
 			billing.mu.Lock()
 			calls := billing.calls
 			billing.mu.Unlock()
-			require.Equal(t, 6, calls, "ordinary handlers must bill once per sample")
+			require.Equal(t, 6+recoveryCalls, calls, "each normal sample, including recovery, is billed once")
 		})
 	}
 }

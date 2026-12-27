@@ -53,7 +53,7 @@ func TestIntelligenceRecoveryTargetsPausedAccount(t *testing.T) {
 					if status == "stale" {
 						claim.Generation = "old generation"
 					}
-					result := svc.RunIntelligenceRecovery(context.Background(), claim)
+					result := svc.runIntelligenceRecovery(context.Background(), claim, nil)
 					want := "error"
 					require.Equal(t, want, result.Status)
 					require.Empty(t, result.Answer)

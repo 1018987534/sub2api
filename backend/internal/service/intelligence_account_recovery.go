@@ -15,10 +15,13 @@ import (
 
 type intelligenceRecoveryContextKey struct{}
 
-// RunIntelligenceRecovery bypasses group selection, billing and monitoring
-// handlers, but reuses the exact account's authentication, proxy and protocol
-// forwarding. There is no fallback to another account and no latency recording.
+// RunIntelligenceRecovery pins the paused account while every sample goes
+// through the configured platform key's ordinary API and billing handlers.
+// Recovery cannot silently fall back to unbilled internal forwarding.
 func (s *OpenAIGatewayService) RunIntelligenceRecovery(parent context.Context, claim *intelligence.RecoveryClaim) intelligence.Record {
+	if !hasIntelligencePlatformTransport(parent) {
+		return intelligence.Record{GroupID: claim.Config.GroupID, AccountID: claim.AccountID, CheckedAt: time.Now().UTC(), Status: "error", Error: "fixed_account_configuration_unavailable"}
+	}
 	return s.runIntelligenceRecovery(parent, claim, nil)
 }
 

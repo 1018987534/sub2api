@@ -181,3 +181,16 @@ func TestIntelligencePlatformAdmissionFailureDoesNotDegradeAccount(t *testing.T)
 		Fingerprint: &intelligence.DubiasResult{Reason: "sample_failed", Samples: []intelligence.DubiasSample{{AccountID: 7, ErrorCode: decision.code}}},
 	}, 7), "Key/account admission errors are not evidence of model degradation")
 }
+
+func TestIntelligencePlatformIsRequiredForProductionRunners(t *testing.T) {
+	c := intelligence.DefaultConfig(79)
+	svc := &OpenAIGatewayService{}
+	check := svc.RunIntelligenceCheck(context.Background(), c, &Group{ID: 79})
+	require.Equal(t, "error", check.Status)
+	require.Equal(t, "fixed_account_configuration_unavailable", check.Error)
+	recovery := svc.RunIntelligenceRecovery(context.Background(), &intelligence.RecoveryClaim{AccountID: 7, Config: c})
+	require.Equal(t, "error", recovery.Status)
+	require.Equal(t, "fixed_account_configuration_unavailable", recovery.Error)
+	// No account repository or forwarder was installed: neither runner tried
+	// to select or contact a supplier without a configured platform key.
+}
