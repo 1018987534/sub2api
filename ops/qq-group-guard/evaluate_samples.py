@@ -59,6 +59,14 @@ def run(output):
                 'seconds': round(time.monotonic() - start, 2), 'ocr': extracted['ocr'], 'qr_count': len(extracted['qr']), 'decision': decision}
         results.append(item)
         print(json.dumps(item, ensure_ascii=False), flush=True)
+        if name == 'image_ad':
+            start = time.monotonic()
+            visual = detector.evaluate({'text': '', 'ocr': '', 'qr': [],
+                'images': extracted['images'], 'incomplete': False})
+            visual_item = {'sample': 'image_ad_without_ocr', 'expected_ad': True,
+                'passed': visual['verdict'] == 'ad', 'seconds': round(time.monotonic() - start, 2), 'decision': visual}
+            results.append(visual_item)
+            print(json.dumps(visual_item, ensure_ascii=False), flush=True)
     summary = {'at': int(time.time()), 'kind': 'synthetic_only', 'samples': results,
                'passed': all(item['passed'] for item in results), 'total': len(results)}
     (output / 'evaluation.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n')

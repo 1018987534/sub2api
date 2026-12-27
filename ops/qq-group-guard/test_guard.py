@@ -204,6 +204,11 @@ class EvidenceTests(unittest.TestCase):
     def test_strict_ad_content_cannot_be_exempted_by_a_quote_label(self):
         self.assertEqual('ad', corroborate({**self.result, 'quote_or_question': True}, self.media)['verdict'])
 
+    def test_comma_joined_observed_facts_are_individually_grounded(self):
+        result = {**self.result, 'evidence': ['低价、代充、包月、下单、20元', '加我、微信、https://ads.example.org']}
+        self.assertEqual('ad', corroborate(result, self.media)['verdict'])
+        self.assertEqual('review', corroborate({**result, 'evidence': ['伪造证据、原文没有']}, self.media)['verdict'])
+
     def test_incomplete_image_cannot_supply_only_evidence(self):
         sample = {**self.media, 'text': '', 'ocr': self.media['text'], 'incomplete': True}
         self.assertEqual('review', corroborate(self.result, sample)['verdict'])

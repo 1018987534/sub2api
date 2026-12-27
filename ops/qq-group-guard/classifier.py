@@ -51,7 +51,11 @@ def corroborate(result, media, threshold=0.55):
     combined = '\n'.join([media.get('text', ''), media.get('ocr', ''), *media.get('qr', [])])
     visible = normal(combined)
     evidence = result.get('evidence', [])
-    grounded = [span for span in evidence if isinstance(span, str) and len(normal(span)) >= 2 and normal(span) in visible]
+    # The model can combine several sanitized source facts into one evidence
+    # string. Ground each listed fragment against the original message, never
+    # against our labels or an invented paraphrase.
+    fragments = [piece.strip() for span in evidence for piece in re.split(r'[、，,；;\n]', span)]
+    grounded = list(dict.fromkeys(span for span in fragments if len(normal(span)) >= 2 and normal(span) in visible))
     visual = result.get('visual_evidence', '').strip()
     visual_supported = bool(media.get('images') and len(visual) >= 4)
     intent = result.get('intent')
