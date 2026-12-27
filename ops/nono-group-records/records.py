@@ -148,6 +148,7 @@ class Archive:
     def import_logs(self, root):
         pattern = re.compile(r'^(\d\d:\d\d:\d\d)\s+\w+\s+\[\d+\]\s+\[Event\]\s+(入群|退群|群撤回)\s+(.+)$')
         entity = r'(?:\[([^\]]*)\((\d+)\)\]|(\d+))'
+        target = r'(?:\[[^\]]*\(' + str(self.group) + r'\)\]|' + str(self.group) + r')'
         for path in sorted(p for p in Path(root).iterdir() if re.fullmatch(r'notrainmeow-\d{4}-\d{2}-\d{2}\.log', p.name)):
             try:
                 date = path.name[12:22]
@@ -173,18 +174,16 @@ class Archive:
                         if not match:
                             continue
                         clock, label, text = match.groups()
-                        if not re.search(r'(?:\(' + str(self.group) + r'\)\]|\b' + str(self.group) + r'\b)', text):
-                            continue
                         at = int(datetime.fromisoformat(date + 'T' + clock).replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp())
                         if label in {'入群', '退群'}:
-                            who = re.match(entity + r'\s+(加入|退出|被踢出|随群解散)\s+', text)
+                            who = re.fullmatch(entity + r'\s+(加入|退出|被踢出|随群解散)\s+' + target, text)
                             if not who:
                                 continue
                             name, uid, raw, action = who.groups()
                             self.add_event('join' if label == '入群' else 'leave', number(uid or raw), at,
                                            name=name or '', sub_type=action, source='native_log')
                         else:
-                            who = re.search(r'\|\s*' + entity + r'\s+被\s+' + entity + r'\s+撤回', text)
+                            who = re.fullmatch(target + r'\s*\|\s*' + entity + r'\s+被\s+' + entity + r'\s+撤回', text)
                             if not who:
                                 continue
                             name, uid, raw, _, operator, op_raw = who.groups()

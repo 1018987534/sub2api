@@ -128,6 +128,12 @@ class RecordsTest(unittest.TestCase):
         self.assertEqual(row['content_status'],'no_message_id')
         self.assertEqual(self.archive.events('recall_unlinked')['total'],1)
 
+    def test_log_group_is_not_inferred_from_member_id(self):
+        path = self.root / 'notrainmeow-2026-12-27.log'
+        path.write_text('21:19:44 INFO  [2311475757] [Event] 入群 1104882094 加入 [另一群(123456789)]\n')
+        self.archive.import_logs(self.root)
+        self.assertEqual(self.archive.events('join')['total'], 0)
+
     def test_missing_log_directory_is_reported(self):
         with self.assertRaises(FileNotFoundError):
             self.archive.import_logs(self.root/'missing')
