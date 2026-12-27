@@ -130,6 +130,13 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 					sample.RequestID = id
 				}
 			}
+			var setupError *intelligence.SampleError
+			if errors.As(err, &setupError) {
+				switch setupError.Code {
+				case "endpoint_unavailable", "credential_unavailable", "request_invalid":
+					return "", err
+				}
+			}
 			if writer.overflow {
 				return "", &intelligence.SampleError{Code: "response_too_large"}
 			}
