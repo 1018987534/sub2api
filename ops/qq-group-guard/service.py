@@ -11,7 +11,7 @@ from pathlib import Path
 from collections import defaultdict, OrderedDict
 from core import Moderator, Store, PRIVILEGED
 from cleanup import Cleanup
-from classifier import Detector, quick_decision
+from classifier import Detector, quick_decision, block_uncertain
 from media import collect_segments
 
 
@@ -79,11 +79,13 @@ class Service:
         own = self.api('get_group_member_info', {'group_id': self.group, 'user_id': self.self_id, 'no_cache': True})
         if own.get('role') not in PRIVILEGED:
             raise PermissionError('bot_not_group_admin')
-        warm = self.detector.evaluate({'text': '今天接口返回正常，谢谢。', 'ocr': '', 'qr': [], 'images': [], 'incomplete': False})
+        warm = self.analyse({'text': '今天接口返回正常，谢谢。', 'ocr': '', 'qr': [], 'images': [], 'incomplete': False})
         self.model_ready = warm['verdict'] == 'clean'
-        if not self.model_ready:
-            raise RuntimeError('model_clean_preflight_failed')
-        log('preflight', identity=True, admin=True, model=True, mode=self.config.get('mode', 'observe'))
+        # A failed model check must not disable the owner's fail-closed policy.
+        # QQ identity and admin access remain mandatory; model failures block
+        # content conservatively and are exposed as degraded health.
+        log('preflight', identity=True, admin=True, model=self.model_ready,
+            fail_closed=True, mode=self.config.get('mode', 'observe'))
 
     def ingest(self, event):
         self.last_frame = int(time.time())
@@ -162,8 +164,12 @@ class Service:
         if decision:
             return self.complete(event, decision, started, timing)
         media_started = time.monotonic()
-        with self.media_lock:
-            media = self.media.inspect(event, on_progress=quick_decision)
+        try:
+            with self.media_lock:
+                media = self.media.inspect(event, on_progress=quick_decision)
+        except Exception as error:
+            return self.complete(event, block_uncertain('media_analysis_failed',
+                                 error_type=type(error).__name__), started, timing)
         timing['media_ms'] = round((time.monotonic() - media_started) * 1000)
         decision = media.pop('_quick_decision', None) or quick_decision(media)
         if decision:
@@ -179,11 +185,19 @@ class Service:
             self.store.defer_model(event)
             return None
         analysis_started = time.monotonic()
-        decision = self.detector.evaluate(media)
+        decision = self.analyse(media)
         timing['analysis_ms'] = round((time.monotonic() - analysis_started) * 1000)
         return self.complete(event, decision, started, timing)
 
+    def analyse(self, media):
+        try:
+            return self.detector.evaluate(media)
+        except Exception as error:
+            return block_uncertain('content_analysis_failed', error_type=type(error).__name__)
+
     def complete(self, event, decision, started, timing):
+        if decision.get('verdict') not in ('ad', 'clean'):
+            decision = block_uncertain('uncertain_classification_result')
         self.last_classification = {k: v for k, v in decision.items() if k not in ('evidence', 'visual_evidence')}
         moderation_started = time.monotonic()
         # Fast text and OCR can complete alongside the visual worker. Serialize
@@ -209,10 +223,16 @@ class Service:
         return outcome
 
     def finish_event(self, event, outcome):
-        needs_review = (outcome in ('review', 'unconfirmed') or outcome.startswith('muted_recall_')
-                        or outcome in ('member_cleanup_review', 'member_cleanup_failed',
-                                       'member_cleanup_unknown', 'member_cleanup_planned'))
-        self.store.finish(self.group, event['message_id'], 'review' if needs_review else 'done')
+        # These are observed execution errors, never a classification-review
+        # queue. Persist unknown writes without replaying an unsafe mutation.
+        if outcome in ('unconfirmed', 'execution_unconfirmed', 'muted_recall_unknown',
+                       'member_cleanup_unknown', 'member_cleanup_planned'):
+            state = 'execution_unconfirmed'
+        elif outcome == 'execution_failed' or outcome.endswith(('_failed', '_identity_mismatch')):
+            state = 'execution_failed'
+        else:
+            state = 'done'
+        self.store.finish(self.group, event['message_id'], state)
 
     def model_work(self):
         while not self.stopping.is_set():
@@ -220,7 +240,7 @@ class Service:
             if not event:
                 self.store.wait_for_event(model=True)
                 continue
-            outcome = 'review'
+            outcome = 'execution_failed'
             try:
                 key = (event['group_id'], str(event['message_id']))
                 with self.model_cache_lock:
@@ -230,17 +250,21 @@ class Service:
                 else:
                     started = queued = time.monotonic()
                     timing = {'media_rebuilt': True}
-                    with self.media_lock:
-                        media = self.media.inspect(event, on_progress=quick_decision)
+                    try:
+                        with self.media_lock:
+                            media = self.media.inspect(event, on_progress=quick_decision)
+                    except Exception as error:
+                        media = {'_quick_decision': block_uncertain('media_analysis_failed',
+                                 error_type=type(error).__name__)}
                     timing['media_ms'] = round((time.monotonic() - started) * 1000)
                 timing['model_queue_ms'] = round((time.monotonic() - queued) * 1000)
                 analysis_started = time.monotonic()
-                decision = media.pop('_quick_decision', None) or self.detector.evaluate(media)
+                decision = media.pop('_quick_decision', None) or self.analyse(media)
                 timing['analysis_ms'] = round((time.monotonic() - analysis_started) * 1000)
                 outcome = self.complete(event, decision, started, timing)
             except Exception as error:
                 self.last_error = type(error).__name__
-                log('message_review_required', error=self.last_error, lane='model')
+                log('moderation_execution_failed', error=self.last_error, lane='model')
             finally:
                 try:
                     self.finish_event(event, outcome)
@@ -271,12 +295,12 @@ class Service:
                 if not event:
                     self.store.wait_for_event(fast=fast)
                     continue
-                outcome = 'review'
+                outcome = 'execution_failed'
                 try:
                     outcome = self.process_event(event, defer=True)
                 except Exception as error:
                     self.last_error = type(error).__name__
-                    log('message_review_required', error=self.last_error)
+                    log('moderation_execution_failed', error=self.last_error)
                 if outcome is not None:
                     self.finish_event(event, outcome)
             except Exception as error:
@@ -286,7 +310,10 @@ class Service:
 
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
-                'policy': 'suspected-ad-sexual-recall-permanent-v2', 'confidence': self.config.get('confidence', 0.55),
+                'policy': 'fail-closed-no-review-recall-permanent-v3',
+                'uncertain_content_action': 'recall_and_permanent_mute',
+                'confidence': self.config.get('confidence', 0.55),
+                'ban_records_command': 'python service.py --bans',
                 'pipeline': 'immediate-text-ocr-visual',
                 'policy_effective_at': self.config.get('policy_effective_at', 0),
                 'group_id': self.group, 'self_id': self.self_id, 'connected': self.connected, 'model_ready': self.model_ready,
@@ -321,9 +348,14 @@ class Service:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--status', action='store_true')
+    parser.add_argument('--bans', action='store_true', help='Read-only persistent ban and renewal records')
+    parser.add_argument('--user-id', type=int, help='Filter --bans by QQ user ID')
     args = parser.parse_args()
     path = os.environ.get('GUARD_CONFIG', '/run/guard/config.json')
     config = json.loads(Path(path).read_text())
+    if args.bans:
+        print(json.dumps(Store.ban_records(config['state_path'], int(config['group_id']), args.user_id), ensure_ascii=False))
+        return
     token = Path(os.environ.get('ONEBOT_TOKEN_FILE', '/run/guard/onebot-token')).read_text().strip()
     if args.status:
         with urllib.request.urlopen('http://127.0.0.1:' + str(config.get('health_port', 17101)) + '/healthz', timeout=5) as response:

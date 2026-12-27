@@ -130,6 +130,6 @@ class MediaInspector:
         result['ocr'] = '\n'.join(dict.fromkeys(ocr))[:10000]
         result['qr'] = list(dict.fromkeys(result['qr']))[:12]
         # Up to eight source images, three sampled animation frames each.
-        # Unsampled animation frames and source-image overflow remain review,
-        # never a claim that the whole message was inspected and clean.
+        # Unsampled animation frames and source-image overflow are incomplete;
+        # the owner's strict classifier blocks these, never calls them clean.
         return result

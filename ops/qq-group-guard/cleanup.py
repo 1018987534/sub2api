@@ -153,12 +153,12 @@ class Cleanup:
             actual = self.api('get_msg', {'message_id': int(event['message_id'])})
         except Exception as error:
             self.read_error(event, 'get_msg_' + type(error).__name__)
-            return 'review'
+            return 'read_failed'
         if (not isinstance(actual, dict) or not self.valid(actual)
                 or str(actual['message_id']) != str(event['message_id'])
                 or int(actual['user_id']) != int(event['user_id'])):
             self.read_error(event, 'message_identity_mismatch', terminal=True)
-            return 'review'
+            return 'identity_mismatch'
         # A promotion during the get_msg read must also stop the write.
         if self.moderator.roles(event['user_id'])['role'] in PRIVILEGED:
             return 'privileged'

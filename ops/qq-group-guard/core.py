@@ -3,7 +3,10 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 PRIVILEGED = {"admin", "owner"}
 LONG_BAN_SECONDS = 30 * 24 * 3600
@@ -35,6 +38,10 @@ class Store:
           group_id INTEGER,message_id TEXT,user_id INTEGER,state TEXT,
           created_at INTEGER,detail TEXT,
           PRIMARY KEY(group_id,message_id));
+        CREATE TABLE IF NOT EXISTS ban_events(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,group_id INTEGER,user_id INTEGER,
+          kind TEXT,at INTEGER,previous_until INTEGER,muted_until INTEGER,detail TEXT);
+        CREATE INDEX IF NOT EXISTS ban_events_member ON ban_events(group_id,user_id,id);
         """)
         with self.db:
             if 'received_at_ms' not in {row[1] for row in self.db.execute('PRAGMA table_info(inbox)')}:
@@ -110,10 +117,14 @@ class Store:
             row = self.db.execute("SELECT state FROM actions WHERE group_id=? AND message_id=?", (plan['group_id'], plan['message_id'])).fetchone()
             if not row or row['state'] != 'planned':
                 return False
+            previous = self.member(plan['group_id'], plan['user_id'])
             self.db.execute("UPDATE actions SET state='applied' WHERE group_id=? AND message_id=?", (plan['group_id'], plan['message_id']))
             self.db.execute("INSERT INTO strikes VALUES(?,?,?,?,?,?,?) ON CONFLICT(group_id,user_id) DO UPDATE SET count=excluded.count,last_at=excluded.last_at,last_event_time=excluded.last_event_time,muted_until=excluded.muted_until,permanent=excluded.permanent",
                 (plan['group_id'], plan['user_id'], plan['strike'], now, event_time, actual_until,
                  int(plan['duration'] >= LONG_BAN_SECONDS)))
+            self.db.execute('INSERT INTO ban_events(group_id,user_id,kind,at,previous_until,muted_until,detail) VALUES(?,?,?,?,?,?,?)',
+                (plan['group_id'], plan['user_id'], 'ban_confirmed', now, previous['muted_until'] if previous else 0,
+                 actual_until, 'action:' + str(plan['message_id'])))
             return True
 
     def claim_recall(self, event, now):
@@ -145,13 +156,57 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute("SELECT * FROM strikes WHERE permanent=1")]
 
-    def suspend(self, group, user):
+    def suspend(self, group, user, reason='human_unmute', now=None):
         with self.lock, self.db:
+            previous = self.member(group, user)
             self.db.execute("UPDATE strikes SET permanent=0 WHERE group_id=? AND user_id=?", (group, user))
+            if previous and previous['permanent']:
+                self.ban_event(group, user, 'renewal_stopped', previous['muted_until'],
+                               previous['muted_until'], reason, now)
 
-    def renewed(self, group, user, until):
+    def renewed(self, group, user, until, now=None):
         with self.lock, self.db:
+            previous = self.member(group, user)
             self.db.execute("UPDATE strikes SET muted_until=? WHERE group_id=? AND user_id=?", (until, group, user))
+            self.ban_event(group, user, 'renewal_confirmed', previous['muted_until'] if previous else 0, until, '', now)
+
+    def ban_event(self, group, user, kind, previous_until, until, detail='', now=None):
+        with self.lock, self.db:
+            self.db.execute('INSERT INTO ban_events(group_id,user_id,kind,at,previous_until,muted_until,detail) VALUES(?,?,?,?,?,?,?)',
+                (group, user, kind, int(time.time() if now is None else now), previous_until, until, detail))
+
+    @staticmethod
+    def ban_records(path, group, user=None):
+        """Read-only admin view. Never initialize Store or reset live workers."""
+        with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            where, params = 'group_id=?', [group]
+            if user is not None:
+                where += ' AND user_id=?'
+                params.append(user)
+            def rows(table, order):
+                return [dict(row) for row in db.execute('SELECT * FROM ' + table + ' WHERE ' + where + ' ORDER BY ' + order, params)]
+            members = rows('strikes', 'last_at DESC')
+            actions = rows('actions', 'created_at DESC')
+            for action in actions:
+                try:
+                    detail = json.loads(action.pop('detail'))
+                except (ValueError, TypeError):
+                    detail = {}
+                action['reason'] = detail.get('reason', '')
+                action['source'] = detail.get('source', '')
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            events = rows('ban_events', 'id DESC LIMIT 500') if 'ban_events' in tables else []
+            bjt = timezone(timedelta(hours=8))
+            for row in members + actions + events:
+                for key in ('last_at', 'created_at', 'at', 'muted_until', 'previous_until', 'requested_until'):
+                    if row.get(key):
+                        row[key + '_bjt'] = datetime.fromtimestamp(row[key], bjt).isoformat()
+            return {'group_id': group, 'source': 'persisted_records_not_live_qq_readback',
+                    'renew_every_seconds': 3600, 'renew_when_remaining_seconds': 86400,
+                    'duration_seconds': LONG_BAN_SECONDS, 'members': members,
+                    'actions': actions, 'renewal_events': events, 'renewal_events_limit': 500,
+                    'history_note': 'Older bans retain action records; renewal events are recorded from this release onward.'}
 
     def status(self):
         with self.lock:
@@ -162,6 +217,8 @@ class Store:
                 'model_queue': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state IN ('model_pending','model_processing')").fetchone()[0],
                 'processed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state NOT IN ('new','new_fast','processing','processing_fast','model_pending','model_processing')").fetchone()[0],
                 'review': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='review'").fetchone()[0],
+                'execution_failed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='execution_failed'").fetchone()[0],
+                'execution_unconfirmed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='execution_unconfirmed'").fetchone()[0],
                 'applied': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='applied'").fetchone()[0],
                 'unconfirmed': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='planned'").fetchone()[0],
                 'permanent': self.db.execute("SELECT COUNT(*) FROM strikes WHERE permanent=1").fetchone()[0],
@@ -192,18 +249,18 @@ class Moderator:
             raise PermissionError('target_role_unknown')
         return target
 
-    def apply(self, event, decision, metrics=None):
+    def apply(self, event, decision, metrics=None, allow_historical=False):
         if event.get('group_id') != self.group_id or event.get('user_id') == self.self_id:
             return 'out_of_scope'
         now = int(self.now())
-        if int(event.get('time', 0)) < self.store.activated_at or now - int(event.get('time', 0)) > 600:
+        if not allow_historical and (int(event.get('time', 0)) < self.store.activated_at or now - int(event.get('time', 0)) > 600):
             return 'stale'
         # This second fresh lookup runs after OCR/inference, catching promotions.
         target = self.roles(event['user_id'])
         if target['role'] in PRIVILEGED:
             return 'privileged'
         if decision.get('verdict') != 'ad':
-            return decision.get('verdict', 'review')
+            return decision.get('verdict', 'execution_failed')
         # Recall each detected message, including a queued burst from a member
         # already muted. An uncertain recall is never blindly replayed.
         if self.store.claim_recall(event, now):
@@ -250,7 +307,7 @@ class Moderator:
             return 'applied'
         if int(self.now()) - plan['created_at'] > 90:
             self.store.mark_action(plan, 'unconfirmed')
-            return 'review'
+            return 'execution_unconfirmed'
         return 'unconfirmed'
 
     def renew(self):
@@ -261,19 +318,32 @@ class Moderator:
             try:
                 target = self.roles(state['user_id'])
                 if target['role'] in PRIVILEGED:
-                    self.store.suspend(self.group_id, state['user_id'])
+                    self.store.suspend(self.group_id, state['user_id'], reason='promoted_to_admin', now=now)
                     continue
                 actual = int(target.get('shut_up_timestamp', 0))
                 if actual == 0 and state['muted_until'] > now:
                     # A human lifted the ban early: respect the override.
-                    self.store.suspend(self.group_id, state['user_id'])
+                    self.store.suspend(self.group_id, state['user_id'], now=now)
                     continue
                 if actual - now > 86400:
                     continue
-                self.api('set_group_ban', {'group_id': self.group_id, 'user_id': state['user_id'], 'duration': LONG_BAN_SECONDS})
+                request_error = ''
+                try:
+                    self.api('set_group_ban', {'group_id': self.group_id, 'user_id': state['user_id'], 'duration': LONG_BAN_SECONDS})
+                except Exception as error:
+                    request_error = type(error).__name__
+                # Even a timed-out renewal may have succeeded. Always read back
+                # before recording success; never blindly repeat a write.
                 checked = self.roles(state['user_id'])
+                if checked['role'] in PRIVILEGED:
+                    self.store.suspend(self.group_id, state['user_id'], reason='promoted_to_admin', now=now)
+                    continue
                 until = int(checked.get('shut_up_timestamp', 0))
                 if until >= now + LONG_BAN_SECONDS - 120:
-                    self.store.renewed(self.group_id, state['user_id'], until)
-            except Exception:
-                continue
+                    self.store.renewed(self.group_id, state['user_id'], until, now=now)
+                else:
+                    self.store.ban_event(self.group_id, state['user_id'], 'renewal_unconfirmed',
+                                         state['muted_until'], until, request_error, now)
+            except Exception as error:
+                self.store.ban_event(self.group_id, state['user_id'], 'renewal_failed',
+                                     state['muted_until'], state['muted_until'], type(error).__name__, now)
