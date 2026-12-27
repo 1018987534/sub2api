@@ -99,6 +99,9 @@ func (s *OpenAIGatewayService) acquireIntelligenceRecovery(ctx context.Context, 
 // The trusted internal marker is a context key, never a client-supplied header.
 // Normal checks and recovery both keep the original deadline and account slot.
 func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, cancel context.CancelFunc, account *Account, config intelligence.Config, loader intelligence.DubiasLoader, selection *intelligence.DubiasSelection) intelligence.Record {
+	if platform, _ := ctx.Value(intelligencePlatformKey{}).(*intelligencePlatform); loader == nil && platform != nil && platform.probe != nil {
+		loader = platform.probe.LoadDubias
+	}
 	// Every sample uses the exact isolated account; no group fallback is possible.
 	roundRetriesUsed, question := 0, 0
 	return intelligence.RunSelectedDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
@@ -209,15 +212,19 @@ func (s *OpenAIGatewayService) forwardIntelligenceAttempt(parent context.Context
 	req.Header.Set("Content-Type", "application/json")
 	SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
 	var forwarded *OpenAIForwardResult
-	switch protocol {
-	case "responses":
-		forwarded, err = s.Forward(ctx, c, account, body)
-	case "chat_completions":
-		forwarded, err = s.ForwardAsChatCompletions(ctx, c, account, body, "", "")
-	case "messages":
-		forwarded, err = s.ForwardAsAnthropic(ctx, c, account, body, "", "")
-	default:
-		return nil, intelligence.ErrInvalid
+	if platform, _ := parent.Value(intelligencePlatformKey{}).(*intelligencePlatform); platform != nil {
+		forwarded, err = s.forwardIntelligencePlatformAttempt(ctx, writer, account, platform, path, body)
+	} else {
+		switch protocol {
+		case "responses":
+			forwarded, err = s.Forward(ctx, c, account, body)
+		case "chat_completions":
+			forwarded, err = s.ForwardAsChatCompletions(ctx, c, account, body, "", "")
+		case "messages":
+			forwarded, err = s.ForwardAsAnthropic(ctx, c, account, body, "", "")
+		default:
+			return nil, intelligence.ErrInvalid
+		}
 	}
 	// A parent cancellation, rejection, network error or completed response
 	// is never a locally timed-out probe, even if it races the watchdog.
@@ -236,17 +243,18 @@ func (s *OpenAIGatewayService) forwardIntelligenceAttempt(parent context.Context
 }
 
 type intelligenceRecoveryWriter struct {
-	probe         intelligenceProbeStream
-	progressTimer *time.Timer
-	deadline      time.Time
-	textBytes     int
-	outputStarted bool
-	header        http.Header
-	body          bytes.Buffer
-	stream        *intelligence.ProbeSSE
-	status        int
-	overflow      bool
-	cancel        context.CancelFunc
+	platformFailure *intelligenceAttemptFailure
+	probe           intelligenceProbeStream
+	progressTimer   *time.Timer
+	deadline        time.Time
+	textBytes       int
+	outputStarted   bool
+	header          http.Header
+	body            bytes.Buffer
+	stream          *intelligence.ProbeSSE
+	status          int
+	overflow        bool
+	cancel          context.CancelFunc
 }
 
 func (w *intelligenceRecoveryWriter) Header() http.Header { return w.header }

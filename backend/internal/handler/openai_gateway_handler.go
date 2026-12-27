@@ -508,6 +508,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body must be valid UTF-8 JSON. Send UTF-8 encoded bytes.")
 		return
 	}
+	if !h.bindIntelligencePlatformRequest(c, apiKey, body) {
+		return
+	}
+	defer h.gatewayService.CompleteIntelligencePlatformRequest(c)
 
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
@@ -1236,6 +1240,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
 		}
+		service.RecordIntelligencePlatformError(c.Request.Context(), err)
 		h.gatewayService.RememberOpenAIRequestFailure(c, rotation, account, err, result)
 		if errors.Is(err, service.ErrModelPricingUnavailable) {
 			h.rejectUnpricedModel(c, streamStarted)
@@ -1344,6 +1349,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			} else {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					if service.IsIntelligencePlatformRequest(c.Request.Context()) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					if failoverClientGone(c) {
 						reqLog.Info("openai.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),
@@ -1736,6 +1745,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
+	if !h.bindIntelligencePlatformRequest(c, apiKey, body) {
+		return
+	}
+	defer h.gatewayService.CompleteIntelligencePlatformRequest(c)
+
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -2032,6 +2046,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			forwardCtx = compositePoolReasoningEffortContext(forwardCtx, c, apiKey, account, body, true)
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
+		service.RecordIntelligencePlatformError(c.Request.Context(), err)
 		h.gatewayService.RememberOpenAIRequestFailure(c, rotation, account, err, result)
 		if errors.Is(err, service.ErrModelPricingUnavailable) {
 			h.rejectUnpricedModel(c, streamStarted)
@@ -2121,6 +2136,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			} else {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					if service.IsIntelligencePlatformRequest(c.Request.Context()) {
+						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					if failoverClientGone(c) {
 						reqLog.Info("openai_messages.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),

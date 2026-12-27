@@ -66,7 +66,8 @@ func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyR
 	if settings != nil {
 		routing = settings
 	}
-	var probe intelligence.Prober = &intelligence.HTTPProbe{ResolveEndpoint: intelligenceProbeEndpoint(cfg, routing), Resolve: h.credential}
+	httpProbe := &intelligence.HTTPProbe{ResolveEndpoint: intelligenceProbeEndpoint(cfg, routing), Resolve: h.credential}
+	var probe intelligence.Prober = httpProbe
 	if gateway != nil {
 		probe = intelligence.ProbeFunc(func(ctx context.Context, c intelligence.Config) intelligence.Record {
 			failed := intelligence.Record{GroupID: c.GroupID, CheckedAt: time.Now().UTC(), Status: "error", Error: "fixed_account_configuration_unavailable"}
@@ -77,13 +78,17 @@ func NewIntelligenceHandler(db *sql.DB, cfg *config.Config, keys service.APIKeyR
 			if err != nil || !service.IntelligenceProtectionGroupEligible(group) {
 				return failed
 			}
-			return gateway.RunIntelligenceCheck(ctx, c, group)
+			return gateway.RunIntelligenceCheck(service.WithIntelligencePlatformRequests(ctx, c, httpProbe, ""), c, group)
 		})
 	}
 	h.runner = intelligence.NewRunner(h.store, probe, enabled)
 	if gateway != nil && db != nil {
 		recoveryStore.Recover = gateway.RecoverIntelligenceAccount
-		h.recovery = intelligence.NewRecoveryRunner(recoveryStore, gateway, h.recoveryConfig)
+		recoveryProbe := intelligence.RecoveryProbeFunc(func(ctx context.Context, claim *intelligence.RecoveryClaim) intelligence.Record {
+			ctx = service.WithIntelligencePlatformRequests(ctx, claim.Config, httpProbe, claim.Generation)
+			return gateway.RunIntelligenceRecovery(ctx, claim)
+		})
+		h.recovery = intelligence.NewRecoveryRunner(recoveryStore, recoveryProbe, h.recoveryConfig)
 	}
 	if cfg.IsControl() && os.Getenv("INTELLIGENCE_CHECKS_DISABLE_RUNNER") != "1" {
 		releasecontrol.Start("IntelligenceRunner", h.runner.Start)

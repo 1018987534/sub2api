@@ -2629,6 +2629,9 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 	useUpstreamTokenCost bool,
 	platformOverride ...string,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	if selected, bound, err := intelligencePlatformSelection(ctx, groupID, excludedIDs); bound {
+		return selected, OpenAIAccountScheduleDecision{}, err
+	}
 	platform := PlatformOpenAI
 	if len(platformOverride) > 0 {
 		platform = platformOverride[0]
