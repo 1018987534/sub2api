@@ -57,6 +57,9 @@ class Archive:
             name TEXT,sent_at INTEGER,content TEXT,segment_types TEXT,content_status TEXT,source TEXT);
           CREATE TABLE IF NOT EXISTS events(event_key TEXT PRIMARY KEY,kind TEXT,user_id INTEGER,
             name TEXT,at INTEGER,operator_id INTEGER,message_id TEXT,sub_type TEXT,source TEXT);
+          CREATE TABLE IF NOT EXISTS identities(user_id INTEGER PRIMARY KEY,
+            group_card TEXT DEFAULT '',nickname TEXT DEFAULT '',historical_name TEXT DEFAULT '',
+            card_at INTEGER DEFAULT 0,nickname_at INTEGER DEFAULT 0,historical_at INTEGER DEFAULT 0);
           CREATE INDEX IF NOT EXISTS event_member_time ON events(user_id,at);
           CREATE INDEX IF NOT EXISTS event_kind_time ON events(kind,at);
         ''')
@@ -67,6 +70,54 @@ class Archive:
         with self.db:
             self.db.execute('INSERT OR IGNORE INTO meta VALUES(?,?)', ('group_id', str(self.group)))
             self.db.execute('INSERT OR IGNORE INTO meta VALUES(?,?)', ('started_at', str(int(time.time()))))
+
+        # Existing names have mixed native sources; migrate as historical, not invented group cards.
+        if not self.meta('identity_cache_v1'):
+            with self.lock:
+                rows = list(self.db.execute("SELECT user_id,name,observed_at FROM members UNION ALL SELECT user_id,name,sent_at FROM messages UNION ALL SELECT user_id,name,at FROM events"))
+            for uid, name, at in rows:
+                self.remember_name(uid, historical=name, at=at)
+            with self.lock, self.db:
+                self.db.execute("DELETE FROM meta WHERE key LIKE 'log:%'")
+            self.meta('identity_cache_v1', 1)
+
+    def remember_name(self, user, card='', nickname='', historical='', at=None, authoritative=False):
+        user = number(user)
+        if user <= 0:
+            return
+        card, nickname, historical = (str(value or '').strip()[:512] for value in (card, nickname, historical))
+        at = number(at) or int(time.time())
+        with self.lock, self.db:
+            self.db.execute('INSERT OR IGNORE INTO identities(user_id) VALUES(?)', (user,))
+            for column, clock, value, replace_empty in [('group_card','card_at',card,authoritative),
+                    ('nickname','nickname_at',nickname,False), ('historical_name','historical_at',historical,False)]:
+                if value or replace_empty:
+                    self.db.execute(f'UPDATE identities SET {column}=?,{clock}=? WHERE user_id=? AND {clock}<=?',
+                                    (value, at, user, at))
+
+    def identity(self, user, fallback=''):
+        with self.lock:
+            row = self.db.execute('SELECT group_card,nickname,historical_name FROM identities WHERE user_id=?', (number(user),)).fetchone()
+        if row:
+            for value, kind in zip(row, ['group_card','qq_nickname','historical']):
+                if value:
+                    return {'name':value, 'name_type':kind}
+        return {'name':fallback or '', 'name_type':'historical' if fallback else 'unknown'}
+
+    def decorate_identity(self, row):
+        row.update(self.identity(row['user_id'], row.get('name', '')))
+        if row.get('operator_id'):
+            operator = self.identity(row['operator_id'])
+            row.update(operator_name=operator['name'], operator_name_type=operator['name_type'])
+        return row
+
+    def name_candidates(self, extra=()):
+        with self.lock:
+            users = {number(row[0]) for row in self.db.execute('SELECT user_id FROM events UNION SELECT operator_id FROM events UNION SELECT user_id FROM messages UNION SELECT user_id FROM members')}
+            present = {row[0] for row in self.db.execute('SELECT user_id FROM members WHERE present=1')}
+        users.update(number(uid) for uid in extra)
+        return [uid for uid in sorted(users) if uid>0 and self.identity(uid)['name_type']!='group_card'
+                and not (uid in present and self.identity(uid)['name_type']=='qq_nickname')]
 
     def close(self):
         with self.lock:
@@ -82,6 +133,7 @@ class Archive:
     def add_event(self, kind, user, at, name='', operator=0, message_id=None, sub_type='', source='onebot', key=None):
         if not user or not at:
             return
+        self.remember_name(user, historical=name, at=at)
         key = key or (f'{kind}:{message_id}' if message_id is not None else f'{kind}:{user}:{at}')
         with self.lock, self.db:
             self.db.execute('''INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)
@@ -101,6 +153,7 @@ class Archive:
             mid = event.get('message_id')
             if mid is None or not user or not at:
                 return False
+            self.remember_name(user, sender.get('card'), sender.get('nickname'), at=at)
             content, kinds = message_content(event.get('message', event.get('raw_message', '')))
             status = 'truncated' if len(content) > 262144 else 'captured'
             with self.lock, self.db:
@@ -116,6 +169,7 @@ class Archive:
         mid = event.get('message_id') if kind == 'recall' else None
         if kind == 'recall' and mid is None:
             return False
+        self.remember_name(user, sender.get('card'), sender.get('nickname'), at=at)
         self.add_event(kind, user, at, name, number(event.get('operator_id')),
                        str(mid) if mid is not None else None, str(event.get('sub_type', '')), source)
         if kind in {'join', 'leave'} and user and at:
@@ -137,6 +191,7 @@ class Archive:
                 uid, joined = number(member.get('user_id')), number(member.get('join_time'))
                 if not uid:
                     continue
+                self.remember_name(uid, member.get('card'), member.get('nickname'), at=observed_at, authoritative=True)
                 name = str(member.get('card') or member.get('nickname') or '')
                 self.db.execute('''INSERT INTO members VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
                   name=excluded.name,join_at=excluded.join_at,present=1,observed_at=excluded.observed_at
@@ -186,7 +241,8 @@ class Archive:
                             who = re.fullmatch(target + r'\s*\|\s*' + entity + r'\s+被\s+' + entity + r'\s+撤回', text)
                             if not who:
                                 continue
-                            name, uid, raw, _, operator, op_raw = who.groups()
+                            name, uid, raw, operator_name, operator, op_raw = who.groups()
+                            self.remember_name(number(operator or op_raw), historical=operator_name, at=at)
                             # No ID in native notices. Preserve separately; never guess original text.
                             key = 'log-recall:' + hashlib.sha256((path.name + ':' + str(start)).encode()).hexdigest()
                             self.add_event('recall_unlinked', number(uid or raw), at, name=name or '',
@@ -218,10 +274,8 @@ class Archive:
             db.row_factory = sqlite3.Row
             rows = [dict(row) for row in db.execute('SELECT user_id,count,muted_until,permanent,last_at FROM strikes WHERE group_id=? ORDER BY last_at DESC', (self.group,))]
             history = [dict(row) for row in db.execute('SELECT user_id,kind,at,previous_until,muted_until FROM ban_events WHERE group_id=? ORDER BY id DESC LIMIT 200', (self.group,))]
-        with self.lock:
-            names = {r['user_id']: r['name'] for r in self.db.execute('SELECT user_id,name FROM members')}
-        for row in rows:
-            row['name'] = names.get(row['user_id'], '')
+        for row in [*rows, *history]:
+            self.decorate_identity(row)
         return {'list': rows, 'history': history, 'available': True}
 
     def events(self, kind='', user=0, limit=50, offset=0):
@@ -257,6 +311,7 @@ class Archive:
                 row['duration_seconds'] = row['at'] - joined if row['kind'] == 'leave' and joined is not None else None
                 row['name'] = row['name'] or row.pop('message_name') or row.pop('member_name') or ''
                 row.pop('message_name', None); row.pop('member_name', None)
+                self.decorate_identity(row)
                 if row['kind'].startswith('recall') and row['content_status'] is None:
                     row['content_status'] = 'no_message_id' if row['message_id'] is None else 'not_retained'
             return {'list': rows, 'total': total, 'limit': limit, 'offset': offset}
@@ -267,6 +322,8 @@ class Archive:
         with self.lock:
             total = self.db.execute(f'SELECT count(*) FROM members {where}', args).fetchone()[0]
             rows = [dict(r) for r in self.db.execute(f'SELECT * FROM members {where} ORDER BY join_at DESC,user_id LIMIT ? OFFSET ?', [*args, limit, offset])]
+        for row in rows:
+            self.decorate_identity(row)
         return {'list': rows, 'total': total, 'limit': limit, 'offset': offset}
 
     def summary(self):

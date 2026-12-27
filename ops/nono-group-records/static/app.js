@@ -9,7 +9,14 @@ const sources = {onebot:'实时事件',qq_join_time:'QQ入群时间',native_log:
 const subtypes = {leave:'自行退群',kick:'被移出群',kick_me:'机器人被移出',approve:'审核入群',invite:'邀请入群',guard_confirmed:'机器人已确认撤回'};
 function element(tag, text, cls) { const e=document.createElement(tag); if(text!=null)e.textContent=String(text); if(cls)e.className=cls; return e; }
 function field(card, label, value) { const p=element('p');p.append(element('span',label+'：','label'),element('span',value));card.append(p); }
-function identity(row) { return row.name ? row.name+'（'+row.user_id+'）' : String(row.user_id); }
+function identity(row, operator=false) {
+  const id=operator?row.operator_id:row.user_id;
+  const name=operator?row.operator_name:row.name;
+  const kind=operator?row.operator_name_type:row.name_type;
+  if(!name)return String(id)+'（昵称未知）';
+  const note=kind==='qq_nickname'?'，QQ昵称':kind==='historical'?'，历史昵称':'';
+  return name+'（QQ：'+id+note+'）';
+}
 async function api(path) {
   const token=localStorage.getItem('notrainmeow_token');
   if(!token) throw Object.assign(new Error('请先登录管理站，再从菜单进入群数据。'),{auth:true});
@@ -27,7 +34,7 @@ function renderEvent(row) {
   field(card,'事件时间',formatTime(row.at));
   if(row.kind==='join'||row.kind==='leave')field(card,'入群时间',formatTime(row.join_at));
   if(row.kind==='leave')field(card,'在群时长',duration(row.duration_seconds));
-  if(row.operator_id)field(card,'操作者',row.operator_id);
+  if(row.operator_id)field(card,'操作者',identity(row,true));
   if(row.sub_type)field(card,'事件说明',subtypes[row.sub_type]||row.sub_type);
   if(row.kind.startsWith('recall')){
     field(card,'消息ID',row.message_id??'未知（历史日志未记录）');
@@ -46,7 +53,7 @@ function renderBans(data){
  for(const row of data.list.filter(r=>!state.user||String(r.user_id)===state.user)){
   const card=element('article',null,'record');card.append(element('h2',identity(row)));field(card,'续期标记',row.permanent?'永久禁言（自动续期）':'已停止自动续期');field(card,'当前记录到期',formatTime(row.muted_until));field(card,'已记录处罚次数',row.count);
   const history=data.history.filter(e=>e.user_id===row.user_id);const details=element('details');details.append(element('summary','续期与状态记录（最近 '+history.length+' 条）'));
-  for(const e of history)details.append(element('p',formatTime(e.at)+' · '+(kinds[e.kind]||e.kind)+' · 到期 '+formatTime(e.muted_until)));card.append(details);fragment.append(card);
+  for(const e of history)details.append(element('p',formatTime(e.at)+' · '+identity(e)+' · '+(kinds[e.kind]||e.kind)+' · 到期 '+formatTime(e.muted_until)));card.append(details);fragment.append(card);
  }return fragment;
 }
 async function load(){

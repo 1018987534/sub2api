@@ -16,7 +16,7 @@ from records import Archive, number
 
 ASSETS = Path(__file__).parent / 'static'
 NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-READ_ACTIONS = {'get_login_info', 'get_group_member_list', 'get_group_msg_history', 'get_msg'}
+READ_ACTIONS = {'get_login_info', 'get_group_member_list', 'get_group_msg_history', 'get_msg', 'get_group_member_info', 'get_stranger_info'}
 
 
 # The deployed OneBot listens only inside the existing QQ network namespace.
@@ -25,7 +25,7 @@ REMOTE_READER = r"""
 import json,sys,urllib.request
 try:
  p=json.loads(sys.stdin.readline())
- allowed={'/_events','/get_login_info','/get_group_member_list','/get_group_msg_history','/get_msg'}
+ allowed={'/_events','/get_login_info','/get_group_member_list','/get_group_msg_history','/get_msg','/get_group_member_info','/get_stranger_info'}
  if p['path'] not in allowed:raise ValueError('read_only_path_required')
  token=open('/run/guard/onebot-token').read().strip()
  request=urllib.request.Request('http://127.0.0.1:3000'+p['path'],
@@ -120,6 +120,8 @@ class Collector:
         self.stop = threading.Event()
         self.recovery_attempted = set()
         self.refresh_error = None
+        self.name_refresh = threading.Event()
+        self.name_attempts = {}
 
     def maintenance(self):
         while not self.stop.is_set():
@@ -138,6 +140,7 @@ class Collector:
                     self.archive.ingest({**event, 'post_type': 'message', 'message_type': 'group'}, 'qq_history')
                 self.archive.import_logs(self.config['logs_dir'])
                 missing = self.archive.import_guard(self.config['guard_db'])
+                self.name_refresh.set()
                 for mid in missing[:200]:
                     if mid in self.recovery_attempted:
                         continue
@@ -152,6 +155,41 @@ class Collector:
                 self.refresh_error = type(error).__name__
                 print(json.dumps({'event': 'collection_refresh_error', 'type': self.refresh_error}), flush=True)
             self.stop.wait(300)
+
+    def refresh_names_once(self):
+        bans = self.archive.bans(self.config['guard_db'])
+        candidates = self.archive.name_candidates(row['user_id'] for row in [*bans['list'], *bans['history']])
+        now = int(time.time())
+        eligible = [uid for uid in candidates if now-self.name_attempts.get(uid,0)>=3600]
+        for uid in eligible[:100]:
+            if self.stop.is_set():
+                break
+            self.name_attempts[uid] = now
+            try:
+                profile = self.api.call('get_group_member_info', {'group_id': self.archive.group, 'user_id': uid, 'no_cache': True})
+                if isinstance(profile, dict) and number(profile.get('user_id')) == uid and number(profile.get('group_id')) == self.archive.group:
+                    # Even a successful empty fallback cannot establish group membership or erase a known card.
+                    self.archive.remember_name(uid, profile.get('card'), profile.get('nickname'), at=now)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass
+            try:
+                if self.archive.identity(uid)['name_type'] not in {'group_card','qq_nickname'}:
+                    profile = self.api.call('get_stranger_info', {'user_id': uid, 'no_cache': True})
+                    if isinstance(profile, dict) and number(profile.get('user_id')) == uid:
+                        self.archive.remember_name(uid, nickname=profile.get('nickname'), at=now)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                continue
+
+    def names(self):
+        while not self.stop.is_set():
+            self.name_refresh.wait(60)
+            self.name_refresh.clear()
+            if self.stop.is_set():
+                break
+            try:
+                self.refresh_names_once()
+            except (OSError, sqlite3.Error):
+                pass
 
     def listen(self):
         delay = 1
@@ -174,7 +212,8 @@ class Collector:
                             if data:
                                 event = json.loads('\n'.join(data))
                                 if isinstance(event, dict):
-                                    self.archive.ingest(event)
+                                    if self.archive.ingest(event) and event.get('post_type')=='notice':
+                                        self.name_refresh.set()
                             data, size = [], 0
             except Exception as error:
                 self.last_error = type(error).__name__
@@ -274,7 +313,7 @@ def main():
     if number(identity.get('user_id')) != int(config['self_id']):
         raise RuntimeError('identity_mismatch')
     collector = Collector(archive, api, config)
-    for method in [collector.listen, collector.maintenance]:
+    for method in [collector.listen, collector.maintenance, collector.names]:
         threading.Thread(target=method, daemon=True).start()
     ThreadingHTTPServer(('127.0.0.1', 15100), handler_for(archive, config, collector)).serve_forever()
 
