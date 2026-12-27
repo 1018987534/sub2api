@@ -148,7 +148,7 @@ class Archive:
     def import_logs(self, root):
         pattern = re.compile(r'^(\d\d:\d\d:\d\d)\s+\w+\s+\[\d+\]\s+\[Event\]\s+(入群|退群|群撤回)\s+(.+)$')
         entity = r'(?:\[([^\]]*)\((\d+)\)\]|(\d+))'
-        for path in sorted(Path(root).glob('notrainmeow-????-??-??.log')):
+        for path in sorted(p for p in Path(root).iterdir() if re.fullmatch(r'notrainmeow-\d{4}-\d{2}-\d{2}\.log', p.name)):
             try:
                 date = path.name[12:22]
                 datetime.strptime(date, '%Y-%m-%d')

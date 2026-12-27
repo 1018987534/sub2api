@@ -128,6 +128,10 @@ class RecordsTest(unittest.TestCase):
         self.assertEqual(row['content_status'],'no_message_id')
         self.assertEqual(self.archive.events('recall_unlinked')['total'],1)
 
+    def test_missing_log_directory_is_reported(self):
+        with self.assertRaises(FileNotFoundError):
+            self.archive.import_logs(self.root/'missing')
+
     def test_log_partial_lines(self):
         path = self.root / 'notrainmeow-2026-12-27.log'
         text = '21:19:44 INFO  [2311475757] [Event] 入群 10001 加入 [测试群(1104882094)]'

@@ -8,7 +8,7 @@
       const parent=logs.parentElement;
       if(!parent||parent.querySelector('[data-nono-group-records]'))continue;
       const link=logs.cloneNode(true);link.href='/group-records';link.dataset.nonoGroupRecords='true';
-      link.removeAttribute('aria-current');link.title='群数据：入退群、撤回原文与永久禁言';
+      link.removeAttribute('aria-current');link.removeAttribute('data-active');link.title='群数据：入退群、撤回原文与永久禁言';
       const walker=document.createTreeWalker(link,NodeFilter.SHOW_TEXT);let node;
       while((node=walker.nextNode())){
         if(node.textContent.trim()==='日志')node.textContent=node.textContent.replace('日志','群数据');
