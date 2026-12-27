@@ -25,7 +25,7 @@ func TestOpenAIAccountRequestRejectionFailover(t *testing.T) {
 			body         string
 			wantFailover bool
 		}{
-			{"provider_instruction_policy", http.StatusBadRequest, accountInstructionRejectionBody, true},
+			{"provider_instruction_policy", http.StatusBadRequest, accountInstructionRejectionBody, false},
 			{"missing_model_400", http.StatusBadRequest, `{"error":{"code":"model_not_found","message":"unknown model"}}`, true},
 			{"missing_model_404_type", http.StatusNotFound, `{"error":{"type":"model_not_found","message":"Model is not supported by any configured account in this group"}}`, true},
 			{"invalid_schema", http.StatusBadRequest, openAIInvalidFunctionParametersBody, false},
@@ -77,7 +77,7 @@ func TestOpenAIAccountRequestRejectionFailover(t *testing.T) {
 	}
 }
 
-func TestOpenAIAccountRequestRejectionPoolSkipsSameAccountRetry(t *testing.T) {
+func TestOpenAIAccountRequestSafetyRefusalDoesNotRetryPool(t *testing.T) {
 	for _, passthrough := range []bool{false, true} {
 		t.Run(fmt.Sprintf("passthrough_%t", passthrough), func(t *testing.T) {
 			c, _ := newOpenAIUpstreamErrorTestContext(t)
@@ -91,9 +91,9 @@ func TestOpenAIAccountRequestRejectionPoolSkipsSameAccountRetry(t *testing.T) {
 			svc.httpUpstream = &httpUpstreamRecorder{resp: newOpenAIUpstreamErrorResponse(http.StatusBadRequest, string(body))}
 			_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-6.1-sol","input":"hello","stream":false}`))
 			var failover *UpstreamFailoverError
-			require.ErrorAs(t, err, &failover)
-			require.True(t, failover.ShouldRetryNextAccount())
-			require.False(t, failover.RetryableOnSameAccount, "a provider's instruction policy cannot be fixed by retrying that provider")
+			require.Error(t, err)
+			require.False(t, errors.As(err, &failover), "safety refusals remain terminal under the v0.2.33 policy")
+			require.True(t, c.Writer.Written())
 		})
 	}
 }

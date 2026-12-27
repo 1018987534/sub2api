@@ -39,7 +39,7 @@ func (u *modelPricingAdmissionUpstream) Do(req *http.Request, _ string, _ int64,
 	}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func TestGeminiMissingPriceStillForwardsAndRecordsUsage(t *testing.T) {
+func TestGeminiCatalogAndChannelPricesForwardAndRecordUsage(t *testing.T) {
 	const model = "gemini-4-neon"
 	const alias = "external-gemini-model"
 	for _, route := range []struct {
@@ -72,8 +72,10 @@ func TestGeminiMissingPriceStillForwardsAndRecordsUsage(t *testing.T) {
 				require.Len(t, upstream.calls, 1)
 				require.Contains(t, upstream.calls[0], model)
 				require.Len(t, usage.totals(), 1)
-				if rates == "free" || rates == "missing" {
+				if rates == "free" {
 					require.Zero(t, usage.first().ActualCost)
+				} else if rates == "missing" {
+					require.InDelta(t, 5.5224e-05, usage.first().ActualCost, 1e-10, "v0.2.33 includes gemini-4-neon offline pricing")
 				} else {
 					require.InDelta(t, (6*3e-6+5*15e-6+4*0.15e-6)*0.59, usage.first().ActualCost, 1e-10)
 				}

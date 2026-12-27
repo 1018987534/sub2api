@@ -144,6 +144,7 @@ func validateMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 var deferredCandidateMigrations = map[string]struct{}{
 	"270_intelligence_degraded_events.sql":   {}, // Read-through until prepare; independent audit storage.
 	"253_group_image_price_8k.sql":           {},
+	"254_allow_8k_image_usage.sql":           {}, // Expands the image-size CHECK, applied before promotion.
 	"266_stateless_live_model_following.sql": {},
 }
 

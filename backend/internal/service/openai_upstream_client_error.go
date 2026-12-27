@@ -41,6 +41,10 @@ func isOpenAIDeterministicClientError(statusCode int) bool {
 // apart from other rejected requests (for example to compact and resend).
 func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, message string) {
 	message = CustomerFacingErrorMessage(message)
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSERequestScopedFailureEvent(c, statusCode, "invalid_request_error", "context_length_exceeded", message)
+		return
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    "invalid_request_error",
@@ -51,21 +55,36 @@ func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, messa
 }
 
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
-	errorPayload := gin.H{"type": openAIUpstreamClientErrorFallbackType}
-	if errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String()); errType != "" {
-		errorPayload["type"] = CustomerFacingErrorType(errType)
+	errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String())
+	if errType == "" {
+		errType = openAIUpstreamClientErrorFallbackType
 	}
-	if code := strings.TrimSpace(extractUpstreamErrorCode(body)); code != "" {
-		errorPayload["code"] = CustomerFacingErrorCode(code)
-	}
-	if param := strings.TrimSpace(gjson.GetBytes(body, "error.param").String()); param != "" {
-		errorPayload["param"] = param
-	}
+	errType = CustomerFacingErrorType(errType)
+	code := strings.TrimSpace(extractUpstreamErrorCode(body))
 	message := strings.TrimSpace(upstreamMsg)
 	if message == "" {
 		message = openAIUpstreamClientErrorFallbackMessage
 	}
-	errorPayload["message"] = CustomerFacingErrorMessage(message)
+	code = CustomerFacingErrorCode(code)
+	message = CustomerFacingErrorMessage(message)
+	if isOpenAISSEStreamCommitted(c) {
+		sseCode := code
+		if sseCode == "" {
+			sseCode = errType
+		}
+		writeOpenAICompactSSERequestScopedFailureEvent(c, statusCode, errType, sseCode, message)
+		return
+	}
+	errorPayload := gin.H{
+		"type":    errType,
+		"message": message,
+	}
+	if code != "" {
+		errorPayload["code"] = code
+	}
+	if param := strings.TrimSpace(gjson.GetBytes(body, "error.param").String()); param != "" {
+		errorPayload["param"] = param
+	}
 
 	c.JSON(statusCode, gin.H{"error": errorPayload})
 }

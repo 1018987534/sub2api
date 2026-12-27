@@ -76,6 +76,10 @@ func TestReleaseCandidateOnlyDefersReviewedMigrations(t *testing.T) {
 	}{
 		{"253_group_image_price_8k.sql", true, false, true},
 		{"253_group_image_price_8k.sql", false, true, false},
+		{"254_allow_8k_image_usage.sql", true, false, true},
+		{"254_allow_8k_image_usage.sql", false, true, false},
+		{"254_allow_8k_image_usage.sql", false, false, true},
+		{"254_other_schema.sql", true, false, false},
 		{"253_feedback_submissions.sql", true, false, false},
 		{"266_stateless_live_model_following.sql", true, false, true},
 		{"267_new_schema.sql", true, false, false},
