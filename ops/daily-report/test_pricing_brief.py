@@ -117,6 +117,28 @@ class PricingBriefTests(unittest.TestCase):
         self.assertEqual(text.count('<h2>'),4)
         self.assertNotIn('>999<',text);self.assertNotIn('rate_multiplier',text);self.assertNotIn('折后',text)
 
+    def test_zero_whitespace_issue_summary_is_visible_before_first_section(self):
+        report=self.build()
+        report['output_quality']={'status':'partial','account_issues':[],
+            'sampled_requests':100,'candidate_requests':19,'confirmed_whitespace_requests':0}
+        text=brief.render(report)
+        first_screen=text.split('<section id="price">')[0]
+        self.assertIn('优先看空格',first_screen)
+        self.assertIn('待核账号：0个',first_screen)
+        self.assertIn('≤5条只观察',first_screen)
+        self.assertIn('不代表全部请求正常',first_screen)
+        self.assertEqual(text.count('<h2>'),4)
+
+    def test_missing_whitespace_telemetry_does_not_report_zero_issues(self):
+        report=self.build()
+        report['output_quality']={'status':'unavailable','account_issues':[]}
+        text=brief.render(report)
+        first_screen=text.split('<section id="price">')[0]
+        self.assertIn('优先看空格',first_screen)
+        self.assertIn('空格专项遥测未完整取得',first_screen)
+        self.assertNotIn('待核账号：0个',first_screen)
+        self.assertIn('不能判正常',first_screen)
+
     def test_general_watch_priority_is_separate_from_historical_bills_and_four_sections(self):
         current,bills,proof=fixture()
         rates={'input':'4','output':'20','cache_read':None,'cache_write':None}

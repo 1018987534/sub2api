@@ -405,6 +405,10 @@ def render(report):
     whitespace_accounts = quality.get('account_issues', [])
     if whitespace_accounts:
         body += '<p><strong>优先看空格：</strong><a href="#whitespace-accounts">' + escape('、'.join(r['account'] + ' ' + str(r['review_candidate_requests']) + '条' for r in whitespace_accounts)) + '</a>。按每账号/型号超过5条列出，≤5观察项不计入这些数。</p>'
+    elif quality.get('status') in ('collected', 'partial'):
+        body += '<p><strong>优先看空格：</strong><a href="#whitespace-accounts">待核账号：0个</a>（已取得样本中，每账号/精确型号均未超过5条）；≤5条只观察，不跨型号相加。遥测采样及缺口不代表全部请求正常。</p>'
+    else:
+        body += '<p><strong>优先看空格：</strong>空格专项遥测未完整取得，暂不能列出完整待核名单；缺数据不能判正常。</p>'
     body += '<section id="price"><h2>1. 哪些模型单价不同</h2>'
     general = report.get('general_price_watch', {})
     alerts = general.get('alerts', [])
