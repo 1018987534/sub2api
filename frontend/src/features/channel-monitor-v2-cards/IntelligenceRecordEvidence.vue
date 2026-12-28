@@ -8,6 +8,13 @@
       <div v-if="detail.protocol"><dt>调用协议</dt><dd>{{ protocolLabel }}</dd></div>
     </dl>
 
+    <section v-if="detail.candy" class="space-y-3" aria-label="糖果测试详情">
+      <h4 class="font-semibold">糖果测试</h4><p>{{ detail.candy.message }}</p>
+      <p>最终答案：<strong>{{ detail.candy.answer || '未取得可公开的数字答案' }}</strong> · 要求：{{ detail.candy.expected }}</p>
+      <p v-if="detail.candy.retry_count">请求重试 {{ detail.candy.retry_count }} 次；答错不会重抽。</p>
+      <details><summary>本轮题目</summary><pre class="mt-2 whitespace-pre-wrap break-words">{{ detail.candy.question }}</pre></details>
+      <p class="text-xs text-gray-500">只反映本次检测档位是否答对该题，不是模型身份认证或整体能力证明。</p>
+    </section>
     <template v-if="fingerprint">
       <section aria-label="指纹评分" class="space-y-3">
         <h4 class="font-semibold text-gray-900 dark:text-gray-100">指纹评分</h4>

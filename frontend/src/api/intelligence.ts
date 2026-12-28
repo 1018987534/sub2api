@@ -1,8 +1,11 @@
+export type IntelligenceDetector = 'dubias-v1' | 'candy-v1'
+export interface IntelligenceDetectorMode { detector: IntelligenceDetector; version: number }
 import { apiClient } from './client'
 import { repeatedArrayParamsSerializer } from './channelMonitorV2'
 
 export interface IntelligenceConfig {
- detector?: 'dubias-v1'
+ detector?: IntelligenceDetector
+ detector_version?: number
  group_id: number
  probe_id?: number
  version: number
@@ -68,7 +71,9 @@ export interface DubiasResult {
   results: Array<DubiasCandidate & { model: string }>
  }
 }
+export interface CandyResult { detector: 'candy-v1'; reason: string; answer: string; sample: DubiasResult['samples'][number]; selection?: DubiasResult['selection'] }
 export interface IntelligenceRecord {
+ candy?: CandyResult
  unscorable?: boolean
  fingerprint?: DubiasResult
  account_id?: number
@@ -103,6 +108,8 @@ export interface IntelligenceRecoveryRecord {
  outcome: 'running' | 'recovered' | 'retry' | 'superseded' | 'interrupted' | 'recovery_failed'
 }
 export interface IntelligenceRecordDetail {
+ detector?: IntelligenceDetector
+ candy?: { message: string; question: string; answer: string; expected: string; retry_count: number }
  unscorable?: boolean
  id: number
  group_id: number
@@ -157,6 +164,8 @@ export async function getIntelligenceRecoveryHistory(beforeId = 0, signal?: Abor
  )).data
 }
 export interface IntelligenceMetadata {
+ detector?: IntelligenceDetector
+ detector_version?: number
  model: string
  reasoning_effort: IntelligenceConfig['reasoning_effort']
  protocol?: IntelligenceConfig['protocol']
@@ -165,6 +174,7 @@ export interface IntelligenceMetadata {
 }
 export interface IntelligenceModelTimeline extends IntelligenceMetadata { probe_id: number; records: IntelligenceRecord[] }
 export interface IntelligenceStatus {
+ detector_mode?: IntelligenceDetectorMode
  metadata?: Record<string, IntelligenceMetadata>
  groups: Record<string, IntelligenceRecord[]>
  models?: Record<string, IntelligenceModelTimeline[]>
@@ -182,6 +192,7 @@ export async function getIntelligenceConfigs() {
  return (await apiClient.get<{
   items: IntelligenceConfig[]
   defaults: IntelligenceConfig
+  detector_mode?: IntelligenceDetectorMode
   max_models_per_group?: number
   pause_threshold: number
   max_pause_threshold: number
@@ -232,4 +243,8 @@ export async function getIntelligenceKeyOptions(groupId: number, page = 1, searc
  return (await apiClient.get<{ items: IntelligenceKeyOption[]; page: number; has_more: boolean }>(
   '/admin/intelligence-checks/' + groupId + '/keys', { params: { page, search }, signal }
  )).data
+}
+
+export async function saveIntelligenceDetectorMode(mode: IntelligenceDetectorMode) {
+ return (await apiClient.put<IntelligenceDetectorMode>('/admin/intelligence-checks/mode', mode)).data
 }

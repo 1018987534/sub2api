@@ -268,6 +268,24 @@ func DecodeDubias(answer string) *DubiasResult {
 
 // PublicAnswer exposes neither candidate mappings nor untrusted third-party text.
 func PublicAnswer(r Record) string {
+	if r.Config != nil && r.Config.Detector == DetectorCandy {
+		c := r.Candy
+		if c == nil {
+			c = DecodeCandy(r.Answer)
+		}
+		if c == nil {
+			return "糖果测试未取得有效结果。"
+		}
+		switch c.Reason {
+		case "answer_match":
+			return "糖果测试通过：最终答案符合要求。"
+		case "answer_mismatch":
+			return "糖果测试未通过：最终答案不符合要求。"
+		default:
+			return "糖果测试无法判定。"
+		}
+	}
+
 	if r.Config == nil || r.Config.Detector != DetectorDubias {
 		return "历史检测记录（旧方案）；原始内容仅管理员可见。"
 	}

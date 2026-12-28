@@ -128,6 +128,16 @@ func (s *OpenAIGatewayService) runIntelligenceCheck(parent context.Context, conf
 }
 
 func failedIntelligenceSample(r intelligence.Record, id int64) bool {
+	if c := r.Candy; c != nil {
+		if id <= 0 || r.Status != "error" || c.Reason != "sample_failed" || c.Sample.AccountID != id {
+			return false
+		}
+		switch c.Sample.ErrorCode {
+		case "http_error", "network_error", "response_invalid", "response_too_large", "request_failed", "timeout", "stream_limited", "stream_temporary", "stream_interrupted", "stream_rejected", "stream_invalid_request", "stream_failed":
+			return true
+		}
+		return false
+	}
 	f := r.Fingerprint
 	if id <= 0 || r.Status != "error" || f == nil || f.Reason != "sample_failed" || len(f.Samples) == 0 {
 		return false

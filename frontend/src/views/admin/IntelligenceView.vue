@@ -14,11 +14,21 @@
       <IntelligenceSchedulePanel v-if="view === 'schedule'" :groups="groups" :configs="configs" :initial-group="selected?.id" :initial-probe="draft?.probe_id" />
       <IntelligenceRecoveryPanel v-if="view === 'recovery'" />
       <IntelligenceDegradedPanel v-if="view === 'degraded'" />
+      <form class="panel px-5 py-4" aria-label="全局检测模式" @submit.prevent="saveDetectorMode">
+        <h2 class="text-sm font-semibold">检测方式（全局二选一）</h2>
+        <div class="mt-3 flex flex-wrap items-center gap-4">
+          <label class="flex items-center gap-2"><input v-model="detectorDraft" type="radio" value="candy-v1" :disabled="savingMode">糖果测试检测</label>
+          <label class="flex items-center gap-2"><input v-model="detectorDraft" type="radio" value="dubias-v1" :disabled="savingMode">指纹检测</label>
+          <button type="submit" class="btn-secondary" :disabled="savingMode || detectorDraft === detectorMode.detector || busy || dirty">{{ savingMode ? '切换中…' : '保存检测方式' }}</button>
+        </div>
+        <p class="preview-note mt-2">所有分组、模型、立即检测和下一轮恢复统一使用所选方式；保留热门与活跃账号优先、固定账号、重试、保护门槛和费用记账。切换不清空现有保护。</p>
+        <p v-if="modeError" role="alert" class="mt-2 text-xs text-red-600">{{ modeError }}</p>
+      </form>
       <form v-if="pauseThreshold !== null" v-show="view === 'groups'" class="panel px-5 py-4" aria-labelledby="pause-threshold-heading" @submit.prevent="savePauseThreshold">
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div class="min-w-0 flex-1 basis-72">
             <h2 id="pause-threshold-heading" class="text-sm font-semibold">账号自动保护</h2>
-            <p id="pause-threshold-hint" class="preview-note mt-1">每轮只选一个账号并锁定完成 3 次采样。连续降智达到门槛后，该账号自动转备用。复测时指纹一致后恢复。</p>
+            <p id="pause-threshold-hint" class="preview-note mt-1">每轮只选一个账号并固定检测。连续未通过达到门槛后转备用；门槛为 1 时一次未通过即转备用。等待到期后使用当前检测方式复测，通过才恢复。</p>
           </div>
           <div class="flex flex-wrap items-end gap-2">
             <label class="field w-48">
@@ -33,7 +43,7 @@
       </form>
       <div v-show="view === 'groups'" class="public-preview">
         <span class="preview-label">公共监控文案</span>
-        <p class="preview-caption" data-testid="public-caption">{{ INTELLIGENCE_CAPTION }}</p>
+        <p class="preview-caption" data-testid="public-caption">{{ intelligenceCaption(detectorMode.detector) }}</p>
         <p class="preview-note" data-testid="public-model-label">{{ publicModelLabel }}</p>
         <p class="preview-note">渠道状态按模型展示检测结果。每行最多显示最近 60 条实际检测记录。</p>
       </div>
@@ -102,12 +112,19 @@
               </div>
             </section>
             <section class="form-section" aria-labelledby="answer-heading">
-              <h3 id="answer-heading" class="section-heading"><span>03</span>Dubias 模型指纹</h3>
-              <p class="text-sm">分组、模型、协议独立轮换。优先覆盖未测和最久未测的账号，有余量才加测热门账号。活跃度先看近 5 分钟的独立用户、会话和成功请求，再参考近 45 分钟的流量；普通用户优先，管理员实际调用补充。忙碌时顺延，不占用该账号的轮次。锁定同一账号完成 3 道随机多语言数字题，本轮三题使用同一版本的参考库评分。</p>
-              <p class="mt-2 text-xs text-gray-500">每题的有效数字至少为要求数量的 55%（向上取整，且不少于 80 个）。三题均返回后，只要有一题有效数字不足，或数字序列无法评分，本轮直接按降智计数，不重抽。渠道状态页显示灰色“无法判定”。指纹不一致也计为降智。固定账号的采样请求最终失败也按降智计数，渠道状态显示“无法判定”。未发出请求、系统取消或评分异常不计入降智。指纹比对需要三份有效样本、参考库覆盖当前型号、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。置信度不足时无法判定。</p>
-              <p class="mt-2 text-xs text-amber-600">一次完整检测至少消耗 3 次模型请求。遇到临时网络故障、短期限流、服务异常或回答未完成就断流时，保留原账号和并发名额，丢弃未完成的片段后重试原题。收到明确拒绝、参数错误或账号失去资格时停止。中途失败不切换其他账号拼样本。达到保护门槛即转备用。备用账号至少等待 20 分钟，再用原检测模型、档位和协议固定账号复测；异常或无法判定继续按 30 / 40 / 50 分钟退避。</p>
+              <h3 id="answer-heading" class="section-heading"><span>03</span>{{ detectorName(detectorMode.detector) }}</h3>
+              <p class="text-sm">沿用当前热门、活跃账号优先和覆盖轮换；普通用户流量优先，管理员实际调用补充。忙碌时顺延，每轮固定同一账号，不拼接其他账号的回答。</p>
+              <template v-if="detectorMode.detector === 'candy-v1'">
+                <p class="mt-2 text-sm">每轮只问一道内置糖果题。要求只返回最终整数，经字符规范化和去首尾空白后，完整答案为 21 才通过。答错立即记为未通过，不重抽、不重试答案。</p>
+                <p class="mt-2 text-xs text-gray-500">只反映当前档位该题是否答对，不是模型身份认证或整体能力证明。门槛为 1 时一次答错即转备用。一次正常检测只需一次模型请求。</p>
+              </template>
+              <template v-else>
+                <p class="mt-2 text-sm">同一账号完成 3 道随机多语言数字题，使用同一参考库评分。需要三份可评分回答、参考库覆盖、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。</p>
+                <p class="mt-2 text-xs text-gray-500">指纹不一致计为未通过。三题完整返回但无法评分，或固定账号最终采样失败，按原保护规则计数，客户监控显示无法判定；低置信或评分异常不计入降智。</p>
+              </template>
+              <p class="mt-2 text-xs text-amber-600">临时网络故障、短期限流和中断仅重试原题，整轮最多额外重试 10 次，保留原账号和并发名额。明确拒绝、参数错误或失去资格即停止。备用至少等待 20 分钟后，沿用原模型、档位、协议和 Key，以当前检测方式复测；未通过按 30 / 40 / 50 分钟退避。</p>
             </section>
-            <p class="config-footnote">选号不区分用户请求的档位。检测使用配置的 reasoning effort，结果只代表本次检测档位。参考库启动时及每小时自动检查更新。合并指纹类别按本轮参考库对应关系比对，未覆盖的型号无法判定。临时限流时先等待冷却结束，单次最多等待 60 秒。分组检测和恢复检测均为每轮三题合计最多重试 10 次，受整轮超时限制。时间和重试次数充足时，单题 180 秒未收到正文，或正文中断 240 秒且回答未完成，会重试原题。已完整返回的回答不重抽。保存采用版本号 CAS。</p>
+            <p class="config-footnote">检测仍经所配置管理员 API Key 正常调用并计入自用成本。时间和重试预算充足时，180 秒未收到正文或未完成正文中断 240 秒可重试原题。已完整回答不重抽，切换方式不重判历史、不解除已有保护。</p>
           </div>
           <div v-if="!adding && draft.version" class="panel history-panel">
             <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold text-gray-900 dark:text-white">最近 7 天记录</h2><p class="text-xs text-gray-500">{{ draft.model }} · 点击记录查看检测回答</p></div><div class="flex gap-2"><button class="btn-secondary" :disabled="busy || dirty || !draft.version || !draft.api_key_id || keySelectionBlocked" @click="run">{{ running ? '已排队…' : '立即检测' }}</button><button class="btn-secondary" :disabled="historyLoading" @click="loadHistory()">刷新</button></div></div>
@@ -115,7 +132,7 @@
             <div v-else class="space-y-2">
               <button v-for="record in history" :key="record.id" class="history-row" @click="detail = record">
                 <span class="min-w-0 flex-1">
-                  <span><b class="status-badge" :class="statusClass(record.status)">{{ record.config?.detector === 'dubias-v1' ? statusLabels[record.status] : '历史旧方案' }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 break-all text-xs">{{ accountLabel(record) }}</span><span v-if="record.config?.detector === 'dubias-v1' && record.config.reasoning_effort" class="ml-3 text-xs text-gray-500">检测档位 {{ record.config.reasoning_effort }}</span></span>
+                  <span><b class="status-badge" :class="statusClass(record.status)">{{ record.config?.detector === 'candy-v1' ? (record.status === 'normal' ? '糖果通过' : record.status === 'degraded' ? '糖果未通过' : '无法判定 / 错误') : record.config?.detector === 'dubias-v1' ? statusLabels[record.status] : '历史旧方案' }}</b><span class="ml-3 text-xs text-gray-500">{{ formatTime(record.checked_at) }}</span><span class="ml-3 break-all text-xs">{{ accountLabel(record) }}</span><span v-if="record.config?.detector === 'dubias-v1' && record.config.reasoning_effort" class="ml-3 text-xs text-gray-500">检测档位 {{ record.config.reasoning_effort }}</span></span>
                   <span v-if="record.status === 'degraded' && record.fingerprint?.reason" class="mt-1 block break-words text-xs text-amber-700 dark:text-amber-300">{{ intelligenceReason(record) }}</span>
                   <span v-if="record.status === 'error'" class="mt-1 block break-words text-xs text-red-600 dark:text-red-400">{{ intelligenceReason(record) }}</span>
                 </span>
@@ -132,9 +149,11 @@
       <div v-if="detail" class="space-y-4 text-sm">
         <p>{{ statusLabels[detail.status] }} · {{ formatTime(detail.checked_at) }} · {{ detail.duration_ms }}ms · 记录 #{{ detail.id }}</p>
         <p class="break-all">{{ accountLabel(detail, '固定被测账号') }}{{ detail.paused ? ' · 已转备用' : '' }}</p>
+        <p v-if="detail.candy?.selection">选号依据 · {{ intelligenceSelection(detail.candy.selection) }}</p>
+        <section v-if="detail.candy"><h3>糖果测试</h3><p>{{ intelligenceReason(detail) }}</p><p>最终答案：{{ detail.candy.answer || '未取得完整回答' }} · 要求：21</p><pre class="mt-2 whitespace-pre-wrap break-words">{{ detail.candy.sample.prompt }}</pre><p v-if="detail.candy.sample.request_id" class="break-all">请求号 {{ detail.candy.sample.request_id }}</p><p v-if="detail.candy.sample.retries?.length">本题已重试 {{ detail.candy.sample.retries.length }} 次</p></section>
         <p v-if="detail.fingerprint?.selection">选号依据 · {{ intelligenceSelection(detail.fingerprint.selection) }}</p>
         <section v-if="detail.status === 'error'"><h3>{{ detail.fingerprint ? '无法判定原因' : '检测错误' }}</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-red-50 p-3 text-red-700 dark:bg-dark-800 dark:text-red-400">{{ intelligenceReason(detail) }}</pre></section>
-        <section v-if="!detail.fingerprint && (detail.answer || detail.status !== 'error')"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
+        <section v-if="!detail.fingerprint && !detail.candy && (detail.answer || detail.status !== 'error')"><h3>模型答案（原文）</h3><pre class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 dark:bg-dark-800">{{ detail.answer || '无' }}</pre></section>
         <section v-if="detail.fingerprint">
           <h3>指纹评分</h3>
           <p>{{ intelligenceReason(detail) }} · 参考库 {{ detail.fingerprint.built_at }}</p>
@@ -148,7 +167,7 @@
           <p v-if="sample.request_id" class="break-all text-xs text-gray-500">{{ sample.request_id.startsWith('probe:') ? '本地追踪号' : sample.retries?.length ? '末次请求号' : '请求号' }} {{ sample.request_id }}</p><pre class="whitespace-pre-wrap break-words">{{ sample.prompt }}
 
 {{ sample.answer_omitted ? '回答超过保存上限，已提交完整内容检测，未保存原文。' : sample.answer }}</pre></details><details class="mt-3"><summary>原始检测数据</summary><p class="text-xs text-gray-500">账号编号以名称代替，不修改保存的原文。</p><p>SDK {{ detail.fingerprint.sdk_revision }} · SHA256 {{ detail.fingerprint.data_sha256 }}</p><pre class="whitespace-pre-wrap break-words">{{ adminEvidence(detail) }}</pre></details></section>
-        <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detail.config.detector === 'dubias-v1' ? 'Dubias' : '历史旧方案' }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>
+        <section v-if="detail.config"><h3>实际配置快照</h3><p class="my-2 text-gray-500">{{ detectorName(detail.config.detector) }} · {{ detail.config.model }} · {{ detail.config.reasoning_effort }} · {{ detail.config.protocol }} · 每 {{ detail.config.interval_minutes }} 分钟 · 超时 {{ detail.config.timeout_seconds }} 秒</p></section>
       </div>
     </BaseDialog>
   </AppLayout>
@@ -165,10 +184,10 @@ import IntelligenceDegradedPanel from './IntelligenceDegradedPanel.vue'
 import { statusLabels } from '@/features/channel-monitor-v2-cards/presentation'
 import DubiasPredictions from '@/features/channel-monitor-v2-cards/DubiasPredictions.vue'
 import { accountLabel, adminEvidence, intelligenceReason, intelligenceSelection, retryDiagnostic, sampleDiagnostic } from './intelligenceDiagnostics'
-import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, runIntelligenceCheck, saveIntelligenceConfig, saveIntelligencePauseThreshold, type IntelligenceConfig, type IntelligenceRecord, getIntelligenceKeyOptions, type IntelligenceKeyOption } from '@/api/intelligence'
+import { addIntelligenceModel, deleteIntelligenceModel, getIntelligenceConfigs, getIntelligenceHistory, runIntelligenceCheck, saveIntelligenceConfig, saveIntelligencePauseThreshold, saveIntelligenceDetectorMode, type IntelligenceDetector, type IntelligenceDetectorMode, type IntelligenceConfig, type IntelligenceRecord, getIntelligenceKeyOptions, type IntelligenceKeyOption } from '@/api/intelligence'
 import { getAll } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
-import { formatIntelligenceModelLabel, INTELLIGENCE_CAPTION } from '@/features/channel-monitor-v2-cards/constants'
+import { formatIntelligenceModelLabel, intelligenceCaption, detectorName } from '@/features/channel-monitor-v2-cards/constants'
 
 const groups = ref<AdminGroup[]>([])
 const view = ref<'groups' | 'recovery' | 'degraded' | 'schedule'>('groups')
@@ -178,6 +197,9 @@ const defaults = ref<IntelligenceConfig | null>(null)
 const draft = ref<IntelligenceConfig | null>(null)
 const adding = ref(false)
 const deleting = ref(false)
+const detectorMode = ref<IntelligenceDetectorMode>({ detector: 'dubias-v1', version: 0 })
+const detectorDraft = ref<IntelligenceDetector>('dubias-v1')
+const savingMode = ref(false), modeError = ref('')
 const maxModels = ref(8)
 const pauseThreshold = ref<number | null>(null)
 const pauseThresholdDraft = ref<number | string>('')
@@ -222,7 +244,7 @@ let timer: ReturnType<typeof setInterval> | undefined
 const filteredGroups = computed(() => groups.value.filter(g => !search.value.trim() || g.name.toLowerCase().includes(search.value.trim().toLowerCase()) || String(g.id).includes(search.value.trim())))
 const groupConfigs = computed(() => configs.value.filter(c => c.group_id === selected.value?.id))
 const modelOptions = computed(() => groupConfigs.value)
-const input = computed(() => draft.value ? { ...draft.value, detector: 'dubias-v1' as const, prompt: '', match_mode: 'exact' as const, expected: [] } : null)
+const input = computed(() => draft.value ? { ...draft.value, detector: detectorMode.value.detector, detector_version: detectorMode.value.version || undefined } : null)
 const dirty = computed(() => {
   if (!input.value) return false
   if (adding.value) return true
@@ -278,13 +300,29 @@ async function reload() {
     const [allGroups, cs] = await Promise.all([getAll(), getIntelligenceConfigs()])
     if (disposed) return
     const gs = allGroups.filter(group => group.status === 'active' && group.name.includes('不降智'))
-    groups.value = gs; configs.value = cs.items || []; defaults.value = cs.defaults
+    groups.value = gs; configs.value = cs.items || []; detectorMode.value = cs.detector_mode || { detector: cs.defaults.detector || 'dubias-v1', version: 0 }; detectorDraft.value = detectorMode.value.detector; defaults.value = cs.defaults
     maxModels.value = cs.max_models_per_group ?? 8
     pauseThreshold.value = cs.pause_threshold ?? null
     pauseThresholdDraft.value = cs.pause_threshold ?? ''
     maxPauseThreshold.value = cs.max_pause_threshold ?? 0
     if (gs[0]) selectGroup(gs[0])
   } catch (e) { if (!disposed) error.value = message(e) }
+}
+async function saveDetectorMode() {
+ if (savingMode.value || detectorDraft.value === detectorMode.value.detector || busy.value || dirty.value) return
+ savingMode.value = true; modeError.value = ''
+ const groupID = selected.value?.id, probeID = draft.value?.probe_id
+ try {
+  const saved = await saveIntelligenceDetectorMode({ detector: detectorDraft.value, version: detectorMode.value.version })
+  const result = await getIntelligenceConfigs()
+  if (disposed) return
+  detectorMode.value = saved; detectorDraft.value = saved.detector
+  configs.value = result.items; defaults.value = result.defaults
+  const existing = configs.value.find(c => c.group_id === groupID && (c.probe_id ?? 0) === (probeID ?? 0))
+  if (existing) { editModel(existing); await loadHistory() }
+  notice.value = '全部检测已切换为' + detectorName(saved.detector) + '；现有账号保护保持。'
+ } catch (e) { if (!disposed) modeError.value = message(e) }
+ finally { savingMode.value = false }
 }
 async function savePauseThreshold() {
   const count = validPauseThreshold.value
@@ -409,7 +447,7 @@ function loadMore() {
 }
 function statusClass(s: IntelligenceRecord['status']) { return s === 'normal' ? 'status-normal' : s === 'degraded' ? 'status-degraded' : 'status-error' }
 function formatTime(s: string) { return new Date(s).toLocaleString() }
-const hasUnsavedChanges = computed(() => dirty.value || saving.value || deleting.value || pauseThresholdDirty.value || savingPauseThreshold.value)
+const hasUnsavedChanges = computed(() => dirty.value || saving.value || deleting.value || pauseThresholdDirty.value || savingPauseThreshold.value || savingMode.value || detectorDraft.value !== detectorMode.value.detector)
 function beforeUnload(e: BeforeUnloadEvent) {
   if (hasUnsavedChanges.value) { e.preventDefault(); e.returnValue = '' }
 }

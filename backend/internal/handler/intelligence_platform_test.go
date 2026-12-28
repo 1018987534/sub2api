@@ -121,131 +121,156 @@ func (platformCostScorer) Analyze(out []lmfpd.Output, _ bool) (*lmfpd.Analysis, 
 func TestIntelligencePlatformNormalHandlersRecordEveryConfiguredAdminKey(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, protocol := range []string{"responses", "chat_completions", "messages"} {
-		t.Run(protocol, func(t *testing.T) {
-			mr := miniredis.RunT(t)
-			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-			t.Cleanup(func() { _ = rdb.Close() })
-			cache := repository.NewGatewayCache(rdb)
-			cfg := &config.Config{}
-			cfg.Default.RateMultiplier = 1
-			group := &service.Group{ID: 79, Name: "不降智-fixture", Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true, RateMultiplier: .4, AllowMessagesDispatch: true}
-			accountRate := .2
-			account := &service.Account{ID: 7, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{79}, Groups: []*service.Group{group}, RateMultiplier: &accountRate, Credentials: map[string]any{"api_key": "supplier-fixture", "base_url": "https://supplier.invalid"}, Extra: map[string]any{"use_responses_api": true}}
-			user := &service.User{ID: 1, Role: service.RoleAdmin, Status: service.StatusActive, Balance: 100, Concurrency: 5}
-			users := &platformCostUsers{user: user}
-			logs := &platformCostLogs{}
-			billing := &platformCostBilling{}
-			upstream := &platformCostUpstream{t: t, failFirst: true}
-			billingCache := service.NewBillingCacheService(nil, users, nil, nil, nil, nil, cfg, nil)
-			t.Cleanup(billingCache.Stop)
-			slots := service.NewConcurrencyService(&concurrencyCacheMock{
-				acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
-				acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
-			})
-			gateway := service.NewOpenAIGatewayService(&platformCostAccountRepo{account: account}, logs, billing, users, nil, nil, cache, cfg, nil, slots, service.NewBillingService(cfg, nil), nil, billingCache, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
-			t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
-			h := NewOpenAIGatewayHandler(gateway, slots, billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
-			keys := map[string]*service.APIKey{}
-			for _, id := range []int64{1381, 1384} {
-				secret := fmt.Sprintf("platform-fixture-%d", id)
-				keys[secret] = &service.APIKey{ID: id, UserID: 1, User: user, GroupID: &group.ID, Group: group, Status: service.StatusActive, Key: secret}
-			}
-			router := gin.New()
-			router.Use(middleware.ClientRequestID())
-			router.Use(func(c *gin.Context) {
-				key := keys[strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")]
-				if key == nil {
-					c.AbortWithStatus(401)
-					return
+		for _, detector := range []string{intelligence.DetectorDubias, intelligence.DetectorCandy} {
+			t.Run(protocol+"/"+detector, func(t *testing.T) {
+				mr := miniredis.RunT(t)
+				rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+				t.Cleanup(func() { _ = rdb.Close() })
+				cache := repository.NewGatewayCache(rdb)
+				cfg := &config.Config{}
+				cfg.Default.RateMultiplier = 1
+				group := &service.Group{ID: 79, Name: "不降智-fixture", Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true, RateMultiplier: .4, AllowMessagesDispatch: true}
+				accountRate := .2
+				account := &service.Account{ID: 7, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{79}, Groups: []*service.Group{group}, RateMultiplier: &accountRate, Credentials: map[string]any{"api_key": "supplier-fixture", "base_url": "https://supplier.invalid"}, Extra: map[string]any{"use_responses_api": true}}
+				user := &service.User{ID: 1, Role: service.RoleAdmin, Status: service.StatusActive, Balance: 100, Concurrency: 5}
+				users := &platformCostUsers{user: user}
+				logs := &platformCostLogs{}
+				billing := &platformCostBilling{}
+				upstream := &platformCostUpstream{t: t, failFirst: true}
+				billingCache := service.NewBillingCacheService(nil, users, nil, nil, nil, nil, cfg, nil)
+				t.Cleanup(billingCache.Stop)
+				slots := service.NewConcurrencyService(&concurrencyCacheMock{
+					acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
+					acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+				})
+				gateway := service.NewOpenAIGatewayService(&platformCostAccountRepo{account: account}, logs, billing, users, nil, nil, cache, cfg, nil, slots, service.NewBillingService(cfg, nil), nil, billingCache, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+				t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
+				h := NewOpenAIGatewayHandler(gateway, slots, billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+				keys := map[string]*service.APIKey{}
+				for _, id := range []int64{1381, 1384} {
+					secret := fmt.Sprintf("platform-fixture-%d", id)
+					keys[secret] = &service.APIKey{ID: id, UserID: 1, User: user, GroupID: &group.ID, Group: group, Status: service.StatusActive, Key: secret}
 				}
-				c.Set(string(middleware.ContextKeyAPIKey), key)
-				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: key.UserID, Concurrency: 5})
-				c.Set(string(middleware.ContextKeyUserRole), key.User.Role)
-				c.Next()
-			})
-			router.POST("/v1/responses", h.Responses)
-			router.POST("/v1/chat/completions", h.ChatCompletions)
-			router.POST("/v1/messages", h.Messages)
-			server := httptest.NewServer(router)
-			t.Cleanup(server.Close)
-			ids := map[string]bool{}
-			for _, keyID := range []int64{1381, 1384} {
-				c := intelligence.DefaultConfig(79)
-				c.Model, c.Protocol, c.APIKeyID, c.UpdatedBy = "gpt-6.3-astra", protocol, keyID, 1
-				probe := &intelligence.HTTPProbe{Endpoint: server.URL, Resolve: func(_ context.Context, config intelligence.Config) (string, error) {
-					for secret, key := range keys {
-						if key.ID == config.APIKeyID {
-							return secret, nil
+				router := gin.New()
+				// Match the deployed edge's trust boundary before normal API auth.
+				router.Use(func(c *gin.Context) {
+					for name := range c.Request.Header {
+						if strings.HasPrefix(strings.ToLower(name), "x-sub2api-") {
+							c.Request.Header.Del(name)
 						}
 					}
-					return "", errors.New("unknown configured key")
-				}, LoadDubias: func(context.Context) (intelligence.DubiasScorer, error) { return platformCostScorer{}, nil }}
-				result := gateway.RunIntelligenceCheck(service.WithIntelligencePlatformRequests(context.Background(), c, probe, ""), c, group)
-				require.NotNil(t, result.Fingerprint, "%+v", result)
-				require.Len(t, result.Fingerprint.Samples, 3, "%+v", result.Fingerprint)
-				if keyID == 1381 {
-					require.Len(t, result.Fingerprint.Samples[0].Retries, 1, "temporary failure must return to the shared round retry controller")
-					require.Equal(t, 503, result.Fingerprint.Samples[0].Retries[0].HTTPStatus)
-				}
-				for _, sample := range result.Fingerprint.Samples {
-					require.Empty(t, sample.ErrorCode, "%+v", sample)
-					require.EqualValues(t, 7, sample.AccountID)
-					require.True(t, strings.HasPrefix(sample.RequestID, "client:"), sample.RequestID)
-					require.False(t, ids[sample.RequestID], "every sample is separately billed")
-					ids[sample.RequestID] = true
-				}
-			}
-			recoveryCalls := 0
-			if protocol == "responses" {
-				generation := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
-				account.Extra["intelligence_pause_until"] = generation
-				account.Extra["intelligence_recovery_required"] = true
-				c := intelligence.DefaultConfig(79)
-				c.Model, c.Protocol, c.APIKeyID, c.UpdatedBy = "gpt-6.3-astra", protocol, 1381, 1
-				probe := &intelligence.HTTPProbe{Endpoint: server.URL, Resolve: func(_ context.Context, config intelligence.Config) (string, error) {
-					for secret, key := range keys {
-						if key.ID == config.APIKeyID {
-							return secret, nil
-						}
+					c.Next()
+				})
+				router.Use(middleware.ClientRequestID())
+				router.Use(func(c *gin.Context) {
+					key := keys[strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")]
+					if key == nil {
+						c.AbortWithStatus(401)
+						return
 					}
-					return "", errors.New("unknown configured key")
-				}, LoadDubias: func(context.Context) (intelligence.DubiasScorer, error) { return platformCostScorer{}, nil }}
-				claim := &intelligence.RecoveryClaim{AccountID: account.ID, Generation: generation, Config: c}
-				result := gateway.RunIntelligenceRecovery(service.WithIntelligencePlatformRequests(context.Background(), c, probe, generation), claim)
-				require.EqualValues(t, account.ID, result.AccountID)
-				require.Empty(t, result.Answer, "recovery history stays status-only")
-				recoveryCalls = 3
-			}
-			rows := logs.snapshot()
-			require.Len(t, rows, 6+recoveryCalls)
-			totals := map[int64]float64{}
-			for _, row := range rows[:6] {
-				require.EqualValues(t, 1, row.UserID)
-				require.True(t, ids[row.RequestID], row.RequestID)
-				require.Equal(t, 100, row.InputTokens)
-				require.Equal(t, 20, row.OutputTokens)
-				require.Positive(t, row.ActualCost)
-				base := row.TotalCost
-				if row.AccountStatsCost != nil {
-					base = *row.AccountStatsCost
+					c.Set(string(middleware.ContextKeyAPIKey), key)
+					c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: key.UserID, Concurrency: 5})
+					c.Set(string(middleware.ContextKeyUserRole), key.User.Role)
+					c.Next()
+				})
+				router.POST("/v1/responses", h.Responses)
+				router.POST("/v1/chat/completions", h.ChatCompletions)
+				router.POST("/v1/messages", h.Messages)
+				server := httptest.NewServer(router)
+				t.Cleanup(server.Close)
+				sampleCount := 3
+				if detector == intelligence.DetectorCandy {
+					sampleCount = 1
 				}
-				require.NotNil(t, row.AccountRateMultiplier)
-				totals[row.APIKeyID] += base * *row.AccountRateMultiplier
-			}
-			require.Positive(t, totals[1381])
-			require.InDelta(t, totals[1381], totals[1384], 1e-12)
-			if recoveryCalls > 0 {
-				for _, row := range rows[6:] {
+				ids := map[string]bool{}
+				for _, keyID := range []int64{1381, 1384} {
+					c := intelligence.DefaultConfig(79)
+					c.Detector = detector
+					c.Model, c.Protocol, c.APIKeyID, c.UpdatedBy = "gpt-6.3-astra", protocol, keyID, 1
+					probe := &intelligence.HTTPProbe{Endpoint: server.URL, Resolve: func(_ context.Context, config intelligence.Config) (string, error) {
+						for secret, key := range keys {
+							if key.ID == config.APIKeyID {
+								return secret, nil
+							}
+						}
+						return "", errors.New("unknown configured key")
+					}, LoadDubias: func(context.Context) (intelligence.DubiasScorer, error) { return platformCostScorer{}, nil }}
+					result := gateway.RunIntelligenceCheck(service.WithIntelligencePlatformRequests(context.Background(), c, probe, ""), c, group)
+					samples := []intelligence.DubiasSample{}
+					if detector == intelligence.DetectorCandy {
+						require.NotNil(t, result.Candy, "%+v", result)
+						require.Nil(t, result.Fingerprint)
+						samples = append(samples, result.Candy.Sample)
+					} else {
+						require.NotNil(t, result.Fingerprint, "%+v", result)
+						samples = result.Fingerprint.Samples
+					}
+					require.Len(t, samples, sampleCount)
+					if keyID == 1381 {
+						require.Len(t, samples[0].Retries, 1)
+						require.Equal(t, 503, samples[0].Retries[0].HTTPStatus)
+					}
+					for _, sample := range samples {
+						require.Empty(t, sample.ErrorCode, "%+v", sample)
+						require.EqualValues(t, 7, sample.AccountID)
+						require.True(t, strings.HasPrefix(sample.RequestID, "client:"), sample.RequestID)
+						require.False(t, ids[sample.RequestID], "every sample is separately billed")
+						ids[sample.RequestID] = true
+					}
+				}
+				recoveryCalls := 0
+				if protocol == "responses" {
+					generation := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+					account.Extra["intelligence_pause_until"] = generation
+					account.Extra["intelligence_recovery_required"] = true
+					c := intelligence.DefaultConfig(79)
+					c.Detector = detector
+					c.Model, c.Protocol, c.APIKeyID, c.UpdatedBy = "gpt-6.3-astra", protocol, 1381, 1
+					probe := &intelligence.HTTPProbe{Endpoint: server.URL, Resolve: func(_ context.Context, config intelligence.Config) (string, error) {
+						for secret, key := range keys {
+							if key.ID == config.APIKeyID {
+								return secret, nil
+							}
+						}
+						return "", errors.New("unknown configured key")
+					}, LoadDubias: func(context.Context) (intelligence.DubiasScorer, error) { return platformCostScorer{}, nil }}
+					claim := &intelligence.RecoveryClaim{AccountID: account.ID, Generation: generation, Config: c}
+					result := gateway.RunIntelligenceRecovery(service.WithIntelligencePlatformRequests(context.Background(), c, probe, generation), claim)
+					require.EqualValues(t, account.ID, result.AccountID)
+					require.Empty(t, result.Answer, "recovery history stays status-only")
+					recoveryCalls = sampleCount
+				}
+				rows := logs.snapshot()
+				require.Len(t, rows, 2*sampleCount+recoveryCalls)
+				totals := map[int64]float64{}
+				for _, row := range rows[:2*sampleCount] {
 					require.EqualValues(t, 1, row.UserID)
-					require.EqualValues(t, 1381, row.APIKeyID)
-					require.EqualValues(t, 7, row.AccountID)
+					require.True(t, ids[row.RequestID], row.RequestID)
+					require.Equal(t, 100, row.InputTokens)
+					require.Equal(t, 20, row.OutputTokens)
 					require.Positive(t, row.ActualCost)
+					base := row.TotalCost
+					if row.AccountStatsCost != nil {
+						base = *row.AccountStatsCost
+					}
+					require.NotNil(t, row.AccountRateMultiplier)
+					totals[row.APIKeyID] += base * *row.AccountRateMultiplier
 				}
-			}
-			billing.mu.Lock()
-			calls := billing.calls
-			billing.mu.Unlock()
-			require.Equal(t, 6+recoveryCalls, calls, "each normal sample, including recovery, is billed once")
-		})
+				require.Positive(t, totals[1381])
+				require.InDelta(t, totals[1381], totals[1384], 1e-12)
+				if recoveryCalls > 0 {
+					for _, row := range rows[2*sampleCount:] {
+						require.EqualValues(t, 1, row.UserID)
+						require.EqualValues(t, 1381, row.APIKeyID)
+						require.EqualValues(t, 7, row.AccountID)
+						require.Positive(t, row.ActualCost)
+					}
+				}
+				billing.mu.Lock()
+				calls := billing.calls
+				billing.mu.Unlock()
+				require.Equal(t, 2*sampleCount+recoveryCalls, calls, "each normal sample, including recovery, is billed once")
+			})
+		}
 	}
 }

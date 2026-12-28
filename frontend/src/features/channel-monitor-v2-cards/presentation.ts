@@ -3,8 +3,9 @@ import type { MonitorMatrixRow, MonitorMetric, HealthState, MonitorMatrixBucket 
 import { INTELLIGENCE_WINDOW_MS } from './constants'
 
 export const statusLabels = { normal: '指纹一致', degraded: '降智', error: '无法判定 / 错误' }
-export function publicStatusLabel(record: Pick<IntelligenceRecord, 'status' | 'unscorable'>): string {
+export function publicStatusLabel(record: Pick<IntelligenceRecord, 'status' | 'unscorable'> & { detector?: string }): string {
  if (record.unscorable) return '无法判定'
+ if (record.detector === 'candy-v1') return ({ normal: '测试通过', degraded: '测试未通过', error: '无法判定 / 错误' })[record.status]
  return record.status === 'degraded' ? '指纹不一致' : statusLabels[record.status]
 }
 export const healthLabels: Record<HealthState, string> = { healthy: '正常', warning: '波动', critical: '异常', unknown: '样本不足' }

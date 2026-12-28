@@ -17,7 +17,9 @@ import (
 	"github.com/google/uuid"
 )
 
-const IntelligenceRequestHeader = "X-Sub2API-Intelligence-Request"
+// The public edge strips X-Sub2API-* ingress identity headers. This receipt
+// is untrusted input; normal Key auth and the one-use Redis binding validate it.
+const IntelligenceRequestHeader = "X-Intelligence-Request"
 
 // This short-lived routing receipt contains no credentials. The normal API
 // key middleware must authenticate every HTTP request before it can be used.
@@ -50,11 +52,12 @@ type intelligencePlatformReceipt struct {
 }
 
 type intelligencePlatformBound struct {
-	receipt intelligencePlatformReceipt
-	account *Account
-	token   string
-	probe   intelligenceProbeStream
-	err     error
+	receipt   intelligencePlatformReceipt
+	account   *Account
+	token     string
+	probe     intelligenceProbeStream
+	err       error
+	forwarded bool
 }
 
 type intelligencePlatformOutcome struct {
@@ -180,6 +183,7 @@ func intelligencePlatformSelection(ctx context.Context, groupID *int64, excluded
 func RecordIntelligencePlatformError(ctx context.Context, err error) {
 	if bound, _ := ctx.Value(intelligencePlatformBoundKey{}).(*intelligencePlatformBound); bound != nil {
 		bound.err = err
+		bound.forwarded = true
 	}
 }
 
@@ -197,7 +201,9 @@ func (s *OpenAIGatewayService) CompleteIntelligencePlatformRequest(c *gin.Contex
 	}
 	decision := writer.attemptFailure(bound.err, failure)
 	outcome := intelligencePlatformOutcome{}
-	if decision != nil {
+	if !bound.forwarded {
+		outcome = intelligencePlatformOutcome{Code: "fixed_account_admission_rejected", Stop: "platform_rejected"}
+	} else if decision != nil {
 		outcome = intelligencePlatformOutcome{Code: decision.code, Limit: decision.limit, Stop: decision.stop, Status: decision.status, Delay: decision.delay, Until: decision.until}
 	}
 	raw, _ := json.Marshal(outcome)
@@ -247,25 +253,44 @@ func (s *OpenAIGatewayService) forwardIntelligencePlatformAttempt(ctx context.Co
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &intelligence.SampleError{Code: "network_error"}
+		// A connection failure to our own API says nothing about the selected
+		// supplier account. Preserve the setup error instead of degrading it.
+		return nil, &intelligence.SampleError{Code: "endpoint_unavailable"}
 	}
 	defer res.Body.Close()
 	for name, values := range res.Header {
 		writer.header[name] = values
 	}
 	writer.WriteHeader(res.StatusCode)
-	_, copyErr := io.Copy(writer, io.LimitReader(res.Body, intelligence.MaxProbePayloadBytes+1))
+	// The bounded writer retains only answer text. Reasoning/progress events
+	// may exceed the answer limit over a long stream without consuming it.
+	_, copyErr := io.Copy(writer, res.Body)
 	result := &OpenAIForwardResult{}
 	if id := strings.TrimSpace(res.Header.Get("X-Client-Request-ID")); intelligenceRequestID(id) != "" {
 		writer.probe.requestID = "client:" + id
 	}
 	read, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if raw, err := cache.TakeIntelligenceRequest(read, token+":outcome"); err == nil {
+	confirmed := false
+	for attempts := 0; attempts < 5; attempts++ {
+		raw, err := cache.TakeIntelligenceRequest(read, token+":outcome")
 		var outcome intelligencePlatformOutcome
-		if json.Unmarshal(raw, &outcome) == nil && outcome.Code != "" {
-			writer.platformFailure = &intelligenceAttemptFailure{code: outcome.Code, limit: outcome.Limit, stop: outcome.Stop, status: outcome.Status, delay: outcome.Delay, until: outcome.Until}
+		if err == nil && json.Unmarshal(raw, &outcome) == nil {
+			confirmed = true
+			if outcome.Code != "" {
+				writer.platformFailure = &intelligenceAttemptFailure{code: outcome.Code, limit: outcome.Limit, stop: outcome.Stop, status: outcome.Status, delay: outcome.Delay, until: outcome.Until}
+			}
+			break
 		}
+		if !waitIntelligenceDelay(read, time.Now().Add(25*time.Millisecond), time.Now().Add(50*time.Millisecond), time.Time{}) {
+			break
+		}
+	}
+	if !confirmed {
+		// Older gateways cannot consume the routing receipt. Their ordinary
+		// API call may be billed, but its answer cannot establish which pinned
+		// account was tested. Stop without changing account protection.
+		writer.platformFailure = &intelligenceAttemptFailure{code: "fixed_account_admission_rejected", stop: "platform_unconfirmed"}
 	}
 	if writer.platformFailure == nil && res.StatusCode >= 400 {
 		// Auth, API-key quota and platform admission failures have no account

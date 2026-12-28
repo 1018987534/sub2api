@@ -21,6 +21,7 @@ func TestDubiasFailureDiagnosticsAreBoundedAndPrivate(t *testing.T) {
 		{"wrapped HTTP failure", "http_error", fmt.Errorf("secret-provider: %w", &SampleError{Code: "http_error", HTTPStatus: 503}), 503},
 		{"malformed response", "response_invalid", &SampleError{Code: "response_invalid"}, 0},
 		{"oversized response", "response_too_large", &SampleError{Code: "response_too_large"}, 0},
+		{"platform admission is not an account failure", "fixed_account_admission_rejected", &SampleError{Code: "fixed_account_admission_rejected"}, 0},
 		{"deadline", "timeout", context.DeadlineExceeded, 0},
 		{"cancelled", "cancelled", context.Canceled, 0},
 		{"untrusted message", "request_failed", errors.New("sk-secret https://secret-provider.invalid"), 0},

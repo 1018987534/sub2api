@@ -392,10 +392,16 @@ func TestIntelligenceRetryRechecksExtendedCooldown(t *testing.T) {
 func TestIntelligenceFailedSampleScope(t *testing.T) {
 	for _, code := range []string{"http_error", "timeout", "request_failed", "network_error", "response_invalid", "response_too_large",
 		"stream_temporary", "stream_limited", "stream_interrupted", "stream_rejected", "stream_invalid_request", "stream_failed",
-		"cancelled", "credential_unavailable", "endpoint_unavailable", "request_invalid", ""} {
+		"cancelled", "credential_unavailable", "endpoint_unavailable", "request_invalid", "platform_unconfirmed", "fixed_account_admission_rejected", ""} {
 		r := intelligence.Record{Status: "error", Fingerprint: &intelligence.DubiasResult{Reason: "sample_failed", Samples: []intelligence.DubiasSample{{AccountID: 9}, {AccountID: 9, ErrorCode: code}}}}
-		expected := code != "" && code != "cancelled" && code != "credential_unavailable" && code != "endpoint_unavailable" && code != "request_invalid"
+		expected := code != "" && code != "cancelled" && code != "credential_unavailable" && code != "endpoint_unavailable" && code != "request_invalid" && code != "platform_unconfirmed" && code != "fixed_account_admission_rejected"
 		require.Equal(t, expected, failedIntelligenceSample(r, 9), code)
+		candy := intelligence.Record{Status: "error", Candy: &intelligence.CandyResult{Reason: "sample_failed", Sample: intelligence.DubiasSample{AccountID: 9, ErrorCode: code}}}
+		require.Equal(t, expected, failedIntelligenceSample(candy, 9), "candy: "+code)
+		require.False(t, failedIntelligenceSample(candy, 0))
+		require.False(t, failedIntelligenceSample(candy, 1))
+		candy.Status = "normal"
+		require.False(t, failedIntelligenceSample(candy, 9))
 		r.Fingerprint.Samples[0].AccountID = 1
 		require.False(t, failedIntelligenceSample(r, 9))
 		require.False(t, failedIntelligenceSample(r, 0))

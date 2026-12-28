@@ -31,9 +31,11 @@ func GroupEligible(name, status string) bool {
 }
 
 const DetectorDubias = "dubias-v1"
+const DetectorCandy = "candy-v1"
 
 type Config struct {
 	Detector        string   `json:"detector,omitempty"`
+	DetectorVersion int      `json:"detector_version,omitempty"`
 	GroupID         int64    `json:"group_id"`
 	ProbeID         int64    `json:"probe_id,omitempty"` // 0 identifies a legacy stored configuration.
 	Version         int      `json:"version"`
@@ -61,6 +63,7 @@ type Record struct {
 	SampleLimitReason string        `json:"-"`
 	SampleRetries     []DubiasRetry `json:"-"` // Transient, copied into the current sample only.
 	Fingerprint       *DubiasResult `json:"fingerprint,omitempty"`
+	Candy             *CandyResult  `json:"candy,omitempty"`
 	AccountID         int64         `json:"account_id,omitempty"`
 	AccountName       string        `json:"account_name,omitempty"` // Populated only for administrator history.
 	GroupName         string        `json:"group_name,omitempty"`   // Populated only for administrator history.
@@ -105,7 +108,7 @@ func (c Config) Validate() error {
 	if c.ReasoningEffort != "low" && c.ReasoningEffort != "medium" && c.ReasoningEffort != "high" && c.ReasoningEffort != "xhigh" && c.ReasoningEffort != "none" {
 		return ErrInvalid
 	}
-	if c.Detector != "" && c.Detector != DetectorDubias {
+	if c.DetectorVersion < 0 || (c.Detector != "" && !ValidDetector(c.Detector)) {
 		return ErrInvalid
 	}
 	return nil
@@ -113,6 +116,10 @@ func (c Config) Validate() error {
 
 // ForExecution upgrades live settings, never immutable historical snapshots.
 func (c Config) ForExecution() Config {
+	if c.Detector == DetectorCandy {
+		c.Prompt, c.MatchMode, c.Expected = CandyPrompt, "exact", []string{"21"}
+		return c
+	}
 	c.Detector = DetectorDubias
 	c.Prompt, c.MatchMode = "", ""
 	c.Expected = []string{}

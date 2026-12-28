@@ -53,10 +53,16 @@ func (s *OpenAIGatewayService) runIntelligenceRecovery(parent context.Context, c
 			code, httpStatus, limit = sample.ErrorCode, sample.HTTPStatus, sample.LimitReason
 		}
 	}
+	if candy := result.Candy; candy != nil {
+		reason = candy.Reason
+		questions = 1
+		retries = len(candy.Sample.Retries)
+		code, httpStatus, limit = candy.Sample.ErrorCode, candy.Sample.HTTPStatus, candy.Sample.LimitReason
+	}
 	slog.Info("intelligence_recovery_probe", "account_id", claim.AccountID, "started_at", claim.StartedAt, "status", result.Status,
 		"reason", reason, "error_code", code, "http_status", httpStatus, "limit_reason", limit, "questions", questions, "retries", retries, "admission_ms", admissionMS, "duration_ms", result.DurationMS)
 	// Recovery history retains status only, never public samples or billing metrics.
-	result.Answer, result.Error, result.Fingerprint = "", "", nil
+	result.Answer, result.Error, result.Fingerprint, result.Candy = "", "", nil, nil
 	return result
 }
 
@@ -107,7 +113,7 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 	}
 	// Every sample uses the exact isolated account; no group fallback is possible.
 	roundRetriesUsed, question := 0, 0
-	return intelligence.RunSelectedDubias(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
+	return intelligence.RunSelectedDetection(ctx, config, func(sampleCtx context.Context, config intelligence.Config, sample *intelligence.Record) (string, error) {
 		question++
 		sample.AccountID = account.ID
 		path, body, err := intelligence.ProbeRequest(config)
@@ -128,6 +134,13 @@ func (s *OpenAIGatewayService) runIntelligenceFixedAccount(ctx context.Context, 
 			if forwarded != nil {
 				if id := intelligenceRequestID(forwarded.RequestID); id != "" {
 					sample.RequestID = id
+				}
+			}
+			var setupError *intelligence.SampleError
+			if errors.As(err, &setupError) {
+				switch setupError.Code {
+				case "endpoint_unavailable", "credential_unavailable", "request_invalid":
+					return "", err
 				}
 			}
 			if writer.overflow {

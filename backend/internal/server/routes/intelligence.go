@@ -10,6 +10,7 @@ import (
 func registerIntelligenceRoutes(admin *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService) {
 	checks := admin.Group("/intelligence-checks")
 	checks.GET("/config", h.Intelligence.Configs)
+	checks.PUT("/mode", h.Intelligence.UpdateDetectorMode)
 	checks.PUT("/protection", h.Intelligence.UpdatePauseThreshold)
 	checks.GET("/recovery/history", h.Intelligence.RecoveryHistory)
 	checks.GET("/degraded/history", h.Intelligence.DegradedHistory)

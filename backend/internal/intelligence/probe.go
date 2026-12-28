@@ -34,7 +34,7 @@ type HTTPProbe struct {
 }
 
 func (p *HTTPProbe) Run(parent context.Context, c Config) Record {
-	return RunDubias(parent, c, p.request, p.LoadDubias)
+	return RunSelectedDetection(parent, c, p.request, p.LoadDubias, nil)
 }
 
 func (p *HTTPProbe) request(ctx context.Context, c Config, record *Record) (string, error) {
