@@ -28,7 +28,7 @@ describe('intelligence timeline legend and colors', () => {
     document.body.append(host)
     const wrapper = mount(IntelligenceTimelineRow, { props, attachTo: host })
     try {
-      expect(wrapper.text()).toContain('绿色指纹一致 · 黄色不一致 · 灰色无法判定')
+      expect(wrapper.text()).toContain('绿：检测通过 · 黄：异常触发自动切号 · 灰：无法判定')
       expect(wrapper.text()).not.toContain('错误红')
       expect(getComputedStyle(wrapper.get('.probe-bar.normal').element).backgroundColor).toBe(green)
       expect(getComputedStyle(wrapper.get('.probe-bar.degraded').element).backgroundColor).toBe('rgb(251, 191, 36)')
@@ -58,7 +58,7 @@ describe('intelligence timeline legend and colors', () => {
 
   it('keeps missing history empty instead of inventing no-result records', () => {
     const wrapper = mount(IntelligenceTimelineRow, { props: { ...props, records: [] } })
-    expect(wrapper.text()).toContain('绿色指纹一致 · 黄色不一致 · 灰色无法判定')
+    expect(wrapper.text()).toContain('绿：检测通过 · 黄：异常触发自动切号 · 灰：无法判定')
     expect(wrapper.text()).toContain('暂无检测')
     expect(wrapper.findAll('.probe-slot')).toHaveLength(60)
     expect(wrapper.findAll('.probe-bar')).toHaveLength(0)

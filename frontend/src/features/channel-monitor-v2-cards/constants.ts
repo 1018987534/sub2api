@@ -1,7 +1,7 @@
 import type { IntelligenceMetadata } from '@/api/intelligence'
 
-export const INTELLIGENCE_CAPTION = 'Dubias 三样本指纹检测 · 近 60 次 · 按配置间隔运行'
-export const INTELLIGENCE_LEGEND = '绿色指纹一致 · 黄色不一致 · 灰色无法判定'
+export const INTELLIGENCE_CAPTION = '持续自动检测，发现异常立即切换账号，并将异常账号移出正常调度池。'
+export const INTELLIGENCE_LEGEND = '绿：检测通过 · 黄：异常触发自动切号 · 灰：无法判定'
 export const INTELLIGENCE_WINDOW_MS = 60 * 60 * 1000
 
 export function formatIntelligenceModelLabel(metadata?: IntelligenceMetadata): string {
@@ -11,5 +11,5 @@ export function formatIntelligenceModelLabel(metadata?: IntelligenceMetadata): s
 }
 
 export const detectorName = (detector?: string) => detector === 'candy-v1' ? '糖果测试检测' : '指纹检测'
-export const intelligenceCaption = (detector?: string) => detector === 'candy-v1' ? '糖果单题测试 · 近 60 次 · 按配置间隔运行' : INTELLIGENCE_CAPTION
-export const intelligenceLegend = (detector?: string) => detector === 'candy-v1' ? '绿色测试通过 · 黄色未通过 · 灰色无法判定' : INTELLIGENCE_LEGEND
+export const intelligenceCaption = (_detector?: string) => INTELLIGENCE_CAPTION
+export const intelligenceLegend = (_detector?: string) => INTELLIGENCE_LEGEND
