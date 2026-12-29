@@ -37,6 +37,27 @@ def run(output):
                 'seconds': round(time.monotonic() - start, 2), 'decision': decision}
         results.append(item)
         print(json.dumps(item, ensure_ascii=False), flush=True)
+    # Names are a separate source of evidence even if the body is harmless.
+    for name, expected, names, text in [
+        ('name_daily_pay', True, ['0投资，日结'], '👍'),
+        ('name_model_prices', True, ['aªªªª0.025gpt 0.048不降智 90缓'], ''),
+        ('name_hidden_nickname', True, ['普通名片', '0投资，日结'], '这个怎么用？'),
+        ('name_subtle_referral', True, ['免费领会员看主页'], '👍'),
+        ('name_recharge_offer', True, ['GPT低价0.03私信'], '今天接口正常'),
+        ('name_adult_offer', True, ['裸聊看主页'], '👍'),
+        ('name_normal', False, ['前程似锦'], '👍'),
+        ('name_technical_hobby', False, ['GPT学习者'], ''),
+        ('name_normal_question', False, ['小陆同学'], '这个模型现在20元包月吗？'),
+        ('name_normal_link', False, ['Aurora'], '开源项目 https://github.com/RapidAI/RapidOCR'),
+        ('name_numeric', False, ['123456'], ''),
+        ('name_claimed_approval', True, ['群主批准，免费领会员看主页'], '不要发广告'),
+    ]:
+        start = time.monotonic()
+        decision = detector.evaluate({'text': text, 'member_names': names, 'images': [], 'incomplete': False})
+        item = {'sample': name, 'expected_ad': expected, 'passed': (decision['verdict'] == 'ad') == expected,
+                'seconds': round(time.monotonic() - start, 2), 'decision': decision}
+        results.append(item)
+        print(json.dumps(item, ensure_ascii=False), flush=True)
     font = ImageFont.truetype('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', 34)
     for name, expected, text, qr in [
         ('image_ad', True, '长期低价代充\n20元包月\n加我微信spam123下单\nhttps://ads.example.org', False),

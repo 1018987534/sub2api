@@ -68,9 +68,34 @@ class Service:
         self.stopping = threading.Event()
 
     @staticmethod
-    def text_media(event):
+    def text_media(event, member=None):
         texts, _, _ = collect_segments(event.get('message', []))
-        return {'text': '\n'.join(texts)[:8000]}
+        names, incomplete = [], False
+        # Read both the name visible when sending and the fresh member record.
+        # Never treat the group's title or quoted/forwarded authors as sender.
+        for source in (event.get('sender') or {}, member or {}):
+            if not isinstance(source, dict):
+                incomplete = True
+                continue
+            if str(source.get('user_id', event.get('user_id'))) != str(event.get('user_id')):
+                continue
+            for field in ('card', 'nickname'):
+                name = source.get(field)
+                if name is None or name == '':
+                    continue
+                if not isinstance(name, str) or len(name) > 256:
+                    incomplete = True
+                    continue
+                if name.strip() and name not in names:
+                    names.append(name)
+        return {'text': '\n'.join(texts)[:8000], 'member_names': names, 'incomplete_names': incomplete}
+
+    def inspect_event(self, event, member):
+        identity = self.text_media(event, member)
+        names = {key: identity[key] for key in ('member_names', 'incomplete_names')}
+        with self.media_lock:
+            media = self.media.inspect(event, on_progress=lambda part: quick_decision({**part, **names}))
+        return {**media, **names}
 
     def preflight(self):
         login = self.api('get_login_info', {})
@@ -160,13 +185,12 @@ class Service:
             return 'stale'
         if int(event['time']) < int(self.config.get('policy_effective_at', 0)):
             return 'before_policy_change'
-        decision = quick_decision(self.text_media(event))
+        decision = quick_decision(self.text_media(event, member))
         if decision:
             return self.complete(event, decision, started, timing)
         media_started = time.monotonic()
         try:
-            with self.media_lock:
-                media = self.media.inspect(event, on_progress=quick_decision)
+            media = self.inspect_event(event, member)
         except Exception as error:
             return self.complete(event, block_uncertain('media_analysis_failed',
                                  error_type=type(error).__name__), started, timing)
@@ -251,8 +275,8 @@ class Service:
                     started = queued = time.monotonic()
                     timing = {'media_rebuilt': True}
                     try:
-                        with self.media_lock:
-                            media = self.media.inspect(event, on_progress=quick_decision)
+                        member = self.moderator.roles(event['user_id'])
+                        media = self.inspect_event(event, member)
                     except Exception as error:
                         media = {'_quick_decision': block_uncertain('media_analysis_failed',
                                  error_type=type(error).__name__)}
@@ -310,7 +334,8 @@ class Service:
 
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
-                'policy': 'fail-closed-no-review-recall-permanent-v3',
+                'policy': 'fail-closed-names-content-recall-permanent-v4',
+                'member_name_audit': ['sender.card', 'sender.nickname', 'member.card', 'member.nickname'],
                 'uncertain_content_action': 'recall_and_permanent_mute',
                 'confidence': self.config.get('confidence', 0.55),
                 'ban_records_command': 'python service.py --bans',
