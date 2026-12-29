@@ -47,8 +47,7 @@ type SQLRecoveryStore struct {
 
 func (s *SQLRecoveryStore) Sync(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, `UPDATE intelligence_recovery_runs SET status='error',outcome='interrupted',finished_at=NOW()
- WHERE status='running' AND lease_until<NOW();
- DELETE FROM intelligence_recovery_runs WHERE started_at<NOW()-INTERVAL '7 days'`); err != nil {
+ WHERE status='running' AND lease_until<NOW()`); err != nil {
 		return err
 	}
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO intelligence_recovery_queue(account_id,generation,next_run_at)

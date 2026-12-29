@@ -49,7 +49,8 @@ type OpsCleanupService struct {
 	channelMonitorSvc *ChannelMonitorService
 	settingRepo       SettingRepository
 
-	instanceID string
+	unifiedRetention bool
+	instanceID       string
 
 	// mu 守护 cron 实例切换 + effective 配置切换。
 	// 这里不再用 startOnce/stopOnce，是因为 Reload 需要"停旧 cron 重启新 cron"，
@@ -336,6 +337,9 @@ func (s *OpsCleanupService) runCleanupOnce(ctx context.Context) (opsCleanupDelet
 		{effective.HourlyMetricsRetentionDays, "ops_metrics_daily", "bucket_date", true, &out.dailyPreagg},
 	}
 
+	if s.unifiedRetention {
+		targets = nil
+	}
 	for _, t := range targets {
 		cutoff, truncate, ok := opsCleanupPlan(now, t.retentionDays)
 		if !ok {

@@ -46,6 +46,7 @@ export default {
         retentionDays: 'Operations log retention days',
         requestRetentionDays: 'Request log retention days',
         requestRetentionDaysHint: 'Request usage records are pruned every 6 hours. Changes apply on the next cleanup. Keeping records forever uses increasing storage.',
+        requestRetentionDaysUnifiedHint: 'Request details and support messages use the unified Data retention setting, which defaults to 30 days.',
         retentionDaysInvalid: 'Keep operations logs for 1–3650 days; keep request logs for 1–3650 days or choose Forever.',
         retentionDaysOption: '{days} days',
         retentionDaysCustom: 'Custom days',

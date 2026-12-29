@@ -103,6 +103,19 @@ func validateOpsRuntimeLogConfig(cfg *OpsRuntimeLogConfig) error {
 	return nil
 }
 
+func (s *OpsService) applyGlobalRequestRetention(ctx context.Context, cfg *OpsRuntimeLogConfig) {
+	if s == nil || s.settingRepo == nil || cfg == nil {
+		return
+	}
+	policy, err := LoadDataRetentionSettings(ctx, s.settingRepo)
+	if err != nil {
+		return
+	}
+	days := policy.RetentionDays
+	cfg.RequestRetentionDays = &days
+	cfg.RetentionDays = days
+}
+
 func (s *OpsService) GetRuntimeLogConfig(ctx context.Context) (*OpsRuntimeLogConfig, error) {
 	if s == nil || s.settingRepo == nil {
 		var cfg *config.Config
@@ -122,6 +135,7 @@ func (s *OpsService) GetRuntimeLogConfig(ctx context.Context) (*OpsRuntimeLogCon
 		if errors.Is(err, ErrSettingNotFound) {
 			b, _ := json.Marshal(defaultCfg)
 			_ = s.settingRepo.Set(ctx, SettingKeyOpsRuntimeLogConfig, string(b))
+			s.applyGlobalRequestRetention(ctx, defaultCfg)
 			return defaultCfg, nil
 		}
 		return nil, err
@@ -129,9 +143,11 @@ func (s *OpsService) GetRuntimeLogConfig(ctx context.Context) (*OpsRuntimeLogCon
 
 	cfg := &OpsRuntimeLogConfig{}
 	if err := json.Unmarshal([]byte(raw), cfg); err != nil {
+		s.applyGlobalRequestRetention(ctx, defaultCfg)
 		return defaultCfg, nil
 	}
 	normalizeOpsRuntimeLogConfig(cfg, defaultCfg)
+	s.applyGlobalRequestRetention(ctx, cfg)
 	return cfg, nil
 }
 
@@ -154,9 +170,8 @@ func (s *OpsService) UpdateRuntimeLogConfig(ctx context.Context, req *OpsRuntime
 		return nil, err
 	}
 	next := *req
-	if next.RequestRetentionDays == nil {
-		next.RequestRetentionDays = oldCfg.RequestRetentionDays
-	}
+	next.RequestRetentionDays = oldCfg.RequestRetentionDays
+	s.applyGlobalRequestRetention(ctx, &next)
 	normalizeOpsRuntimeLogConfig(&next, defaultOpsRuntimeLogConfig(s.cfg))
 	if err := validateOpsRuntimeLogConfig(&next); err != nil {
 		s.auditRuntimeLogConfigFailure(operatorID, oldCfg, &next, "validation_failed: "+err.Error())
@@ -206,6 +221,7 @@ func (s *OpsService) ResetRuntimeLogConfig(ctx context.Context, operatorID int64
 	}
 
 	resetCfg := defaultOpsRuntimeLogConfig(s.cfg)
+	s.applyGlobalRequestRetention(ctx, resetCfg)
 	normalizeOpsRuntimeLogConfig(resetCfg, defaultOpsRuntimeLogConfig(s.cfg))
 	if err := validateOpsRuntimeLogConfig(resetCfg); err != nil {
 		s.auditRuntimeLogConfigFailure(operatorID, oldCfg, resetCfg, "reset_validation_failed: "+err.Error())

@@ -1,5 +1,21 @@
 export default {
     settings: {
+      dataRetention: {
+        ceilingHint: 'This may set a shorter lifetime, but never exceeds the unified retention window in System Settings.',
+        unifiedHint: 'Configure this in System Settings → General → Data retention (default: 30 days).',
+        "title": "Data retention",
+        "description": "Set the retention window for request details, operational logs and statistics, support messages and attachments. Default: 30 days.",
+        "protected": "Payments, redemptions, refunds, profiles, balances, financial ledgers and billing deduplication are excluded.",
+        "days": "Days to retain",
+        "preset7": "Last 7 days",
+        "preset30": "Last 30 days",
+        "loadFailed": "Could not load retention settings. Please retry.",
+        "saveFailed": "Could not save retention settings.",
+        "saved": "Retention settings saved.",
+        "invalid": "Enter an integer from 1 to 3650.",
+        "shortenWarning": "Reducing retention to {days} days will delete older operational details and support attachments in the background. Increasing it later cannot recover deleted data. Save?",
+        "warning": "Saved independently. Background jobs delete expired records in batches. Shorter windows delete expired details; longer windows cannot restore deleted data. Existing shorter temporary-cache limits remain. External logs and backups use their own policies."
+},
       title: 'System Settings',
       description: 'Manage registration, email verification, default values, and SMTP settings',
       tabs: {

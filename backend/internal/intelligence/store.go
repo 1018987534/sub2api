@@ -640,22 +640,8 @@ func (s *SQLStore) Timelines(ctx context.Context, configs []Config, since time.T
 }
 
 func (s *SQLStore) Prune(ctx context.Context) error {
-	for {
-		result, err := s.DB.ExecContext(ctx, "DELETE FROM intelligence_check_runs WHERE id IN (SELECT id FROM intelligence_check_runs WHERE checked_at<NOW()-INTERVAL '7 days' LIMIT 1000)")
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n < 1000 {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
+	// Historical rows are purged by the unified policy worker, not a second 7-day timer.
+	return ctx.Err()
 }
 
 // ReconcileLegacyProtection recalculates legacy pauses and persistent group

@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // Platform is derived from group/account (usage_logs has no provider column on upstream schema).
@@ -70,7 +73,16 @@ var channelMonitorV2RetentionRules = []channelMonitorV2RetentionRule{
 	{table: "channel_monitor_v2_latency_histograms_rollup", retention: channelMonitorV2RetentionRollup1d, bucketSeconds: 86400},
 }
 
-func (r *channelMonitorV2Repository) pruneChannelMonitorV2Retention(ctx context.Context, tx *sql.Tx, now time.Time) error {
+func (r *channelMonitorV2Repository) pruneChannelMonitorV2Retention(ctx context.Context, tx *sql.Tx, now time.Time, policyCutoff time.Time) error {
+	// The unified window is a hard ceiling, including during bootstrap. This
+	// prevents backfill from recreating expired coarse rollups after cleanup.
+	for _, target := range operationalRetentionTargets {
+		if strings.HasPrefix(target.table, "channel_monitor_v2_") {
+			if err := newDashboardAggregationRepositoryWithSQL(tx).cleanupOperationalTarget(ctx, target, policyCutoff); err != nil {
+				return err
+			}
+		}
+	}
 	// During historical bootstrap, retain all 1m facts until the cursor reaches
 	// the oldest rollup boundary. Otherwise adjacent chunks would rebuild the
 	// same daily bucket from source rows already pruned by the prior chunk.
@@ -101,7 +113,15 @@ func (r *channelMonitorV2Repository) RecomputeRange(ctx context.Context, start, 
 	end = end.UTC().Truncate(time.Minute)
 	now := time.Now().UTC().Truncate(time.Minute)
 	// Clamp to longest rollup TTL so backfill does not scan beyond product history.
+	policy, err := service.LoadDataRetentionSettings(ctx, retentionSettingReader{db: r.db})
+	if err != nil {
+		return err
+	}
+	policyCutoff := service.DataRetentionCutoff(time.Now(), policy.RetentionDays)
 	maxCutoff := channelMonitorV2RetentionCutoff(now, channelMonitorV2MaxRetention())
+	if policyCutoff.After(maxCutoff) {
+		maxCutoff = policyCutoff
+	}
 	if start.Before(maxCutoff) {
 		start = maxCutoff
 	}
@@ -151,7 +171,7 @@ func (r *channelMonitorV2Repository) RecomputeRange(ctx context.Context, start, 
 	}
 	// Drop rows past per-tier TTL (1m short, coarse rollups long). Safe after rollup
 	// so a backfill chunk can build 1d rollups from temporary 1m rows then discard 1m.
-	if err = r.pruneChannelMonitorV2Retention(ctx, tx, now); err != nil {
+	if err = r.pruneChannelMonitorV2Retention(ctx, tx, now, policyCutoff); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, channelMonitorV2WatermarkSQL, start, end); err != nil {

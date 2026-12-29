@@ -27,7 +27,8 @@ type AuditLogService struct {
 	repo           AuditLogRepository
 	settingService *SettingService
 
-	queue chan *AuditLog
+	unifiedRetention bool
+	queue            chan *AuditLog
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -219,6 +220,9 @@ func (s *AuditLogService) runRetentionOnce() {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
 	defer cancel()
 
+	if s.unifiedRetention {
+		return
+	}
 	days := 0
 	if s.settingService != nil {
 		days = s.settingService.GetAuditLogRetentionDays(ctx)

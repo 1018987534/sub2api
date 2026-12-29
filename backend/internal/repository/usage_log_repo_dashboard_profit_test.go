@@ -130,11 +130,7 @@ func TestUsageLogRepository_DashboardMonthStatsUsesLocalMonthAndBothSources(t *t
 				end, err := time.ParseInLocation("2006-01-02", tc.end, loc)
 				require.NoError(t, err)
 				db, mock := newSQLMock(t)
-				if aggregated {
-					mock.ExpectQuery(`(?s)SUM\(actual_cost\).*SUM\(account_cost\).*FROM usage_dashboard_daily WHERE bucket_date >= \$1::date AND bucket_date < \$2::date`).WithArgs(tc.first, tc.end).WillReturnRows(sqlmock.NewRows([]string{"actual", "cost"}).AddRow(1000, 600))
-				} else {
-					mock.ExpectQuery(`(?s)SUM\(actual_cost\).*COALESCE\(account_stats_cost, total_cost\).*COALESCE\(account_rate_multiplier, 1\).*FROM usage_logs WHERE created_at >= \$1 AND created_at < \$2`).WithArgs(first, end).WillReturnRows(sqlmock.NewRows([]string{"actual", "cost"}).AddRow(1000, 600))
-				}
+				mock.ExpectQuery(`(?s)SUM\(actual_cost\).*COALESCE\(account_stats_cost, total_cost\).*COALESCE\(account_rate_multiplier, 1\).*FROM financial_usage_totals WHERE created_at >= \$1 AND created_at < \$2`).WithArgs(first, end).WillReturnRows(sqlmock.NewRows([]string{"actual", "cost"}).AddRow(1000, 600))
 				mock.ExpectQuery(`(?s)FROM lottery_balance_ledger.*WHERE created_at >= \$1 AND created_at < \$2`).WithArgs(first, end).WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(10))
 				mock.ExpectQuery(`(?s)FROM qq_activity_rewards.*WHERE status = 'paid' AND paid_at >= \$1 AND paid_at < \$2`).WithArgs(first, end).WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(20))
 				mock.ExpectQuery(`(?s)FROM user_affiliate_ledger.*WHERE action = 'accrue' AND created_at >= \$1 AND created_at < \$2`).WithArgs(first, end).WillReturnRows(sqlmock.NewRows([]string{"amount"}).AddRow(12.5))
@@ -157,7 +153,7 @@ func TestUsageLogRepository_DashboardMonthStatsDoesNotHideErrors(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			db, mock := newSQLMock(t)
 			want := errors.New(source + " unavailable")
-			usage := mock.ExpectQuery(`FROM usage_dashboard_daily`)
+			usage := mock.ExpectQuery(`FROM financial_usage_totals`)
 			if source == "usage" {
 				usage.WillReturnError(want)
 			} else {

@@ -238,11 +238,9 @@ func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, c
 	if err != nil {
 		return err
 	}
-	if isPartitioned {
-		if err := r.dropUsageLogsPartitions(ctx, cutoff); err != nil {
-			return err
-		}
-	}
+	// DROP PARTITION bypasses financial BEFORE DELETE triggers. Keep bounded
+	// row deletion for both layouts; empty partitions may be maintained separately.
+	_ = isPartitioned
 	// Remove the expired part of the boundary partition as well, so a retention
 	// window measured in days does not silently round up to a whole month.
 	if err := r.cleanupUsageLogsBatches(ctx, cutoff); err != nil {

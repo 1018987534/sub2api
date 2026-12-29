@@ -18,7 +18,7 @@ import (
 const (
 	defaultDashboardAggregationTimeout         = 2 * time.Minute
 	defaultDashboardAggregationBackfillTimeout = 30 * time.Minute
-	dashboardAggregationRetentionInterval      = 6 * time.Hour
+	dashboardAggregationRetentionInterval      = time.Hour
 
 	// dashboardAggregationLeaderLockKey 保证多副本部署中每个周期只有一个实例执行聚合。
 	dashboardAggregationLeaderLockKey = "dashboard:aggregation:leader"
@@ -60,6 +60,7 @@ type DashboardAggregationService struct {
 	settingRepo          SettingRepository
 	running              int32
 	lastRetentionCleanup atomic.Value // time.Time
+	unifiedCleanup       func(context.Context, time.Time, int) error
 
 	lockCache  LeaderLockCache
 	db         *sql.DB
@@ -96,10 +97,9 @@ func (s *DashboardAggregationService) Start() {
 	if s == nil || s.repo == nil || s.timingWheel == nil {
 		return
 	}
+	s.timingWheel.ScheduleRecurring("dashboard:retention", time.Minute, s.runScheduledRetention)
 	if !s.cfg.Enabled {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 聚合作业已禁用")
-		// Explicit runtime retention remains available without dashboard aggregation.
-		s.timingWheel.ScheduleRecurring("dashboard:retention", time.Minute, s.runScheduledRetention)
 		return
 	}
 	go s.runStartupGroupUsageSync()
@@ -343,7 +343,7 @@ func (s *DashboardAggregationService) backfillRange(ctx context.Context, start, 
 		updateErr == nil,
 	)
 
-	s.maybeCleanupRetention(ctx, endUTC)
+	s.maybeCleanupRetention(ctx, time.Now().UTC())
 	return nil
 }
 
@@ -365,6 +365,19 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 		}
 	}
 
+	if s.unifiedCleanup != nil {
+		policy, err := LoadDataRetentionSettings(ctx, s.settingRepo)
+		if err != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[Retention] policy unavailable; cleanup skipped: %v", err)
+			return
+		}
+		if err := s.unifiedCleanup(ctx, now, policy.RetentionDays); err != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[Retention] cleanup failed: %v", err)
+			return
+		}
+		s.lastRetentionCleanup.Store(now)
+		return
+	}
 	usageDays, err := s.requestRetentionDays(ctx)
 	if err != nil {
 		// Never fall back to a shorter window after a settings read failure.

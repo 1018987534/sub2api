@@ -160,8 +160,9 @@ func TestUpdateRuntimeLogConfig_InvalidConfigShouldNotApply(t *testing.T) {
 	}
 }
 
-func TestResetRuntimeLogConfig_ShouldFallbackToBaseline(t *testing.T) {
+func TestResetRuntimeLogConfig_ResetsLoggingButKeepsUnifiedRetention(t *testing.T) {
 	repo := newRuntimeSettingRepoStub()
+	repo.values[SettingKeyDataRetention] = `{"retention_days":7}`
 	existing := &OpsRuntimeLogConfig{
 		Level:           "debug",
 		EnableSampling:  true,
@@ -220,8 +221,8 @@ func TestResetRuntimeLogConfig_ShouldFallbackToBaseline(t *testing.T) {
 	if resetCfg.Level != "warn" {
 		t.Fatalf("level = %q, want warn", resetCfg.Level)
 	}
-	if resetCfg.RetentionDays != 45 {
-		t.Fatalf("retention_days = %d, want 45", resetCfg.RetentionDays)
+	if resetCfg.RetentionDays != 7 || resetCfg.RequestRetentionDays == nil || *resetCfg.RequestRetentionDays != 7 {
+		t.Fatalf("reset must preserve unified retention: %+v", resetCfg)
 	}
 	if logger.CurrentLevel() != "warn" {
 		t.Fatalf("logger level = %q, want warn", logger.CurrentLevel())
