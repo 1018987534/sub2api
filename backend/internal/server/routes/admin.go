@@ -157,6 +157,7 @@ func registerFeedbackRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 func registerLotteryRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	lottery := admin.Group("/lottery")
 	lottery.POST("/rewards", h.Lottery.AdminAwardGoodStudents)
+	lottery.GET("/reward-users", h.Lottery.AdminRewardUsers)
 	lottery.GET("/config", h.Lottery.AdminConfig)
 	lottery.PUT("/config", h.Lottery.AdminUpdateConfig)
 	lottery.POST("/rounds", h.Lottery.AdminStartRound)

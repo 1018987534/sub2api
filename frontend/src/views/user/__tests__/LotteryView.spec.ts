@@ -8,12 +8,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import LotteryView from '../LotteryView.vue'
 
-const { getAnnouncement, getCurrent, getRounds, markRead, auth, getPublicSettings, join, verifyAction, resetCaptcha, showError, showSuccess } = vi.hoisted(() => ({
+const { getAnnouncement, getCurrent, getRounds, markRead, claimReward, auth, getPublicSettings, join, verifyAction, resetCaptcha, showError, showSuccess } = vi.hoisted(() => ({
   getAnnouncement: vi.fn(),
   getCurrent: vi.fn(),
   getRounds: vi.fn(),
   markRead: vi.fn(),
-  auth: { user: { id: 7 } },
+  claimReward: vi.fn(),
+  auth: { user: { id: 7 }, refreshUser: vi.fn().mockResolvedValue(undefined) },
   getPublicSettings: vi.fn(),
   join: vi.fn(),
   verifyAction: vi.fn(),
@@ -23,7 +24,7 @@ const { getAnnouncement, getCurrent, getRounds, markRead, auth, getPublicSetting
 }))
 
 vi.mock('@/api/lottery', () => ({
-  default: { getAnnouncement, getCurrent, getRounds, markRead, join },
+  default: { getAnnouncement, getCurrent, getRounds, markRead, claimReward, join },
 }))
 
 vi.mock('@/api/auth', () => ({ getPublicSettings }))
@@ -99,6 +100,48 @@ beforeEach(() => {
 })
 
 describe('LotteryView login captcha', () => {
+  it('claims a pending reward, removes its box and adds only a recent record', async () => {
+    const pending = { id: 44, amount: 7.25, created_at: '2026-12-29T00:00:00Z' }
+    const base = { enabled: true, current_round: round, joined: false, eligibility: { eligible: true, total_recharge: 0 }, recent_winners: recentWinners, my_recent_winners: [], unread_winner_id: 0, current_round_unread: false }
+    getCurrent.mockResolvedValueOnce({ ...base, pending_rewards: [pending] }).mockResolvedValue({ ...base, pending_rewards: [], recent_winners: [{ ...winner(77, 0), reward_type: 'good_student', prize_amount: 7.25 }, ...recentWinners], unread_winner_id: 77 })
+    claimReward.mockResolvedValue({ id: 44, amount: 7.25, replayed: false })
+    const wrapper = mountView()
+    await flushPromises()
+    const lotteryCard = wrapper.get('[data-lottery-capture-region] > section').html()
+    const myRecords = wrapper.get('[data-testid=my-winners-section]').html()
+    expect(markRead).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid=pending-rewards]').text()).toContain('7.25 coins')
+    await wrapper.get('[data-testid=pending-rewards] button').trigger('click')
+    await flushPromises()
+    expect(claimReward).toHaveBeenCalledOnce()
+    expect(claimReward).toHaveBeenCalledWith(44)
+    expect(wrapper.find('[data-testid=pending-rewards]').exists()).toBe(false)
+    expect(wrapper.get('[data-lottery-winners-scroll]').text()).toContain('lottery.goodStudentReward')
+    expect(wrapper.get('[data-lottery-capture-region] > section').html()).toBe(lotteryCard)
+    expect(wrapper.get('[data-testid=my-winners-section]').html()).toBe(myRecords)
+    expect(markRead).toHaveBeenCalledWith(round.id, 77)
+    expect(auth.refreshUser).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('keeps the claim box on failure and blocks repeated clicks while claiming', async () => {
+    getCurrent.mockResolvedValue({ enabled: false, current_round: null, joined: false, eligibility: { eligible: false }, recent_winners: [], my_recent_winners: [], unread_winner_id: 0, current_round_unread: false, pending_rewards: [{ id: 45, amount: 2, created_at: '2026-12-29T00:00:00Z' }] })
+    let reject!: (reason: Error) => void
+    claimReward.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    const wrapper = mountView()
+    await flushPromises()
+    const button = wrapper.get('[data-testid=pending-rewards] button')
+    await button.trigger('click')
+    expect(button.attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    expect(claimReward).toHaveBeenCalledOnce()
+    reject(new Error('response lost'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid=pending-rewards]').exists()).toBe(true)
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(showError).toHaveBeenCalled()
+    expect(wrapper.findAll('.lottery-winner-row')).toHaveLength(0)
+    wrapper.unmount()
+  })
   it('shows Good Student Rewards and acknowledges the prize with no active lottery', async () => {
     const reward = { ...winner(77, 0), reward_type: 'good_student', prize_amount: 7.25 }
     getCurrent.mockResolvedValue({ enabled: false, current_round: null, joined: false, eligibility: { eligible: false }, recent_winners: [reward], my_recent_winners: [reward], unread_winner_id: 77, current_round_unread: false })

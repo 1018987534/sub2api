@@ -322,7 +322,7 @@ async function refreshLotteryAvailability() {
         await appStore.fetchPublicSettings(true)
       }
       if (!sidebarPollingActive || generation !== lotteryRequestGeneration) return
-      lotteryWon.value = current.unread_winner_id > 0
+      lotteryWon.value = current.unread_winner_id > 0 || (current.pending_rewards?.length ?? 0) > 0
       lotteryAvailable.value = Boolean(
         current.enabled &&
         current.current_round_unread &&

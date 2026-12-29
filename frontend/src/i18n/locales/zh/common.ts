@@ -257,6 +257,10 @@ export default {
   },
 
   lottery: {
+    claimReward: '领取',
+    claiming: '领取中…',
+    claimSuccess: '奖励已到账',
+    claimFailed: '领取失败，请重试',
     goodStudentReward: '好同学奖励',
     alreadyJoined: '已参与',
     joinNow: '立即参与',

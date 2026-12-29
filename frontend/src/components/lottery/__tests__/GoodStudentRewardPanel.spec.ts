@@ -1,41 +1,108 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import GoodStudentRewardPanel from '../GoodStudentRewardPanel.vue'
 
-const api = vi.hoisted(() => ({ list: vi.fn(), getById: vi.fn(), awardGoodStudents: vi.fn(), showError: vi.fn(), showSuccess: vi.fn() }))
-vi.mock('@/api/admin/users', () => ({ list: api.list, getById: api.getById }))
-vi.mock('@/api/lottery', () => ({ default: { awardGoodStudents: api.awardGoodStudents } }))
+const api = vi.hoisted(() => ({ getRewardUsers: vi.fn(), awardGoodStudents: vi.fn(), showError: vi.fn(), showSuccess: vi.fn() }))
+vi.mock('@/api/lottery', () => ({ default: { getRewardUsers: api.getRewardUsers, awardGoodStudents: api.awardGoodStudents } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => api }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-const users = [{ id: 2, email: 'student2@example.test', username: '同学二', status: 'active' }, { id: 3, email: 'student3@example.test', status: 'active' }]
-const stubs = { Icon: true, ConfirmDialog: { props: ['show'], template: '<button v-if="show" data-testid="confirm-rewards" @click="$emit(&quot;confirm&quot;)">confirm</button>' } }
+const users = [{ id: 2, email: 'student2@example.test', username: '同学二', recharge_amount: 20, recharge_count: 1, last_recharge_at: '2026-12-29T00:00:00Z' }, { id: 3, email: 'student3@example.test', username: '', recharge_amount: 10, recharge_count: 1, last_recharge_at: '2026-12-29T00:00:00Z' }]
+const stubs = { Icon: true, Pagination: true, ConfirmDialog: { props: ['show'], template: '<button v-if="show" data-testid="confirm-rewards" @click="$emit(&quot;confirm&quot;)">confirm</button>' } }
 async function selectUsers(view: ReturnType<typeof mount>) {
   await view.get('input[type=search]').setValue('student')
   await view.get('form').trigger('submit')
   await flushPromises()
-  for (const checkbox of view.findAll('input[type=checkbox]')) await checkbox.setValue(true)
+  for (const checkbox of view.findAll('tbody input[type=checkbox]')) await checkbox.setValue(true)
   await view.get('input[type=number]').setValue('7.25')
 }
 function sendButton(view: ReturnType<typeof mount>) { return view.findAll('button').find(button => ['admin.lottery.sendReward', 'admin.lottery.rewardSending'].includes(button.text()))! }
 describe('GoodStudentRewardPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    api.list.mockResolvedValue({ items: users })
-    api.getById.mockResolvedValue(users[0])
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-29T12:00:00Z'))
+    api.getRewardUsers.mockImplementation(async params => ({ items: params.search === '2' ? [users[0]] : users, total: 2, page: params.page, page_size: 20, pages: 1 }))
     api.awardGoodStudents.mockResolvedValue({ request_id: 'test', awarded_count: 2, total_amount: 14.5, replayed: false })
     vi.stubGlobal('crypto', { randomUUID: vi.fn(() => '00000000-0000-4000-8000-000000000001') })
+  })
+  it.each(['2', '7', '14'])('filters by the last %s days and preserves descending server order', async days => {
+    const view = mount(GoodStudentRewardPanel, { global: { stubs } })
+    await flushPromises()
+    await view.get('select').setValue(days)
+    await flushPromises()
+    const params = api.getRewardUsers.mock.lastCall![0]
+    expect(new Date(params.end_at).getTime() - new Date(params.start_at).getTime()).toBe(Number(days) * 86400000)
+    expect(view.findAll('tbody tr').map(row => row.attributes('data-reward-user'))).toEqual(['2', '3'])
+    expect(view.get('th[aria-sort=descending]').exists()).toBe(true)
+    await view.get('thead input').setValue(true)
+    await view.get('input[type=number]').setValue(1)
+    expect(sendButton(view).attributes('disabled')).toBeUndefined()
+    await view.get('select').setValue(days === '2' ? '7' : '2')
+    await flushPromises()
+    expect(sendButton(view).attributes('disabled')).toBeDefined()
+    view.unmount()
+  })
+  it('uses custom local times and blocks invalid ranges without leaving stale recipients', async () => {
+    const view = mount(GoodStudentRewardPanel, { global: { stubs } })
+    await flushPromises()
+    await view.get('select').setValue('custom')
+    await flushPromises()
+    const inputs = view.findAll('input[type=datetime-local]')
+    await inputs[0].setValue('2026-12-20T10:15')
+    await inputs[1].setValue('2026-12-24T11:30')
+    await flushPromises()
+    expect(api.getRewardUsers).toHaveBeenLastCalledWith(expect.objectContaining({ start_at: new Date('2026-12-20T10:15').toISOString(), end_at: new Date('2026-12-24T11:30').toISOString() }))
+    await view.get('thead input').setValue(true)
+    await view.get('input[type=number]').setValue(5)
+    const calls = api.getRewardUsers.mock.calls.length
+    await inputs[1].setValue('2026-12-19T10:15')
+    await flushPromises()
+    expect(api.getRewardUsers).toHaveBeenCalledTimes(calls)
+    expect(api.showError).toHaveBeenCalledWith('admin.lottery.rewardRangeInvalid')
+    expect(sendButton(view).attributes('disabled')).toBeDefined()
+    expect(view.find('tbody [data-reward-user]').exists()).toBe(false)
+    view.unmount()
+  })
+  it('ignores a late response from the previous time range', async () => {
+    let resolve!: (value: unknown) => void
+    api.getRewardUsers.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const view = mount(GoodStudentRewardPanel, { global: { stubs } })
+    await view.get('select').setValue('2')
+    await flushPromises()
+    resolve({ items: [{ ...users[0], id: 99 }], total: 1, page: 1 })
+    await flushPromises()
+    expect(view.find('[data-reward-user="99"]').exists()).toBe(false)
+    expect(view.find('[data-reward-user="2"]').exists()).toBe(true)
+    view.unmount()
+  })
+  it('keeps the same time boundaries and explicit selections across pages', async () => {
+    api.getRewardUsers.mockImplementation(async params => ({ items: [users[params.page - 1]], total: 21, page: params.page, page_size: 20, pages: 2 }))
+    const view = mount(GoodStudentRewardPanel, { global: { stubs } })
+    await flushPromises()
+    const filter = api.getRewardUsers.mock.lastCall![0]
+    await view.get('tbody input').setValue(true)
+    view.getComponent({ name: 'Pagination' }).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(api.getRewardUsers).toHaveBeenLastCalledWith({ ...filter, page: 2 })
+    await view.get('tbody input').setValue(true)
+    await view.get('input[type=number]').setValue(1)
+    await sendButton(view).trigger('click')
+    await view.get('[data-testid=confirm-rewards]').trigger('click')
+    await flushPromises()
+    expect(api.awardGoodStudents).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [2, 3], amount: 1 }))
+    view.unmount()
   })
   it('selects users, confirms the per-user amount, sends once and clears selection', async () => {
     const view = mount(GoodStudentRewardPanel, { global: { stubs } })
     await selectUsers(view)
-    expect(api.list).toHaveBeenCalledWith(1, 20, { search: 'student', status: 'active' })
+    expect(api.getRewardUsers).toHaveBeenLastCalledWith({ start_at: '2026-12-22T12:00:00.000Z', end_at: '2026-12-29T12:00:00.000Z', search: 'student', page: 1, page_size: 20 })
     await sendButton(view).trigger('click')
     expect(api.awardGoodStudents).not.toHaveBeenCalled()
     await view.get('[data-testid=confirm-rewards]').trigger('click')
     await flushPromises()
     expect(api.awardGoodStudents).toHaveBeenCalledWith({ request_id: '00000000-0000-4000-8000-000000000001', user_ids: [2, 3], amount: 7.25 })
     expect(view.get('[role=status]').text()).toBe('admin.lottery.rewardSent')
-    expect(view.findAll('input[type=checkbox]').every(input => !(input.element as HTMLInputElement).checked)).toBe(true)
+    expect(view.findAll('tbody input[type=checkbox]').every(input => !(input.element as HTMLInputElement).checked)).toBe(true)
     expect(sendButton(view).attributes('disabled')).toBeDefined()
     view.unmount()
   })
@@ -64,8 +131,8 @@ describe('GoodStudentRewardPanel', () => {
     await view.get('input[type=search]').setValue('2')
     await view.get('form').trigger('submit')
     await flushPromises()
-    expect(api.getById).toHaveBeenCalledWith(2)
-    await view.get('input[type=checkbox]').setValue(true)
+    expect(api.getRewardUsers).toHaveBeenLastCalledWith(expect.objectContaining({ search: '2' }))
+    await view.get('tbody input[type=checkbox]').setValue(true)
     for (const amount of ['0', '-1', '0.001', '1000000.01', '']) {
       await view.get('input[type=number]').setValue(amount)
       expect(sendButton(view).attributes('disabled')).toBeDefined()
@@ -74,3 +141,5 @@ describe('GoodStudentRewardPanel', () => {
     view.unmount()
   })
 })
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })

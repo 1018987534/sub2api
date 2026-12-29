@@ -2,12 +2,52 @@ package handler
 
 import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestLotteryRewardRangeAndClaimRejectInvalidRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewLotteryHandler(&service.LotteryService{}, nil)
+	for _, tc := range []struct {
+		query         string
+		authenticated bool
+		code          int
+	}{
+		{"", false, 401},
+		{"", true, 400},
+		{"?start_at=2026-12-01&end_at=2026-12-02", true, 400},
+		{"?start_at=2026-12-03T00:00:00Z&end_at=2026-12-02T00:00:00Z", true, 400},
+	} {
+		record := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(record)
+		c.Request = httptest.NewRequest("GET", "/api/v1/admin/lottery/reward-users"+tc.query, nil)
+		if tc.authenticated {
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1})
+		}
+		handler.AdminRewardUsers(c)
+		require.Equal(t, tc.code, record.Code)
+	}
+	for _, tc := range []struct {
+		id            string
+		authenticated bool
+		code          int
+	}{{"1", false, 401}, {"0", true, 400}, {"-1", true, 400}, {"abc", true, 400}, {"9223372036854775808", true, 400}} {
+		record := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(record)
+		c.Request = httptest.NewRequest("POST", "/api/v1/lottery/rewards/"+tc.id+"/claim", nil)
+		c.Params = gin.Params{{Key: "id", Value: tc.id}}
+		if tc.authenticated {
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1})
+		}
+		handler.ClaimReward(c)
+		require.Equal(t, tc.code, record.Code)
+	}
+}
 
 func TestLotteryRewardRejectsUnauthenticatedAndInvalidRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
