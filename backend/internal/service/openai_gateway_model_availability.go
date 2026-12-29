@@ -22,10 +22,6 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	requestedModel string,
 	platform string,
 ) ModelAvailabilityDiagnosis {
-	return s.diagnoseModelAvailabilityForPlatform(ctx, groupID, requestedModel, platform, false)
-}
-
-func (s *OpenAIGatewayService) diagnoseModelAvailabilityForPlatform(ctx context.Context, groupID *int64, requestedModel, platform string, requireCompact bool) ModelAvailabilityDiagnosis {
 	if s == nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
@@ -63,17 +59,7 @@ func (s *OpenAIGatewayService) diagnoseModelAvailabilityForPlatform(ctx context.
 		grouped:    includeGrouped,
 		contextKey: modelAvailabilityDiagnosisContextKey(ctx),
 	}
-	if requireCompact {
-		key.contextKey += ":compact"
-	}
 	key.contextKey += ":support_capability=" + string(openAIModelSupportCapability(ctx))
-	fallbackModel := ""
-	if !poolActive && cachePlatform == PlatformOpenAI && !requireCompact && isOpenAIConfiguredFallbackGPTModel(requestedModel) {
-		if enabled, target := s.settingService.GetOpenAIModelFallback(ctx); enabled {
-			fallbackModel = target
-			key.contextKey += ":configured_fallback=" + target
-		}
-	}
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
 	}
@@ -105,18 +91,12 @@ func (s *OpenAIGatewayService) diagnoseModelAvailabilityForPlatform(ctx context.
 			}
 			supported := false
 			if poolActive {
-				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, requireCompact)
+				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false)
 			} else {
-				supported = supportsOpenAIRequestModelForCapability(&accounts[i], requestedModel, requireCompact, openAIModelSupportCapability(ctx))
+				supported = supportsOpenAIRequestModelForCapability(&accounts[i], requestedModel, false, openAIModelSupportCapability(ctx))
 			}
-			if supported && openAIRequestModelNotListed(&accounts[i], requestedModel, requireCompact, openAIModelSupportCapability(ctx)) {
+			if supported && openAIRequestModelNotListed(&accounts[i], requestedModel, false, openAIModelSupportCapability(ctx)) {
 				supported = false
-			}
-			if fallbackModel != "" && AutomaticModelSyncEnabled(&accounts[i]) && len(accounts[i].scheduledModelIDs()) > 0 {
-				diag.hasAutomaticCatalog = true
-				diag.automaticCatalogSupportsModel = diag.automaticCatalogSupportsModel || supported
-				diag.automaticCatalogSupportsFallback = diag.automaticCatalogSupportsFallback ||
-					scheduledRequestModelSupported(&accounts[i], fallbackModel, false, openAIModelSupportCapability(ctx))
 			}
 			if supported {
 				diag.HasModelSupport = true

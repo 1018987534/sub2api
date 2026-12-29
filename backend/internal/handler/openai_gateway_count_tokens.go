@@ -84,7 +84,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 		return
 	}
 
-	channelMapping, _ := h.gatewayService.ResolveOpenAITextModelMapping(c.Request.Context(), apiKey.GroupID, reqModel, openAICompatibleRequestPlatform(c.Request.Context(), apiKey), false)
+	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
 	}
@@ -233,15 +233,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(false, false)))
 
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
-	fallbackRoutingModel := openAIChannelForwardModel(channelMapping, reqModel)
-	if preferredMappedModel != "" {
-		fallbackRoutingModel = preferredMappedModel
-	}
 	c.Request = c.Request.WithContext(service.WithOpenAIModelSupportCapability(c.Request.Context(), service.OpenAIEndpointCapabilityChatCompletions))
-	if mapped, applied := h.gatewayService.ApplyOpenAIModelFallback(c.Request.Context(), apiKey.GroupID, fallbackRoutingModel, openAICompatibleRequestPlatform(c.Request.Context(), apiKey), false, channelMapping); applied {
-		channelMapping = mapped
-		preferredMappedModel = ""
-	}
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
 	}

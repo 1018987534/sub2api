@@ -1610,6 +1610,26 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("does not render or submit the removed GPT model fallback even with stale settings", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      openai_model_fallback_enabled: true,
+      openai_model_fallback_model: "gpt-6.1-sol",
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    expect(wrapper.find('[data-testid="openai-model-fallback-settings"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="openai-model-fallback-enabled"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="openai-model-fallback-model"]').exists()).toBe(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const payload = updateSettings.mock.calls[0][0];
+    expect(payload).not.toHaveProperty("openai_model_fallback_enabled");
+    expect(payload).not.toHaveProperty("openai_model_fallback_model");
+  });
+
   it("updates provider enablement immediately and reloads providers", async () => {
     const provider = {
       id: 7,
@@ -1683,38 +1703,6 @@ describe("admin SettingsView payment visible method controls", () => {
       "默认关闭。开启后仅影响本网关在 OpenAI 账号间的实验性调度选择逻辑",
     );
     expect(wrapper.text()).not.toContain("OpenAI 高级调度器");
-  });
-
-  it("loads and saves GPT model mapping fallback", async () => {
-    getSettings.mockResolvedValueOnce({
-      ...baseSettingsResponse,
-      openai_model_fallback_enabled: true,
-      openai_model_fallback_model: "gpt-6.1-sol",
-    });
-    const wrapper = mountView();
-    await flushPromises();
-    await openGatewayTab(wrapper);
-    const enabled = wrapper.get('[data-testid="openai-model-fallback-enabled"]');
-    const target = wrapper.get('[data-testid="openai-model-fallback-model"]');
-    expect((enabled.element as HTMLInputElement).checked).toBe(true);
-    expect((target.element as HTMLInputElement).value).toBe("gpt-6.1-sol");
-    await target.setValue(" custom-gpt ");
-    await enabled.setValue(false);
-    await wrapper.find("form").trigger("submit.prevent");
-    await flushPromises();
-    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
-      openai_model_fallback_enabled: false,
-      openai_model_fallback_model: "custom-gpt",
-    }));
-    wrapper.unmount();
-  });
-
-  it("defaults the GPT fallback target when loading older settings", async () => {
-    const wrapper = mountView();
-    await flushPromises();
-    await openGatewayTab(wrapper);
-    expect((wrapper.get('[data-testid="openai-model-fallback-model"]').element as HTMLInputElement).value).toBe("gpt-6.1-sol");
-    wrapper.unmount();
   });
 
   it("loads and submits independent duration and low-rate scheduler switches", async () => {
