@@ -3,7 +3,7 @@ import io
 import json
 import unittest
 from unittest.mock import Mock
-from classifier import Detector, corroborate, quick_decision
+from classifier import Detector, NAME_SYSTEM, corroborate, quick_decision
 from core import LONG_BAN_SECONDS
 from service import Service
 import test_latency as fixtures
@@ -62,17 +62,20 @@ class NameEvidenceTests(unittest.TestCase):
         detector._evaluate_one = Mock(return_value={'verdict': 'ad', 'reason': 'fixture'})
         result = detector.evaluate({'text': '', 'images': [], 'member_names': ['免费领会员看主页']})
         self.assertEqual('ad', result['verdict'])
-        self.assertEqual(['免费领会员看主页'], detector._evaluate_one.call_args.args[0]['member_names'])
+        self.assertEqual('免费领会员看主页', detector._evaluate_one.call_args.args[0]['text'])
+        self.assertEqual('member_names', detector._evaluate_one.call_args.args[0]['subject'])
 
-    def test_names_are_preserved_in_every_chunk_and_visual_request(self):
+    def test_names_are_checked_separately_before_chunks_and_visual_requests(self):
         detector = Detector({})
         detector._evaluate_one = Mock(return_value={'verdict': 'clean', 'reason': 'fixture'})
         names = ['普通昵称']
         self.assertEqual('clean', detector.evaluate({'text': '技术讨论' * 2100,
                          'images': ['image-one', 'image-two'], 'member_names': names})['verdict'])
-        self.assertGreaterEqual(detector._evaluate_one.call_count, 4)
-        for call in detector._evaluate_one.call_args_list:
-            self.assertEqual(names, call.args[0]['member_names'])
+        self.assertGreaterEqual(detector._evaluate_one.call_count, 5)
+        calls = detector._evaluate_one.call_args_list
+        self.assertEqual('member_names', calls[0].args[0]['subject'])
+        self.assertEqual('普通昵称', calls[0].args[0]['text'])
+        self.assertTrue(all('subject' not in call.args[0] for call in calls[1:]))
 
     def test_name_evidence_is_grounded_without_invented_spans(self):
         result = {'is_ad': True, 'quote_or_question': False, 'evidence': ['会员看主页', '不存在的证据'],
@@ -91,12 +94,33 @@ class NameEvidenceTests(unittest.TestCase):
         encoded = json.dumps({'message': {'content': json.dumps(result)}}).encode()
         detector.opener.open = Mock(side_effect=lambda *args, **kwargs: io.BytesIO(encoded))
         for name in ('免费领会员看主页', '会员优惠找我'):
-            detector._evaluate_one({'member_names': [name], 'text': ''})
+            detector.evaluate_names([name])
             body = json.loads(detector.opener.open.call_args.args[0].data)
-            self.assertEqual([name], json.loads(body['messages'][1]['content'])['member_names'])
-            self.assertIn('member_names', body['messages'][0]['content'])
+            self.assertEqual(name, json.loads(body['messages'][1]['content'])['text'])
+            self.assertEqual(NAME_SYSTEM, body['messages'][0]['content'])
             self.assertNotIn('昵称不作为证据', body['messages'][0]['content'])
         self.assertEqual(2, detector.opener.open.call_count)
+
+    def test_exact_clean_names_cache_but_renames_and_expiry_reaudit(self):
+        detector = Detector({})
+        detector._evaluate_one = Mock(return_value={'verdict': 'clean', 'reason': 'fixture'})
+        detector.evaluate_names(['普通昵称'])
+        detector.evaluate_names(['普通昵称'])
+        self.assertEqual(1, detector._evaluate_one.call_count)
+        detector.evaluate_names(['新的昵称'])
+        self.assertEqual(2, detector._evaluate_one.call_count)
+        for key, (at, decision) in list(detector.name_cache.items()):
+            detector.name_cache[key] = (at - 301, decision)
+        detector.evaluate_names(['普通昵称'])
+        self.assertEqual(3, detector._evaluate_one.call_count)
+
+    def test_failed_or_uncertain_name_result_is_never_cached_as_clean(self):
+        detector = Detector({})
+        detector._evaluate_one = Mock(side_effect=TimeoutError())
+        for _ in range(2):
+            self.assertEqual('ad', detector.evaluate_names(['普通昵称'])['verdict'])
+        self.assertFalse(detector.name_cache)
+        self.assertEqual(2, detector._evaluate_one.call_count)
 
 
 class NamePipelineTests(unittest.TestCase):
