@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import unittest
 from core import Store, Moderator, LONG_BAN_SECONDS
 from classifier import corroborate, Detector
@@ -81,6 +82,33 @@ class ModerationTests(unittest.TestCase):
         self.assertEqual(1, len(self.qq.bans))
         self.assertEqual(1, self.store.member(123, 7)['count'])
         self.assertEqual([-876, 234], self.qq.deletes)
+
+    def test_independent_connections_confirm_one_plan_only_once(self):
+        other = Store(self.path)
+        attempted, result, errors = threading.Event(), [], []
+        plan, _ = self.store.plan(self.event, LONG_BAN_SECONDS, self.ad, self.now[0])
+        until = self.now[0] + LONG_BAN_SECONDS
+        other.db.set_trace_callback(lambda sql: attempted.set() if sql.startswith('UPDATE actions') else None)
+        self.store.db.execute('BEGIN IMMEDIATE')
+        def reconcile_from_other_connection():
+            try:
+                result.append(other.confirm(plan, self.event['time'], until, self.now[0]))
+            except Exception as error:
+                errors.append(error)
+        worker = threading.Thread(target=reconcile_from_other_connection)
+        worker.start()
+        try:
+            self.assertTrue(attempted.wait(2))
+            self.assertTrue(self.store.confirm(plan, self.event['time'], until, self.now[0]))
+        finally:
+            self.store.db.commit()
+            worker.join(5)
+            other.db.close()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([], errors)
+        self.assertEqual([False], result)
+        self.assertEqual(1, self.store.db.execute('SELECT COUNT(*) FROM ban_events').fetchone()[0])
+        self.assertEqual(1, self.store.member(123, 7)['count'])
 
     def test_group_owner_admin_and_self_exempt(self):
         for role in ['owner', 'admin']:

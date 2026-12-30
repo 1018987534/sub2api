@@ -114,11 +114,14 @@ class Store:
 
     def confirm(self, plan, event_time, actual_until, now):
         with self.lock, self.db:
-            row = self.db.execute("SELECT state FROM actions WHERE group_id=? AND message_id=?", (plan['group_id'], plan['message_id'])).fetchone()
-            if not row or row['state'] != 'planned':
+            # The worker and an explicit owner-requested repair can reconcile
+            # the same plan through separate connections. Claim it atomically
+            # in SQLite, not only with this Store instance's Python lock.
+            claimed = self.db.execute("UPDATE actions SET state='applied' WHERE group_id=? AND message_id=? AND state='planned'",
+                                      (plan['group_id'], plan['message_id']))
+            if claimed.rowcount != 1:
                 return False
             previous = self.member(plan['group_id'], plan['user_id'])
-            self.db.execute("UPDATE actions SET state='applied' WHERE group_id=? AND message_id=?", (plan['group_id'], plan['message_id']))
             self.db.execute("INSERT INTO strikes VALUES(?,?,?,?,?,?,?) ON CONFLICT(group_id,user_id) DO UPDATE SET count=excluded.count,last_at=excluded.last_at,last_event_time=excluded.last_event_time,muted_until=excluded.muted_until,permanent=excluded.permanent",
                 (plan['group_id'], plan['user_id'], plan['strike'], now, event_time, actual_until,
                  int(plan['duration'] >= LONG_BAN_SECONDS)))
