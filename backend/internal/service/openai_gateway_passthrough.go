@@ -2522,6 +2522,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	originalModel string,
 	mappedModel string,
 ) (*openaiStreamingResultPassthrough, error) {
+	quality := s.beginOutputQuality(c, account, originalModel, resp.Header.Get("x-request-id"))
+	defer quality.Finish()
 	latencyTrace := OpenAILatencyTraceFromContext(ctx)
 	if latencyTrace != nil {
 		defer latencyTrace.LogIfSlow(ctx, OpenAISlowTraceThreshold(s.cfg), "stream_end", account.ID, resp.Header.Get("x-request-id"))
@@ -2770,6 +2772,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
+			quality.Observe(dataBytes, eventType)
 			createdAtTracker.Observe(dataBytes, eventType)
 			if codexFailureTerminal && sawBareError && !sawResponseFailed && eventType != "response.failed" {
 				suppressCurrentEvent = true

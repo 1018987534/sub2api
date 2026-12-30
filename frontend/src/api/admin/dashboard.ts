@@ -340,7 +340,42 @@ export async function getBatchApiKeysUsage(
   return data
 }
 
+export interface OutputQualityCounts {
+  total_calls: number
+  blank_calls: number
+  observed_calls: number
+  blank_messages: number
+}
+export interface OutputQualityAccount extends OutputQualityCounts {
+  account_id: number
+  account: string
+  last_blank_at: string | null
+  unmatched_blank_calls: number
+}
+export interface OutputQualitySnapshot extends OutputQualityCounts {
+  version: number
+  scope: 'gpt_groups'
+  group_platform: 'openai'
+  status: 'ready' | 'partial' | 'unavailable' | 'stale' | 'catching_up'
+  totals_available: boolean
+  date: string
+  timezone: string
+  updated_at: string | null
+  window_start: string | null
+  window_end: string | null
+  enabled_since: string
+  unmatched_blank_calls: number
+  telemetry_dropped: number
+  telemetry_write_errors: number
+  accounts: OutputQualityAccount[]
+}
+export async function getOutputQuality(signal?: AbortSignal): Promise<OutputQualitySnapshot> {
+  const { data } = await apiClient.get<OutputQualitySnapshot>('/admin/dashboard/output-quality', { signal })
+  return data
+}
+
 export const dashboardAPI = {
+  getOutputQuality,
   getStats,
   getRealtimeMetrics,
   getUsageTrend,

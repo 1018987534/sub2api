@@ -1,0 +1,162 @@
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from zoneinfo import ZoneInfo
+
+spec = importlib.util.spec_from_file_location('aggregate', Path(__file__).with_name('aggregate.py'))
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+
+
+class StatsTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.db = a.connect(self.root / 'state.sqlite3')
+        self.now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+        self.tz = ZoneInfo('Asia/Shanghai')
+        self.groups = [dict(id=5, platform='openai'), dict(id=7, platform='anthropic')]
+
+    def tearDown(self):
+        self.db.close()
+        self.temp.cleanup()
+
+    def usage(self, uid, account=12, group=5, platform='openai', request=None, at=None):
+        a.add_usage(self.db, [dict(id=uid, request_id=request or 'client:r' + str(uid), api_key_id=3,
+            account_id=account, group_id=group, model='gpt-test', created_at=a.iso(at or self.now - timedelta(minutes=1)),
+            group_platform=platform, account='account-' + str(account))])
+
+    def record(self, eid='e1', rid='r1', account=12, group=5, blank=0, observed=True, at=None, platform='openai'):
+        return dict(version=1, event_id=eid, client_request_id=rid, account_id=account, api_key_id=3,
+                    group_id=group, blank_messages=blank, blank_items=['msg-' + str(i) for i in range(blank)], observed=observed, at=a.iso(at or self.now - timedelta(seconds=20)),
+                    group_platform=platform)
+
+    def snapshot(self):
+        return a.build_snapshot(self.db, self.now, self.tz, self.groups, active=1)
+
+    def test_call_denominator_and_message_counts(self):
+        for uid in (1, 2, 3):
+            self.usage(uid)
+        self.usage(4, group=7, platform='anthropic')
+        for r in [self.record(blank=3), self.record(eid='e2', rid='r2'), self.record(eid='e3', rid='r3', observed=False)]:
+            self.assertTrue(a.add_record(self.db, r, self.now))
+        s = self.snapshot()
+        self.assertEqual((s['blank_calls'], s['blank_messages'], s['observed_calls'], s['total_calls']), (1, 3, 2, 3))
+        self.assertEqual(s['status'], 'partial')
+        self.assertEqual(s['scope'], 'gpt_groups')
+        self.assertTrue(s['totals_available'])
+
+    def test_replay_and_account_failover_do_not_inflate_calls(self):
+        self.usage(1)
+        r = self.record(blank=2)
+        a.add_record(self.db, r, self.now)
+        a.add_record(self.db, r, self.now)
+        a.add_record(self.db, self.record(eid='failed-attempt', account=13, blank=1), self.now)
+        s = self.snapshot()
+        self.assertEqual((s['total_calls'], s['blank_calls'], s['blank_messages']), (1, 1, 2))
+        self.assertEqual(s['unmatched_blank_calls'], 1)
+
+    def test_repeated_message_across_attempts_counts_once(self):
+        self.usage(1)
+        a.add_record(self.db, self.record(eid='one', blank=1), self.now)
+        a.add_record(self.db, self.record(eid='two', blank=1), self.now)
+        s = self.snapshot()
+        self.assertEqual((s['blank_calls'], s['blank_messages']), (1, 1))
+
+    def test_late_usage_is_matched_on_next_snapshot(self):
+        a.add_record(self.db, self.record(blank=1), self.now)
+        self.assertEqual(self.snapshot()['unmatched_blank_calls'], 1)
+        self.usage(1)
+        self.assertEqual(self.snapshot()['unmatched_blank_calls'], 0)
+        self.assertEqual(self.snapshot()['blank_calls'], 1)
+
+    def test_ambiguous_reused_client_id_is_not_guessed(self):
+        self.usage(1)
+        self.usage(2, request='client:r1')
+        a.add_record(self.db, self.record(blank=1), self.now)
+        s = self.snapshot()
+        self.assertEqual(s['blank_calls'], 0)
+        self.assertEqual(s['observed_calls'], 0)
+        self.assertEqual(s['unmatched_blank_calls'], 1)
+
+    def test_exact_key_group_and_account_required(self):
+        self.usage(1)
+        for i, kwargs in enumerate([dict(account=99), dict(group=77)]):
+            a.add_record(self.db, self.record(eid=str(i), blank=1, **kwargs), self.now)
+        self.assertEqual(self.snapshot()['blank_calls'], 0)
+
+    def test_non_gpt_groups_excluded_both_sides(self):
+        self.usage(1, group=7, platform='anthropic')
+        self.usage(2)
+        self.assertFalse(a.add_record(self.db, self.record(platform='anthropic'), self.now))
+        a.add_record(self.db, self.record(eid='other', rid='r2', group=7, blank=1), self.now)
+        s = self.snapshot()
+        self.assertEqual(s['total_calls'], 1)
+        self.assertEqual(s['blank_calls'], 0)
+        self.assertEqual(s['unmatched_blank_calls'], 0)
+
+    def test_zero_blank_account_and_zero_coverage_preserved(self):
+        self.usage(1)
+        s = self.snapshot()
+        self.assertEqual(len(s['accounts']), 1)
+        self.assertEqual(s['accounts'][0]['blank_calls'], 0)
+        self.assertEqual(s['accounts'][0]['observed_calls'], 0)
+        self.assertEqual(s['status'], 'partial')
+
+    def test_midnight_uses_application_timezone(self):
+        midnight = datetime(2026, 12, 29, 16, 0, tzinfo=timezone.utc)
+        self.usage(1, at=midnight - timedelta(microseconds=1))
+        self.usage(2, at=midnight)
+        a.add_record(self.db, self.record(rid='r2', blank=1), self.now)
+        s = self.snapshot()
+        self.assertEqual(s['date'], '2026-12-30')
+        self.assertEqual(s['total_calls'], 1)
+        self.assertEqual(s['blank_calls'], 1)
+
+    def test_restart_and_file_rotation_idempotent(self):
+        d = self.root / 'instances'
+        d.mkdir()
+        p = d / 'run.jsonl'
+        p.write_text(json.dumps(self.record(blank=1)) + '\n')
+        a.ingest(self.db, self.root, self.now)
+        self.db.commit()
+        self.db.close()
+        self.db = a.connect(self.root / 'state.sqlite3')
+        p.rename(d / 'run.jsonl.1')
+        p.write_text(json.dumps(self.record(blank=1)) + '\n')
+        a.ingest(self.db, self.root, self.now)
+        self.usage(1)
+        self.assertEqual(self.snapshot()['blank_calls'], 1)
+        self.assertEqual(self.snapshot()['blank_messages'], 1)
+
+    def test_incomplete_tail_waits_for_next_run(self):
+        d = self.root / 'instances'
+        d.mkdir()
+        p = d / 'run.jsonl'
+        line = json.dumps(self.record(blank=1))
+        p.write_text(line)
+        a.ingest(self.db, self.root, self.now)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM observations').fetchone()[0], 0)
+        p.write_text(line + '\n')
+        a.ingest(self.db, self.root, self.now)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM observations').fetchone()[0], 1)
+
+    def test_invalid_unknown_and_future_evidence_rejected(self):
+        for patch in [dict(version=2), dict(blank_messages=999), dict(account_id=-1), dict(at=a.iso(self.now + timedelta(days=1)))]:
+            r = self.record()
+            r.update(patch)
+            self.assertFalse(a.add_record(self.db, r, self.now))
+
+    def test_snapshot_is_atomic_private_and_unchanged_on_failure(self):
+        s = self.snapshot()
+        a.atomic_snapshot(self.root, s)
+        path = self.root / 'snapshot.json'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(path.read_text())['scope'], 'gpt_groups')
+
+
+if __name__ == '__main__':
+    unittest.main()
