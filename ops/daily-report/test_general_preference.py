@@ -17,7 +17,7 @@ class GeneralPreferenceTests(unittest.TestCase):
         self.proof = {'identity': [{'account_id': 10, 'match': 'exact_origin_key',
             'upstream': [{'origin': 'https://supplier.invalid', 'account_ref': 'a', 'key_id': 20, 'group_id': 30}]}]}
         self.bill = {'id': 100, 'api_key_id': 20, 'group_id': 30, 'model': 'exact',
-            'created_at': '2026-12-30T10:00:00+08:00', 'billing_mode': 'token', 'long_context': False,
+            'created_at': '2026-12-30T10:00:00+08:00', 'billing_mode': 'token', 'long_context_billing_applied': False,
             'input_tokens': 100, 'output_tokens': 100, 'cache_read_tokens': 100, 'cache_creation_tokens': 100,
             'input_cost': '.0001', 'output_cost': '.0001', 'cache_read_cost': '.0001',
             'cache_creation_cost': '.0001', 'total_cost': '.0004'}
@@ -98,10 +98,17 @@ class GeneralPreferenceTests(unittest.TestCase):
         self.current['usage'][0]['upstream_model_mismatch'] = True
         self.assertFalse(self.build()['redundant_card_candidates'])
         self.current['usage'][0].pop('upstream_model_mismatch')
-        self.bill['long_context'] = True
+        self.bill['long_context_billing_applied'] = True
         self.assertFalse(self.build()['redundant_card_candidates'])
-        self.bill['long_context'] = False
+        self.bill['long_context_billing_applied'] = False
         self.card['models'][0]['general_exact_model'] = False
+        self.assertFalse(self.build()['redundant_card_candidates'])
+
+    def test_persisted_long_context_flag_precedes_legacy_alias(self):
+        self.bill['long_context'] = True
+        self.assertTrue(self.build()['redundant_card_candidates'])
+        self.bill['long_context_billing_applied'] = None
+        self.bill['long_context'] = False
         self.assertFalse(self.build()['redundant_card_candidates'])
 
     def test_all_current_cards_and_model_rows_survive(self):

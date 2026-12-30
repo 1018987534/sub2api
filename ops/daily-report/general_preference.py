@@ -71,7 +71,8 @@ def build(inventory, current, bills, proof):
                 for bill in safe_bills:
                     # Long-context or unknown flags cannot establish a flat-price
                     # cost exception, nor justify deleting a current price card.
-                    if (bill.get('long_context') is not False or signature(bill) is None or
+                    long_context = bill.get('long_context_billing_applied', bill.get('long_context'))
+                    if (long_context is not False or signature(bill) is None or
                             token_base(bill) is None):
                         excluded += 1
                         continue
