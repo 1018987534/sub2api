@@ -1239,6 +1239,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	accountBoundHistoryRetryTried := filteredRetry
 	compactModelFallbackRetried := filteredRetry
 	agentTaskRecoveryTried := filteredRetry
+	configuredModelFallbackRetried := filteredRetry
 	// #8933: the whole request gets at most one extra attempt after an upstream
 	// connection reset that happened before any byte reached the client. The
 	// retry stays on the same account and is invisible to failover accounting.
@@ -1466,6 +1467,24 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					"service.openai_gateway",
 					"[OpenAI] Retrying explicit compact request once with fallback model (account: %s, from: %s, to: %s, upstream_code: %s)",
 					account.Name, fromModel, fallbackModel, upstreamCode,
+				)
+				continue
+			}
+			if retryBody, fallbackModel, retry := s.prepareOpenAIConfiguredFallbackRetry(
+				ctx, c, account, body, resp.StatusCode, upstreamMsg, respBody, configuredModelFallbackRetried,
+			); retry {
+				appendOpenAIConfiguredFallbackRetryOps(c, account, resp, upstreamMsg)
+				fromModel := requestView.Model
+				body = retryBody
+				requestView = newOpenAIRequestView(body)
+				reqBody = nil
+				upstreamModel = fallbackModel
+				configuredModelFallbackRetried = true
+				SetOpsUpstreamModel(c, fallbackModel)
+				logger.LegacyPrintf(
+					"service.openai_gateway",
+					"[OpenAI] Retrying once with configured model fallback (account_id: %d, from: %s, to: %s, upstream_status: %d)",
+					account.ID, fromModel, fallbackModel, resp.StatusCode,
 				)
 				continue
 			}

@@ -13,10 +13,10 @@ import (
 
 const (
 	// defaultModelAvailabilityDiagnosisCacheTTL bounds how stale a cached
-	// "no available accounts" diagnosis may be. The diagnosis is read-only and
-	// only chooses between 404 and 503, so a short TTL is safe: it keeps a
-	// client retry storm from issuing one accounts-table query per request
-	// (#5010) while a configuration fix becomes visible again within seconds.
+	// "no available accounts" diagnosis may be. The read-only result also
+	// decides whether configured-model fallback applies before scheduling.
+	// A short TTL avoids querying accounts on every request while keeping
+	// model configuration changes visible within seconds.
 	defaultModelAvailabilityDiagnosisCacheTTL = 5 * time.Second
 	// modelAvailabilityDiagnosisCacheMaxEntries bounds memory even when
 	// arbitrary, attacker-controlled model names reach the diagnosis path.

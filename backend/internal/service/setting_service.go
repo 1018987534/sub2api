@@ -172,6 +172,8 @@ type SettingService struct {
 	openAIQuotaAutoPauseSettingsCache atomic.Value // *cachedOpenAIQuotaAutoPauseSettings
 	openAIQuotaAutoPauseSettingsSF    singleflight.Group
 	openAIAPIKeyHealthBreakerCache    atomic.Value // *cachedOpenAIAPIKeyHealthBreakerSettings
+	openAIModelFallbackMu             sync.Mutex
+	openAIModelFallbackCache          *cachedOpenAIModelFallback
 
 	// gatewayRoutingRuntimeCache holds the last monitor-backed routing result.
 	// It is deliberately per-service so tests and multiple processes do not share state.
