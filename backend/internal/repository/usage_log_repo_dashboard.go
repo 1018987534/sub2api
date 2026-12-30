@@ -49,7 +49,7 @@ func (r *usageLogRepository) GetUserStats(ctx context.Context, userID int64, sta
 		SELECT
 			COUNT(*) as total_requests,
 			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as total_tokens,
-			COALESCE(SUM(actual_cost), 0) as total_cost,
+   COALESCE((SELECT SUM(actual_cost) FROM financial_usage_totals WHERE user_id=$1 AND created_at >= $2 AND created_at < $3),0) as total_cost,
 			COALESCE(SUM(input_tokens), 0) as input_tokens,
 			COALESCE(SUM(output_tokens), 0) as output_tokens,
 			COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens
@@ -102,6 +102,10 @@ func (r *usageLogRepository) GetDashboardStats(ctx context.Context) (*DashboardS
 		return nil, err
 	}
 
+	if err := r.fillDashboardFinancialTotals(ctx, stats, time.Time{}, time.Time{}); err != nil {
+		return nil, err
+	}
+
 	rpm, tpm, err := r.getPerformanceStats(ctx, 0)
 	if err != nil {
 		return nil, err
@@ -139,6 +143,10 @@ func (r *usageLogRepository) GetDashboardStatsWithRange(ctx context.Context, sta
 		return nil, err
 	}
 	if err := r.fillDashboardMonthStats(ctx, stats, todayStart, false); err != nil {
+		return nil, err
+	}
+
+	if err := r.fillDashboardFinancialTotals(ctx, stats, startUTC, endUTC); err != nil {
 		return nil, err
 	}
 
@@ -184,20 +192,14 @@ func (r *usageLogRepository) fillDashboardAffiliateRebateStats(ctx context.Conte
 	return scanSingleRow(ctx, r.sql, query, []any{todayStart, todayStart.AddDate(0, 0, 1)}, &stats.TodayAffiliateRebateCost)
 }
 
-// Month-to-date totals use the same source as today's usage, regardless of the
-// chart range. Reward ledgers are counted once, when the credit was committed.
-func (r *usageLogRepository) fillDashboardMonthStats(ctx context.Context, stats *DashboardStats, todayStart time.Time, aggregated bool) error {
+// Financial totals survive retention; request/token statistics do not.
+func (r *usageLogRepository) fillDashboardMonthStats(ctx context.Context, stats *DashboardStats, todayStart time.Time, _ bool) error {
 	monthStart := time.Date(todayStart.Year(), todayStart.Month(), 1, 0, 0, 0, 0, todayStart.Location())
 	end := todayStart.AddDate(0, 0, 1)
 	usageQuery := `SELECT COALESCE(SUM(actual_cost), 0),
-		COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)
-		FROM usage_logs WHERE created_at >= $1 AND created_at < $2`
+  COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)
+  FROM financial_usage_totals WHERE created_at >= $1 AND created_at < $2`
 	args := []any{monthStart, end}
-	if aggregated {
-		usageQuery = `SELECT COALESCE(SUM(actual_cost), 0), COALESCE(SUM(account_cost), 0)
-			FROM usage_dashboard_daily WHERE bucket_date >= $1::date AND bucket_date < $2::date`
-		args = []any{monthStart.Format("2006-01-02"), end.Format("2006-01-02")}
-	}
 	if err := scanSingleRow(ctx, r.sql, usageQuery, args, &stats.MonthActualCost, &stats.MonthAccountCost); err != nil {
 		return err
 	}
@@ -517,6 +519,10 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 	); err != nil {
 		return nil, err
 	}
+	if err := scanSingleRow(ctx, r.sql, `SELECT COALESCE(SUM(total_cost),0),COALESCE(SUM(actual_cost),0) FROM financial_usage_totals WHERE user_id=$1`, []any{userID}, &stats.TotalCost, &stats.TotalActualCost); err != nil {
+		return nil, err
+	}
+
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
 
 	// 今日 Token 统计
@@ -669,6 +675,10 @@ func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKey
 	); err != nil {
 		return nil, err
 	}
+	if err := scanSingleRow(ctx, r.sql, `SELECT COALESCE(SUM(total_cost),0),COALESCE(SUM(actual_cost),0) FROM financial_usage_totals WHERE api_key_id=$1`, []any{apiKeyID}, &stats.TotalCost, &stats.TotalActualCost); err != nil {
+		return nil, err
+	}
+
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
 
 	// 今日 Token 统计
@@ -710,4 +720,14 @@ func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKey
 	stats.Tpm = tpm
 
 	return stats, nil
+}
+
+func (r *usageLogRepository) fillDashboardFinancialTotals(ctx context.Context, stats *DashboardStats, start, end time.Time) error {
+	query := `SELECT COALESCE(SUM(total_cost),0),COALESCE(SUM(actual_cost),0),COALESCE(SUM(COALESCE(account_stats_cost,total_cost)*COALESCE(account_rate_multiplier,1)),0) FROM financial_usage_totals`
+	var args []any
+	if !start.IsZero() {
+		query += ` WHERE created_at >= $1 AND created_at < $2`
+		args = []any{start, end}
+	}
+	return scanSingleRow(ctx, r.sql, query, args, &stats.TotalCost, &stats.TotalActualCost, &stats.TotalAccountCost)
 }

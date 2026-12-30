@@ -36,6 +36,7 @@ func RegisterUserRoutes(
 		{
 			lottery.GET("/current", h.Lottery.Current)
 			lottery.POST("/read", h.Lottery.MarkRead)
+			lottery.POST("/rewards/:id/claim", h.Lottery.ClaimReward)
 			lottery.POST("/join", h.Lottery.Join)
 			lottery.GET("/rounds", h.Lottery.Rounds)
 		}

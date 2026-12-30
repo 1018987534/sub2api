@@ -1,6 +1,12 @@
 <template>
   <AppLayout class="lottery-page" :data-lottery-snapshot-ready="snapshot && !loading && !!current ? 'true' : undefined">
     <div class="mx-auto max-w-5xl space-y-6">
+      <section v-if="!snapshot && current?.pending_rewards?.length" class="card divide-y divide-gray-100 dark:divide-dark-700" data-testid="pending-rewards">
+        <div v-for="reward in current.pending_rewards" :key="reward.id" class="flex flex-wrap items-center justify-between gap-3 p-5" :data-pending-reward="reward.id">
+          <div class="flex items-center gap-3"><Icon name="gift" size="md" class="text-amber-500" /><span class="text-sm font-medium text-gray-900 dark:text-white">{{ t('lottery.goodStudentReward') }}</span><span class="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">+{{ money(reward.amount) }}</span></div>
+          <button type="button" class="btn btn-primary" :disabled="claiming !== null || refreshing || joining" @click="claim(reward.id)">{{ claiming === reward.id ? t('lottery.claiming') : t('lottery.claimReward') }}</button>
+        </div>
+      </section>
       <div data-lottery-capture-region="true" class="grid items-start gap-4 lg:grid-cols-[1.5fr_1fr]">
         <section class="card overflow-hidden" :class="snapshot ? 'lg:h-[26rem]' : 'lg:min-h-[26rem]'">
           <div class="border-b border-gray-100 px-6 py-5 dark:border-dark-700">
@@ -10,7 +16,7 @@
                 <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('lottery.description') }}</p>
               </div>
               <div class="flex shrink-0 items-center gap-2">
-                <button type="button" class="btn btn-secondary h-10 px-3" :disabled="loading || refreshing" :title="t('lottery.refresh')" @click="load">
+                <button type="button" class="btn btn-secondary h-10 px-3" :disabled="loading || refreshing || claiming !== null" :title="t('lottery.refresh')" @click="load">
                   <svg class="h-4 w-4" :class="{ 'animate-spin': refreshing }" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h5M20 20v-5h-5" /><path stroke-linecap="round" stroke-linejoin="round" d="M5.6 9A7 7 0 0117.7 6.3L20 9M18.4 15A7 7 0 016.3 17.7L4 15" /></svg>
                   <span class="ml-2 hidden sm:inline">{{ t('lottery.refresh') }}</span>
                 </button>
@@ -123,6 +129,8 @@ const snapshot = computed(() => props.snapshot === true)
 const loading = ref(true)
 const refreshing = ref(false)
 const joining = ref(false)
+const claiming = ref<number | null>(null)
+let disposed = false
 const captchaRef = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
 const captchaToken = ref('')
 const publicSettings = ref<PublicSettings | null>(null)
@@ -258,6 +266,23 @@ async function load(): Promise<void> {
   } finally { loading.value = false; refreshing.value = false }
 }
 
+async function claim(id: number): Promise<void> {
+  if (snapshot.value || claiming.value !== null || refreshing.value || joining.value) return
+  const userID = authStore.user?.id
+  claiming.value = id
+  try {
+    await lotteryAPI.claimReward(id)
+    if (disposed || userID !== authStore.user?.id) return
+    if (current.value?.pending_rewards) current.value.pending_rewards = current.value.pending_rewards.filter(reward => reward.id !== id)
+    appStore.showSuccess(t('lottery.claimSuccess'))
+    void authStore.refreshUser().catch(() => {})
+    await load()
+    if (!disposed && userID === authStore.user?.id) window.dispatchEvent(new Event('lottery-availability-changed'))
+  } catch (error) {
+    if (!disposed && userID === authStore.user?.id) appStore.showError(extractApiErrorMessage(error, t('lottery.claimFailed')))
+  } finally { claiming.value = null }
+}
+
 function onCaptchaVerify(token: string): void {
   captchaToken.value = token
 }
@@ -273,7 +298,7 @@ function onCaptchaError(): void {
 }
 
 async function join(): Promise<void> {
-  if (snapshot.value || !canJoin.value || joining.value || !publicSettings.value) return
+  if (snapshot.value || !canJoin.value || joining.value || claiming.value !== null || !publicSettings.value) return
   if (turnstileEnabled.value && !captchaToken.value) {
     appStore.showError(t('auth.completeVerification'))
     return
@@ -304,7 +329,7 @@ async function join(): Promise<void> {
 }
 
 onMounted(load)
-onBeforeUnmount(() => { loadGeneration++ })
+onBeforeUnmount(() => { disposed = true; loadGeneration++ })
 </script>
 
 <style scoped>

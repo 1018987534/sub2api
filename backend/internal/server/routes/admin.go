@@ -156,7 +156,9 @@ func registerFeedbackRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 
 func registerLotteryRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	lottery := admin.Group("/lottery")
+	lottery.GET("/rewards", h.Lottery.AdminRewardRecords)
 	lottery.POST("/rewards", h.Lottery.AdminAwardGoodStudents)
+	lottery.GET("/reward-users", h.Lottery.AdminRewardUsers)
 	lottery.GET("/config", h.Lottery.AdminConfig)
 	lottery.PUT("/config", h.Lottery.AdminUpdateConfig)
 	lottery.POST("/rounds", h.Lottery.AdminStartRound)
@@ -625,6 +627,8 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.GET("/sidebar", h.Admin.Setting.GetSidebarSettings)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
+		adminSettings.GET("/data-retention", h.Admin.Setting.GetDataRetentionSettings)
+		adminSettings.PUT("/data-retention", h.Admin.Setting.UpdateDataRetentionSettings)
 		adminSettings.GET("/dashboard-profit", h.Admin.Setting.GetDashboardProfitSettings)
 		adminSettings.PUT("/dashboard-profit", h.Admin.Setting.UpdateDashboardProfitSettings)
 		adminSettings.GET("/total-duration-circuit-breaker", h.Admin.Setting.GetTotalDurationCircuitBreakerSettings)

@@ -102,9 +102,9 @@ func TestIntelligencePeriodicRequestsIsolateFailover(t *testing.T) {
 			require.Len(t, first.Fingerprint.Samples, 1)
 			require.Equal(t, 502, first.Fingerprint.Samples[0].HTTPStatus)
 			require.Equal(t, "normal", second.Status)
-			require.Len(t, second.Fingerprint.Samples, 3)
-			require.Equal(t, []int{0, 0, 0, 0}, inherited)
-			require.Equal(t, []bool{true, true, true, true}, claimed)
+			require.Len(t, second.Fingerprint.Samples, 1)
+			require.Equal(t, []int{0, 0}, inherited)
+			require.Equal(t, []bool{true, true}, claimed)
 			require.NotEqual(t, keys[0], keys[1])
 			for _, session := range sessions {
 				_, err := uuid.Parse(session)

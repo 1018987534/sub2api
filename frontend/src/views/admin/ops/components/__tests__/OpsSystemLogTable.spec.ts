@@ -172,34 +172,23 @@ describe('rolling log retention settings', () => {
     mockUpdateRuntimeLogConfig.mockImplementation(async config => config)
   })
 
-  it('loads and saves separate operations and request retention windows', async () => {
+  it('directs retention changes to the unified settings instead of exposing conflicting controls', async () => {
     const wrapper = mountTable()
     await flushPromises()
-    const fields = wrapper.findAllComponents(LogRetentionSelect)
-    expect(fields.map(field => field.props('modelValue'))).toEqual([30, 90])
-    fields[0]!.vm.$emit('update:modelValue', 7)
-    fields[1]!.vm.$emit('update:modelValue', 180)
+    expect(wrapper.findAllComponents(LogRetentionSelect)).toHaveLength(0)
+    expect(wrapper.text()).toContain('admin.settings.dataRetention.unifiedHint')
+    expect(wrapper.text()).toContain('admin.ops.systemLogs.requestRetentionDaysUnifiedHint')
     await saveButton(wrapper).trigger('click')
     await flushPromises()
-    expect(mockUpdateRuntimeLogConfig).toHaveBeenCalledWith(expect.objectContaining({ retention_days: 7, request_retention_days: 180 }))
+    expect(mockUpdateRuntimeLogConfig).toHaveBeenCalledWith(expect.objectContaining({ retention_days: runtimeConfig.retention_days, request_retention_days: runtimeConfig.request_retention_days }))
     wrapper.unmount()
   })
 
-  it('supports forever and rejects fractional or empty custom days', async () => {
+  it('does not offer forever retention from the legacy runtime logging form', async () => {
     const wrapper = mountTable()
     await flushPromises()
-    const requestField = wrapper.findAllComponents(LogRetentionSelect)[1]!
-    requestField.vm.$emit('update:modelValue', 0)
-    await saveButton(wrapper).trigger('click')
-    await flushPromises()
-    expect(mockUpdateRuntimeLogConfig).toHaveBeenCalledWith(expect.objectContaining({ request_retention_days: 0 }))
-    mockUpdateRuntimeLogConfig.mockClear()
-    for (const value of [1.5, Number.NaN, -1, 3651]) {
-      requestField.vm.$emit('update:modelValue', value)
-      await saveButton(wrapper).trigger('click')
-    }
-    expect(mockUpdateRuntimeLogConfig).not.toHaveBeenCalled()
-    expect(mockShowError).toHaveBeenCalledWith('admin.ops.systemLogs.retentionDaysInvalid')
+    expect(wrapper.findAllComponents(LogRetentionSelect)).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('admin.ops.systemLogs.retentionForever')
     wrapper.unmount()
   })
 

@@ -21,7 +21,7 @@ vi.mock('vue-i18n', async importOriginal => ({
 const round = { id: 21, round_no: 21, status: 'open', participant_threshold: 50, participant_count: 12, real_participant_count: 12, prize_count: 2, prize_amount: 5, winner_count: 0 }
 const config = { enabled: true, participant_threshold: 50, prize_count: 2, prize_amount: 5 }
 const stubs = {
-  AppLayout: { template: '<div><slot /></div>' }, Icon: true, LotteryParticipantsDialog: true, GoodStudentRewardPanel: true,
+  AppLayout: { template: '<div><slot /></div>' }, Icon: true, LotteryParticipantsDialog: true, GoodStudentRewardPanel: true, GoodStudentRewardHistory: true,
   ConfirmDialog: { props: ['show'], template: '<button v-if="show" data-testid="confirm" @click="$emit(\'confirm\')">confirm</button>' }
 }
 function button(wrapper: ReturnType<typeof mount>, text: string) {
@@ -73,6 +73,16 @@ describe('Admin LotteryView active round actions', () => {
     api.updateRoundStatus.mockImplementation(async (_id, status) => ({ ...round, status }))
     api.updateAdminConfig.mockResolvedValue({ ...config, require_recharge: true, min_recharge_amount: 5 })
     api.fetchPublicSettings.mockResolvedValue(undefined)
+  })
+  it('places reward records in the admin page and refreshes them after sending', async () => {
+    const view = mount(LotteryView, { global: { stubs } })
+    await flushPromises()
+    const history = view.getComponent({ name: 'GoodStudentRewardHistory' })
+    expect(history.props('refreshKey')).toBe(0)
+    view.getComponent({ name: 'GoodStudentRewardPanel' }).vm.$emit('sent')
+    await flushPromises()
+    expect(history.props('refreshKey')).toBe(1)
+    view.unmount()
   })
 
   it('changes this round only, renders the result, and reports API failures', async () => {

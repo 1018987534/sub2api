@@ -1086,6 +1086,7 @@
             <div>
               <label class="input-label">{{ t('admin.riskControl.hitRetentionDays') }}</label>
               <input v-model.number="configForm.hit_retention_days" type="number" min="1" max="3650" class="input" />
+              <p class="mt-1 text-xs text-gray-500">{{ t('admin.settings.dataRetention.ceilingHint') }}</p>
             </div>
             <div>
               <label class="input-label">{{ t('admin.riskControl.nonHitRetentionDays') }}</label>

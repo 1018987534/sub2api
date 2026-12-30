@@ -199,3 +199,36 @@ func TestPublicCandidatesRejectUnknownLabelsAndInvalidScores(t *testing.T) {
 	a.ProbabilityStatus = "unavailable"
 	require.Empty(t, NewPublicRecordDetail(r).Fingerprint.Candidates)
 }
+
+func TestPublicSingleSampleRankingHasNoProbabilitiesOrLegacyThresholds(t *testing.T) {
+	r := publicDetailFixture()
+	r.Fingerprint.SampleCount = 1
+	r.Fingerprint.Samples = r.Fingerprint.Samples[:1]
+	a := r.Fingerprint.Analysis
+	a.Decision, a.UsedOutputs = "partial", 1
+	a.Results = []lmfpd.AnalysisResult{{Model: "gpt-6.3-astra", Probability: a.Probability}, {Model: "gpt-4o", Probability: a.Probability}}
+	d := NewPublicRecordDetail(r)
+	require.Equal(t, 1, d.Fingerprint.SampleCount)
+	require.Len(t, d.Fingerprint.Samples, 1)
+	require.Len(t, d.Fingerprint.Candidates, 2)
+	require.Nil(t, d.Fingerprint.Probability)
+	require.Nil(t, d.Fingerprint.SecondProbability)
+	require.Nil(t, d.Fingerprint.Threshold)
+	require.Nil(t, d.Fingerprint.MinimumMargin)
+	for _, candidate := range d.Fingerprint.Candidates {
+		require.Nil(t, candidate.Probability)
+	}
+	require.Contains(t, d.Fingerprint.Message, "单样本")
+	require.Contains(t, d.Fingerprint.Message, "无校准置信概率")
+	require.Contains(t, d.Answer, "单样本")
+	require.NotContains(t, d.Answer, "三份")
+	require.NotContains(t, d.Fingerprint.Message, "三份")
+	require.NotNil(t, a.Probability, "projection must not rewrite persisted SDK data")
+	r.Fingerprint.Reason = "unscorable_answers"
+	r.Status = "degraded"
+	d = NewPublicRecordDetail(r)
+	require.True(t, d.Unscorable)
+	require.Equal(t, "error", d.Status)
+	require.Contains(t, d.Answer, "本题")
+	require.NotContains(t, d.Answer, "三题")
+}

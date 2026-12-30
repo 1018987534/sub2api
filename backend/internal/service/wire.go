@@ -402,6 +402,11 @@ func ProvideGrokTokenProvider(
 func ProvideDashboardAggregationService(repo DashboardAggregationRepository, timingWheel *TimingWheelService, lockCache LeaderLockCache, db *sql.DB, cfg *config.Config, settingRepo SettingRepository) *DashboardAggregationService {
 	svc := NewDashboardAggregationService(repo, timingWheel, cfg)
 	svc.settingRepo = settingRepo
+	if unified, ok := repo.(interface {
+		CleanupOperationalData(context.Context, time.Time, int) error
+	}); ok {
+		svc.unifiedCleanup = unified.CleanupOperationalData
+	}
 	svc.SetLeaderLock(lockCache, db)
 	if controlPlaneEnabled(cfg) {
 		releasecontrol.Start("ProvideDashboardAggregationService", svc.Start)
@@ -641,6 +646,7 @@ func ProvideOpsCleanupService(
 	opsService *OpsService,
 ) *OpsCleanupService {
 	svc := NewOpsCleanupService(opsRepo, db, redisClient, cfg, channelMonitorSvc, settingRepo)
+	svc.unifiedRetention = true
 	if controlPlaneEnabled(cfg) {
 		releasecontrol.Start("ProvideOpsCleanupService", svc.Start)
 	}
@@ -661,6 +667,7 @@ func ProvideOpsSystemLogSink(opsRepo OpsRepository) *OpsSystemLogSink {
 // 停止逻辑挂在 cmd/server 的 provideCleanup。
 func ProvideAuditLogService(repo AuditLogRepository, settingService *SettingService) *AuditLogService {
 	svc := NewAuditLogService(repo, settingService)
+	svc.unifiedRetention = true
 	svc.Start()
 	return svc
 }

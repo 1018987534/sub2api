@@ -2,187 +2,242 @@ package service
 
 import (
 	"context"
-	"math"
-	"sync"
-	"testing"
-
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
+	"math"
+	"sync"
+	"testing"
 )
 
-func TestGoodStudentRewardsCreditAndNotify(t *testing.T) {
-	svc, cfg, ctx := newLotteryEligibilityFixture(t)
-	round := joinLotteryEligibilityFixture(t, svc, ctx, 1)
-	result, err := svc.AwardGoodStudents(ctx, 1, "reward-credit-0001", []int64{3, 2, 2}, 7.25)
+func rewardBalance(t *testing.T, s *LotteryService, id int64) float64 {
+	t.Helper()
+	var balance float64
+	require.NoError(t, s.db.QueryRow("SELECT balance FROM users WHERE id=$1", id).Scan(&balance))
+	return balance
+}
+
+func TestGoodStudentRewardsRequireClaimAndNotify(t *testing.T) {
+	s, cfg, ctx := newLotteryEligibilityFixture(t)
+	round := joinLotteryEligibilityFixture(t, s, ctx, 1)
+	result, err := s.AwardGoodStudents(ctx, 1, "reward-credit-0001", []int64{3, 2, 2}, 7.25)
 	require.NoError(t, err)
 	require.Equal(t, 2, result.AwardedCount)
 	require.Equal(t, 14.5, result.TotalAmount)
 	require.False(t, result.Replayed)
-	replay, err := svc.AwardGoodStudents(ctx, 1, "reward-credit-0001", []int64{2, 3}, 7.25)
+	replay, err := s.AwardGoodStudents(ctx, 1, "reward-credit-0001", []int64{2, 3}, 7.25)
 	require.NoError(t, err)
 	require.True(t, replay.Replayed)
+	var claimID int64
 	for _, id := range []int64{1, 2, 3, 4} {
-		var balance float64
-		require.NoError(t, svc.db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, id).Scan(&balance))
-		if id == 2 || id == 3 {
-			require.Equal(t, 17.25, balance)
-		} else {
-			require.Equal(t, 10.0, balance)
-		}
-		current, err := svc.GetCurrent(ctx, id)
+		require.Equal(t, 10.0, rewardBalance(t, s, id), "sending must not credit")
+		current, err := s.GetCurrent(ctx, id)
 		require.NoError(t, err)
 		require.Equal(t, round.ID, current.CurrentRound.ID)
 		require.Equal(t, 1, current.CurrentRound.ParticipantCount)
+		require.Zero(t, current.UnreadWinnerID)
+		require.Empty(t, current.RecentWinners)
+		require.Empty(t, current.MyRecentWinners)
 		if id == 2 || id == 3 {
-			require.Positive(t, current.UnreadWinnerID)
-			require.Len(t, current.MyRecentWinners, 1)
-			require.Equal(t, GoodStudentRewardType, current.MyRecentWinners[0].RewardType)
-			require.Zero(t, current.MyRecentWinners[0].RoundNo)
-			require.NotContains(t, current.MyRecentWinners[0].Email, "eligibility-")
+			require.Len(t, current.PendingRewards, 1)
+			require.Equal(t, 7.25, current.PendingRewards[0].Amount)
+			if id == 2 {
+				claimID = current.PendingRewards[0].ID
+			}
 		} else {
-			require.Zero(t, current.UnreadWinnerID)
-			require.Empty(t, current.MyRecentWinners)
+			require.Empty(t, current.PendingRewards)
 		}
 	}
-	// History shares the exact committed ledger; it does not fabricate recharge.
-	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, svc.db)))
+	require.NoError(t, s.MarkRead(ctx, 2, round.ID, 0))
+	current, err := s.GetCurrent(ctx, 2)
+	require.NoError(t, err)
+	require.Len(t, current.PendingRewards, 1, "viewing never clears an unclaimed reward")
+	_, err = s.ClaimGoodStudentReward(ctx, 3, claimID)
+	require.Error(t, err, "another recipient cannot claim")
+	cfg.Enabled = false
+	_, err = s.UpdateConfig(ctx, cfg)
+	require.NoError(t, err)
+	claimed, err := s.ClaimGoodStudentReward(ctx, 2, claimID)
+	require.NoError(t, err)
+	require.False(t, claimed.Replayed)
+	claimed, err = s.ClaimGoodStudentReward(ctx, 2, claimID)
+	require.NoError(t, err)
+	require.True(t, claimed.Replayed)
+	require.Equal(t, 17.25, rewardBalance(t, s, 2))
+	require.Equal(t, 10.0, rewardBalance(t, s, 3))
+	current, err = s.GetCurrent(ctx, 2)
+	require.NoError(t, err)
+	require.False(t, current.Enabled)
+	require.Empty(t, current.PendingRewards)
+	require.Len(t, current.RecentWinners, 1)
+	require.Equal(t, GoodStudentRewardType, current.RecentWinners[0].RewardType)
+	require.Empty(t, current.MyRecentWinners, "do not duplicate a new claim in another page section")
+	other, err := s.GetCurrent(ctx, 3)
+	require.NoError(t, err)
+	require.Empty(t, other.RecentWinners)
+	require.Len(t, other.PendingRewards, 1)
+	announcement, err := s.GetAnnouncement(ctx)
+	require.NoError(t, err)
+	require.Empty(t, announcement.RecentWinners)
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, s.db)))
 	history, total, err := listLotteryBalanceHistory(ctx, client, 2, 0, 20)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
+	require.EqualValues(t, 1, total)
 	require.Len(t, history, 1)
 	require.Equal(t, GoodStudentRewardTitle, history[0].Notes)
-	require.Equal(t, 7.25, history[0].Value)
 	require.Equal(t, 10.0, *history[0].BalanceBefore)
 	require.Equal(t, 17.25, *history[0].BalanceAfter)
 	var recharge int
-	require.NoError(t, svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM redeem_codes WHERE used_by=2`).Scan(&recharge))
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM redeem_codes WHERE used_by=2").Scan(&recharge))
 	require.Zero(t, recharge)
-	announcement, err := svc.GetAnnouncement(ctx)
-	require.NoError(t, err)
-	require.Empty(t, announcement.RecentWinners, "direct rewards cannot masquerade as drawn rounds in the QQ notifier")
-	cfg.Enabled = false
-	_, err = svc.UpdateConfig(ctx, cfg)
-	require.NoError(t, err)
-	current, err := svc.GetCurrent(ctx, 2)
-	require.NoError(t, err)
-	require.False(t, current.Enabled)
-	require.Positive(t, current.UnreadWinnerID, "rewards remain visible with the lottery disabled")
-	first := current.UnreadWinnerID
-	require.NoError(t, svc.MarkRead(ctx, 2, 0, first))
-	current, err = svc.GetCurrent(ctx, 2)
+	require.NoError(t, s.MarkRead(ctx, 2, 0, current.UnreadWinnerID))
+	current, err = s.GetCurrent(ctx, 2)
 	require.NoError(t, err)
 	require.Zero(t, current.UnreadWinnerID)
-	_, err = svc.AwardGoodStudents(ctx, 1, "reward-credit-0002", []int64{2}, 0.01)
+	_, err = s.AwardGoodStudents(ctx, 1, "reward-credit-0002", []int64{2}, 0.01)
 	require.NoError(t, err)
-	current, err = svc.GetCurrent(ctx, 2)
+	current, err = s.GetCurrent(ctx, 2)
 	require.NoError(t, err)
-	require.Greater(t, current.UnreadWinnerID, first)
-	content, err := migrations.FS.ReadFile("263_good_student_rewards.sql")
-	require.NoError(t, err)
-	_, err = svc.db.ExecContext(ctx, string(content))
-	require.NoError(t, err, "migration can be reapplied without duplicating rewards")
-	t.Log("users 2/3: 10 -> 17.25; duplicate: unchanged; non-recipients: 10; badge unread -> read -> new reward unread; disabled lottery keeps rewards; ledger/recharge/round isolation verified")
+	require.Len(t, current.PendingRewards, 1)
+	require.Len(t, current.RecentWinners, 1)
+	t.Log("send: balance 10.00, pending 1, records 0; view: pending remains; claim: balance 17.25, pending 0, recent records 1; repeat: unchanged; other recipient, rounds and public announcement unchanged")
 }
 
 func TestGoodStudentRewardsAtomicityAndConcurrentRetry(t *testing.T) {
-	svc, _, ctx := newLotteryEligibilityFixture(t)
-	_, err := svc.db.ExecContext(ctx, `UPDATE users SET status='disabled' WHERE id=8; UPDATE users SET deleted_at=NOW() WHERE id=9`)
+	s, _, ctx := newLotteryEligibilityFixture(t)
+	_, err := s.db.ExecContext(ctx, "UPDATE users SET status='disabled' WHERE id=8; UPDATE users SET deleted_at=NOW() WHERE id=9")
 	require.NoError(t, err)
 	for _, ids := range [][]int64{{2, 999}, {2, 8}, {2, 9}} {
-		_, err := svc.AwardGoodStudents(ctx, 1, "reward-atomic-0001", ids, 5)
+		_, err := s.AwardGoodStudents(ctx, 1, "reward-atomic-0001", ids, 5)
 		require.Error(t, err)
-		var balance float64
-		require.NoError(t, svc.db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=2`).Scan(&balance))
-		require.Equal(t, 10.0, balance)
+		require.Equal(t, 10.0, rewardBalance(t, s, 2))
 	}
-	var rows int
-	require.NoError(t, svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM lottery_reward_batches`).Scan(&rows))
-	require.Zero(t, rows)
-	var group sync.WaitGroup
-	failures := make(chan error, 8)
-	for i := 0; i < 8; i++ {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			_, err := svc.AwardGoodStudents(context.Background(), 1, "reward-parallel-01", []int64{3, 2}, 2.5)
-			failures <- err
-		}()
+	var count int
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM lottery_reward_batches").Scan(&count))
+	require.Zero(t, count)
+	run := func(action func() error) {
+		var group sync.WaitGroup
+		failures := make(chan error, 8)
+		for i := 0; i < 8; i++ {
+			group.Add(1)
+			go func() { defer group.Done(); failures <- action() }()
+		}
+		group.Wait()
+		close(failures)
+		for err := range failures {
+			require.NoError(t, err)
+		}
 	}
-	group.Wait()
-	close(failures)
-	for err := range failures {
-		require.NoError(t, err)
-	}
-	for _, id := range []int64{2, 3} {
-		var balance float64
-		require.NoError(t, svc.db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, id).Scan(&balance))
-		require.Equal(t, 12.5, balance)
-	}
+	run(func() error {
+		_, err := s.AwardGoodStudents(context.Background(), 1, "reward-parallel-01", []int64{3, 2}, 2.5)
+		return err
+	})
+	require.Equal(t, 10.0, rewardBalance(t, s, 2))
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM lottery_reward_claims").Scan(&count))
+	require.Equal(t, 2, count)
 	for _, tc := range []struct {
 		admin  int64
 		ids    []int64
 		amount float64
 	}{{1, []int64{2, 3}, 3}, {1, []int64{2}, 2.5}, {2, []int64{2, 3}, 2.5}} {
-		_, err := svc.AwardGoodStudents(ctx, tc.admin, "reward-parallel-01", tc.ids, tc.amount)
+		_, err := s.AwardGoodStudents(ctx, tc.admin, "reward-parallel-01", tc.ids, tc.amount)
 		require.Error(t, err)
 	}
-	require.NoError(t, svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM lottery_winners`).Scan(&rows))
-	require.Equal(t, 2, rows)
-	t.Log("8 concurrent requests: one batch / two ledger rows / each user +2.50; missing, disabled and deleted users roll back the full batch; changed payload/admin rejected")
+	for _, id := range []int64{2, 3} {
+		current, err := s.GetCurrent(ctx, id)
+		require.NoError(t, err)
+		claimID := current.PendingRewards[0].ID
+		run(func() error { _, err := s.ClaimGoodStudentReward(context.Background(), id, claimID); return err })
+		require.Equal(t, 12.5, rewardBalance(t, s, id))
+	}
+	for _, table := range []string{"lottery_winners", "lottery_balance_ledger"} {
+		require.NoError(t, s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count))
+		require.Equal(t, 2, count)
+	}
+	t.Log("8 concurrent sends: one batch, two pending rewards; 8 concurrent claims per recipient: one credit and ledger each; changed payload/admin rejected")
+}
+
+func TestGoodStudentRewardClaimRollsBackOnFailure(t *testing.T) {
+	s, _, ctx := newLotteryEligibilityFixture(t)
+	_, err := s.AwardGoodStudents(ctx, 1, "reward-rollback-01", []int64{2}, 5)
+	require.NoError(t, err)
+	current, err := s.GetCurrent(ctx, 2)
+	require.NoError(t, err)
+	id := current.PendingRewards[0].ID
+	_, err = s.db.ExecContext(ctx, "UPDATE users SET status='disabled' WHERE id=2")
+	require.NoError(t, err)
+	_, err = s.ClaimGoodStudentReward(ctx, 2, id)
+	require.Error(t, err)
+	require.Equal(t, 10.0, rewardBalance(t, s, 2))
+	_, err = s.db.ExecContext(ctx, `UPDATE users SET status='active' WHERE id=2;CREATE FUNCTION reject_reward_ledger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture ledger unavailable'; END $$;CREATE TRIGGER reject_reward_ledger BEFORE INSERT ON lottery_balance_ledger FOR EACH ROW EXECUTE FUNCTION reject_reward_ledger()`)
+	require.NoError(t, err)
+	_, err = s.ClaimGoodStudentReward(ctx, 2, id)
+	require.ErrorContains(t, err, "fixture ledger unavailable")
+	require.Equal(t, 10.0, rewardBalance(t, s, 2))
+	current, err = s.GetCurrent(ctx, 2)
+	require.NoError(t, err)
+	require.Len(t, current.PendingRewards, 1)
+	require.Empty(t, current.RecentWinners)
+	_, err = s.db.ExecContext(ctx, "DROP TRIGGER reject_reward_ledger ON lottery_balance_ledger")
+	require.NoError(t, err)
+	_, err = s.ClaimGoodStudentReward(ctx, 2, id)
+	require.NoError(t, err)
+	require.Equal(t, 15.0, rewardBalance(t, s, 2))
 }
 
 func TestGoodStudentRewardsRejectInvalidInput(t *testing.T) {
-	svc := &LotteryService{}
+	s := &LotteryService{}
 	for _, amount := range []float64{0, -1, 0.001, 1000000.01, math.NaN(), math.Inf(1)} {
-		_, err := svc.AwardGoodStudents(context.Background(), 1, "reward-invalid-01", []int64{2}, amount)
+		_, err := s.AwardGoodStudents(context.Background(), 1, "reward-invalid-01", []int64{2}, amount)
 		require.Error(t, err)
 	}
 	for _, ids := range [][]int64{nil, {}, {0}, {-1}, make([]int64, 101)} {
-		_, err := svc.AwardGoodStudents(context.Background(), 1, "reward-invalid-01", ids, 1)
+		_, err := s.AwardGoodStudents(context.Background(), 1, "reward-invalid-01", ids, 1)
 		require.Error(t, err)
 	}
-	_, err := svc.AwardGoodStudents(context.Background(), 1, "short", []int64{2}, 1)
+	_, err := s.AwardGoodStudents(context.Background(), 1, "short", []int64{2}, 1)
 	require.Error(t, err)
+	for _, ids := range [][2]int64{{0, 1}, {1, 0}, {-1, 1}, {1, -1}} {
+		_, err := s.ClaimGoodStudentReward(context.Background(), ids[0], ids[1])
+		require.Error(t, err)
+	}
 }
 
 func TestGoodStudentRewardMigrationPreservesHistoricalAwards(t *testing.T) {
-	svc, _, ctx := newLotteryEligibilityFixture(t)
-	// Restore the schema present before this release, then create a real draw.
-	_, err := svc.db.ExecContext(ctx, `ALTER TABLE lottery_winners DROP CONSTRAINT lottery_winners_reward_source_check;
-        ALTER TABLE lottery_winners DROP COLUMN reward_type;
-        ALTER TABLE lottery_winners DROP COLUMN reward_batch_id;
-        ALTER TABLE lottery_winners ALTER COLUMN round_id SET NOT NULL;
-        ALTER TABLE lottery_winners ALTER COLUMN participant_id SET NOT NULL;
-        ALTER TABLE lottery_balance_ledger ALTER COLUMN round_id SET NOT NULL;
-        DROP TABLE lottery_reward_batches`)
+	s, _, ctx := newLotteryEligibilityFixture(t)
+	round := joinLotteryEligibilityFixture(t, s, ctx, 2)
+	_, err := s.DrawRound(ctx, round.ID)
 	require.NoError(t, err)
-	round := joinLotteryEligibilityFixture(t, svc, ctx, 2)
-	draw, err := svc.DrawRound(ctx, round.ID)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO lottery_reward_batches(request_id,created_by,user_ids,prize_amount) VALUES('reward-legacy-0001',1,'[2]',2);UPDATE users SET balance=balance+2 WHERE id=2;INSERT INTO lottery_winners(user_id,email_snapshot,prize_amount,balance_before,balance_after,reward_type,reward_batch_id) VALUES(2,'legacy@example.test',2,15,17,'good_student','reward-legacy-0001')`)
 	require.NoError(t, err)
-	require.Len(t, draw.Winners, 1)
-	content, err := migrations.FS.ReadFile("263_good_student_rewards.sql")
+	content, err := migrations.FS.ReadFile("273_good_student_reward_claims.sql")
 	require.NoError(t, err)
 	for i := 0; i < 2; i++ {
-		_, err = svc.db.ExecContext(ctx, string(content))
+		_, err = s.db.ExecContext(ctx, string(content))
 		require.NoError(t, err)
 	}
-	current, err := svc.GetCurrent(ctx, 2)
+	require.Equal(t, 17.0, rewardBalance(t, s, 2))
+	current, err := s.GetCurrent(ctx, 2)
 	require.NoError(t, err)
-	require.Len(t, current.MyRecentWinners, 1)
-	require.Equal(t, "lottery", current.MyRecentWinners[0].RewardType)
-	require.Equal(t, round.RoundNo, current.MyRecentWinners[0].RoundNo)
-	var balance float64
-	require.NoError(t, svc.db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=2`).Scan(&balance))
-	require.Equal(t, 15.0, balance)
-	_, err = svc.AwardGoodStudents(ctx, 1, "reward-migration-01", []int64{2}, 2)
-	require.NoError(t, err)
-	current, err = svc.GetCurrent(ctx, 2)
-	require.NoError(t, err)
+	require.Empty(t, current.PendingRewards)
 	require.Len(t, current.MyRecentWinners, 2)
-	require.Equal(t, GoodStudentRewardType, current.MyRecentWinners[0].RewardType)
-	require.Equal(t, "lottery", current.MyRecentWinners[1].RewardType)
-	t.Log("legacy lottery award retained once after migration and reapplication; direct reward coexists with historical round")
+	replay, err := s.AwardGoodStudents(ctx, 1, "reward-legacy-0001", []int64{2}, 2)
+	require.NoError(t, err)
+	require.True(t, replay.Replayed)
+	current, err = s.GetCurrent(ctx, 2)
+	require.NoError(t, err)
+	require.Empty(t, current.PendingRewards, "legacy paid batch never becomes claimable")
+	_, err = s.AwardGoodStudents(ctx, 1, "reward-migration-01", []int64{2}, 2)
+	require.NoError(t, err)
+	current, err = s.GetCurrent(ctx, 2)
+	require.NoError(t, err)
+	_, err = s.ClaimGoodStudentReward(ctx, 2, current.PendingRewards[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, 19.0, rewardBalance(t, s, 2))
+	current, err = s.GetCurrent(ctx, 2)
+	require.NoError(t, err)
+	require.Len(t, current.RecentWinners, 3)
+	require.Len(t, current.MyRecentWinners, 2)
 }

@@ -151,7 +151,7 @@ func TestDubiasRefreshRoundIsolationAndOfflineRestart(t *testing.T) {
 		}
 		return "1 2 3", nil
 	}, s.load, nil)
-	require.Equal(t, 3, n)
+	require.Equal(t, 1, n)
 	require.Equal(t, old.sha, r.Fingerprint.DataSHA256)
 	require.Equal(t, old.BuiltAt(), r.Fingerprint.BuiltAt)
 	require.Equal(t, "normal", r.Status)

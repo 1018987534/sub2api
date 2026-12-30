@@ -20,20 +20,22 @@
         <h4 class="font-semibold text-gray-900 dark:text-gray-100">指纹评分</h4>
         <p>{{ fingerprint.message }}</p>
         <p class="break-words text-xs text-gray-500 dark:text-gray-400">参考库版本：{{ fingerprint.reference_version || '未保存' }}</p>
-        <DubiasPredictions :candidates="fingerprint.candidates" />
+        <DubiasPredictions :candidates="fingerprint.candidates" :ranking-only="singleSample" />
         <dl class="grid grid-cols-2 gap-4 rounded-xl border border-gray-200 p-4 dark:border-dark-700">
-          <template v-if="!fingerprint.candidates?.length">
+          <template v-if="!singleSample && !fingerprint.candidates?.length">
             <div><dt>最高闭集概率</dt><dd>{{ percent(fingerprint.probability) }}</dd></div>
             <div><dt>第二名概率</dt><dd>{{ percent(fingerprint.second_probability) }}</dd></div>
           </template>
-          <div><dt>领先第二名</dt><dd>{{ marginLabel }}</dd></div>
-          <div><dt>有效样本</dt><dd>{{ fingerprint.used_outputs == null ? '未评分' : fingerprint.used_outputs + ' / 3' }}</dd></div>
+          <div v-if="!singleSample"><dt>领先第二名</dt><dd>{{ marginLabel }}</dd></div>
+          <div><dt>有效样本</dt><dd>{{ fingerprint.used_outputs == null ? '未评分' : fingerprint.used_outputs + ' / ' + sampleCount }}</dd></div>
         </dl>
-        <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">
+        <p v-if="singleSample" class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">单样本：一条动态题目收到回答后立即评分，按候选第一名与配置型号比较；无校准置信概率。</p>
+        <p v-else class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">
           指纹比对需要三份有效且可评分的样本<span v-if="fingerprint.threshold != null">、最高概率 ≥{{ percent(fingerprint.threshold) }}</span><span v-if="fingerprint.minimum_margin != null">、领先第二名 ≥{{ (fingerprint.minimum_margin * 100).toFixed(1) }} 个百分点</span>，并且参考库覆盖检测型号。
         </p>
         <div class="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-          <p>概率只适用于参考库内的候选类别，不是模型身份认证或智力结论。</p>
+          <p v-if="singleSample">单样本只给参考库内的候选排名，没有校准置信概率，不是模型身份认证或智力结论。</p>
+          <p v-else>概率只适用于参考库内的候选类别，不是模型身份认证或智力结论。</p>
           <p class="mt-1">指纹一致表示参考类别一致；部分类别包含多个型号，无法区分其中的具体型号。</p>
         </div>
       </section>
@@ -41,7 +43,7 @@
       <section aria-label="采样详情" class="space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h4 class="font-semibold text-gray-900 dark:text-gray-100">采样详情</h4>
-          <span class="text-xs text-gray-500">已尝试 {{ fingerprint.samples.length }} / 3 题 · 收到 {{ answerCount }} 份回答</span>
+          <span class="text-xs text-gray-500">已尝试 {{ fingerprint.samples.length }} / {{ sampleCount }} 题 · 收到 {{ answerCount }} 份回答</span>
         </div>
         <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">题目为多语言整数选择任务，以下提供中文说明。数字回答统一分隔符，保留数字顺序及重复值。</p>
         <details v-for="(sample, index) in fingerprint.samples" :key="index" open class="rounded-xl border border-gray-200 p-3 dark:border-dark-700">
@@ -52,7 +54,7 @@
             <p v-if="sample.parsed_numbers != null && sample.minimum_numbers != null" class="text-xs">
               已检测，解析到 {{ sample.parsed_numbers }} 个有效数字，最低要求 {{ sample.minimum_numbers }} 个。{{ sample.accepted === false ? '本题未达到评分要求。' : '' }}
             </p>
-            <p v-else-if="!sample.message" class="text-xs text-gray-500">{{ fingerprint.samples.length < 3 && fingerprint.used_outputs == null && sample.answer_state !== 'empty' ? '本轮采样中断，未进行评分。' : '本次未保存解析详情。' }}</p>
+            <p v-else-if="!sample.message" class="text-xs text-gray-500">{{ fingerprint.samples.length < sampleCount && fingerprint.used_outputs == null && sample.answer_state !== 'empty' ? '本轮采样中断，未进行评分。' : '本次未保存解析详情。' }}</p>
             <pre v-if="sample.answer_state === 'numeric' && sample.answer" class="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 font-mono text-xs leading-relaxed text-gray-800 dark:bg-dark-900 dark:text-gray-200">{{ sample.answer }}</pre>
             <p v-else-if="sample.answer_state === 'withheld' || !sample.message" class="rounded-lg bg-gray-50 p-3 text-xs text-gray-500 dark:bg-dark-900">{{ sample.answer_state === 'withheld' ? '已收到回答，本页不展示原文。' : '本题未收到回答。' }}</p>
           </div>
@@ -75,6 +77,8 @@ import { publicStatusLabel } from './presentation'
 
 const props = defineProps<{ detail: IntelligenceRecordDetail }>()
 const fingerprint = computed(() => props.detail.fingerprint)
+const singleSample = computed(() => fingerprint.value?.sample_count === 1)
+const sampleCount = computed(() => singleSample.value ? 1 : 3)
 const answerCount = computed(() => fingerprint.value?.samples.filter(sample => sample.answer_state === 'numeric' || sample.answer_state === 'withheld').length ?? 0)
 const percent = (value: number | null) => value == null ? '未评分' : (value * 100).toFixed(1) + '%'
 const timeLabel = (value: string) => new Date(value).toLocaleString()

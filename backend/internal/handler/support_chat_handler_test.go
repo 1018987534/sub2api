@@ -55,14 +55,18 @@ func TestSupportChatInsertMessageUpdatesUnreadForEachSender(t *testing.T) {
 	updateAdminPattern := `UPDATE support_conversations SET unread_by_admin=unread_by_admin\+1,last_message_at=\$2,updated_at=\$2 WHERE id=\$1`
 	updateUserPattern := `UPDATE support_conversations SET unread_by_user=unread_by_user\+1,last_message_at=\$2,updated_at=\$2 WHERE id=\$1`
 
+	mock.ExpectBegin()
 	mock.ExpectQuery(insertPattern).WithArgs(int64(41), "user", int64(7), "hello", "text", "user-key").WillReturnRows(supportMessageRows(101, 41, 7, "user", "hello", now))
 	mock.ExpectExec(updateAdminPattern).WithArgs(int64(41), now).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	m, err := h.insertMessage(supportChatTestContext(), 41, 7, "user", supportMessageInput{Content: "  hello ", Kind: "text", IdempotencyKey: "user-key"})
 	require.NoError(t, err)
 	require.Equal(t, int64(101), m.ID)
 
+	mock.ExpectBegin()
 	mock.ExpectQuery(insertPattern).WithArgs(int64(41), "admin", int64(9), "reply", "text", "admin-key").WillReturnRows(supportMessageRows(102, 41, 9, "admin", "reply", now.Add(time.Minute)))
 	mock.ExpectExec(updateUserPattern).WithArgs(int64(41), now.Add(time.Minute)).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	m, err = h.insertMessage(supportChatTestContext(), 41, 9, "admin", supportMessageInput{Content: "reply", Kind: "text", IdempotencyKey: "admin-key"})
 	require.NoError(t, err)
 	require.Equal(t, int64(102), m.ID)
@@ -76,9 +80,11 @@ func TestSupportChatInsertMessageIdempotentRetryDoesNotIncrementUnread(t *testin
 	h := NewSupportChatHandler(db, nil)
 	now := time.Date(2026, 8, 23, 16, 0, 0, 0, time.UTC)
 	insertPattern := `INSERT INTO support_messages .*ON CONFLICT \(idempotency_key\) DO NOTHING RETURNING`
+	mock.ExpectBegin()
 	mock.ExpectQuery(insertPattern).WithArgs(int64(41), "user", int64(7), "hello", "text", "retry-key").WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id,conversation_id,sender_type,sender_id,content,kind,created_at,recalled_at FROM support_messages WHERE idempotency_key=$1 AND conversation_id=$2 AND sender_type=$3 AND sender_id=$4")).
 		WithArgs("retry-key", int64(41), "user", int64(7)).WillReturnRows(supportMessageRows(101, 41, 7, "user", "hello", now))
+	mock.ExpectCommit()
 	m, err := h.insertMessage(supportChatTestContext(), 41, 7, "user", supportMessageInput{Content: "hello", Kind: "text", IdempotencyKey: "retry-key"})
 	require.NoError(t, err)
 	require.Equal(t, int64(101), m.ID)
@@ -90,7 +96,7 @@ func TestSupportChatReadClearsUserUnread(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	h := NewSupportChatHandler(db, nil)
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE support_conversations SET unread_by_user=0,updated_at=NOW() WHERE user_id=$1")).
+	mock.ExpectExec(regexp.QuoteMeta("SELECT mark_support_conversation_read(id,FALSE) FROM support_conversations WHERE user_id=$1")).
 		WithArgs(int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
 	c := supportChatTestContext()
 	h.Read(c)
@@ -103,7 +109,7 @@ func TestSupportChatAdminReadClearsAdminUnread(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	h := NewSupportChatHandler(db, nil)
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE support_conversations SET unread_by_admin=0,manually_unread_by_admin=false,updated_at=NOW() WHERE id=$1")).
+	mock.ExpectExec(regexp.QuoteMeta("SELECT mark_support_conversation_read($1,TRUE)")).
 		WithArgs(int64(41)).WillReturnResult(sqlmock.NewResult(0, 1))
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Params = gin.Params{{Key: "id", Value: "41"}}
@@ -310,16 +316,51 @@ func TestSupportChatContentLimitCountsUnicodeCharacters(t *testing.T) {
 		require.NoError(t, err)
 		h := NewSupportChatHandler(db, nil)
 		now := time.Now()
+		mock.ExpectBegin()
 		mock.ExpectQuery(`INSERT INTO support_messages .*RETURNING`).
 			WithArgs(int64(41), "user", int64(7), content, "text", "unicode-key").
 			WillReturnRows(supportMessageRows(101, 41, 7, "user", content, now))
 		mock.ExpectExec(`UPDATE support_conversations SET unread_by_admin=`).
 			WithArgs(int64(41), now).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 		_, err = h.insertMessage(supportChatTestContext(), 41, 7, "user", supportMessageInput{Content: content, IdempotencyKey: "unicode-key"})
 		require.NoError(t, err)
 		_, err = h.insertMessage(supportChatTestContext(), 41, 7, "user", supportMessageInput{Content: content + "你"})
 		require.EqualError(t, err, "message content must be between 1 and 10000 characters")
 		require.NoError(t, mock.ExpectationsWereMet())
 		_ = db.Close()
+	}
+}
+
+func TestSupportChatMessageFailureRollsBackUnreadAndContent(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	h := NewSupportChatHandler(db, nil)
+	now := time.Now()
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO support_messages").WillReturnRows(supportMessageRows(101, 41, 7, "user", "hello", now))
+	mock.ExpectExec("UPDATE support_conversations").WillReturnError(context.DeadlineExceeded)
+	mock.ExpectRollback()
+	_, err = h.insertMessage(supportChatTestContext(), 41, 7, "user", supportMessageInput{Content: "hello", IdempotencyKey: "rollback"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+func TestSupportChatReadFailureIsNotAcknowledged(t *testing.T) {
+	for _, admin := range []bool{false, true} {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		mock.ExpectExec("SELECT mark_support_conversation_read").WillReturnError(context.DeadlineExceeded)
+		h := NewSupportChatHandler(db, nil)
+		c := supportChatTestContext()
+		c.Params = gin.Params{{Key: "id", Value: "41"}}
+		if admin {
+			h.AdminRead(c)
+		} else {
+			h.Read(c)
+		}
+		require.Equal(t, 500, c.Writer.Status())
+		require.NoError(t, mock.ExpectationsWereMet())
+		db.Close()
 	}
 }

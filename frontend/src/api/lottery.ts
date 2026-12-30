@@ -55,6 +55,7 @@ export interface LotteryEligibility {
 }
 
 export interface LotteryCurrent {
+  pending_rewards?: PendingGoodStudentReward[]
   enabled: boolean
   current_round?: LotteryRound | null
   joined: boolean
@@ -108,7 +109,50 @@ export interface GoodStudentRewardResult {
   replayed: boolean
 }
 
+export interface PendingGoodStudentReward {
+  id: number
+  amount: number
+  created_at: string
+}
+
+export interface GoodStudentRewardUser {
+  id: number
+  email: string
+  username: string
+  recharge_amount: number
+  recharge_count: number
+  last_recharge_at: string
+}
+
+export type GoodStudentRewardStatus = 'pending' | 'claimed' | 'credited'
+
+export interface GoodStudentRewardRecord {
+  request_id: string
+  user_id: number
+  email: string
+  username: string
+  amount: number
+  status: GoodStudentRewardStatus
+  created_at: string
+  claimed_at: string | null
+  credited_at: string | null
+  created_by: number
+  creator_email: string
+}
+
 export const lotteryAPI = {
+  async getRewardRecords(params: { status?: GoodStudentRewardStatus | ''; search?: string; page?: number; page_size?: number }) {
+    const { data } = await apiClient.get<BasePaginationResponse<GoodStudentRewardRecord>>('/admin/lottery/rewards', { params })
+    return data
+  },
+  async getRewardUsers(params: { start_at: string; end_at: string; search?: string; page?: number; page_size?: number }) {
+    const { data } = await apiClient.get<BasePaginationResponse<GoodStudentRewardUser>>('/admin/lottery/reward-users', { params })
+    return data
+  },
+  async claimReward(id: number) {
+    const { data } = await apiClient.post<{ id: number; amount: number; replayed: boolean }>(`/lottery/rewards/${id}/claim`)
+    return data
+  },
   async awardGoodStudents(payload: { request_id: string; user_ids: number[]; amount: number }) {
     const { data } = await apiClient.post<GoodStudentRewardResult>('/admin/lottery/rewards', payload)
     return data

@@ -92,26 +92,20 @@ func TestRuntimeLogConfig_RequestRetentionCompatibility(t *testing.T) {
 	legacy.RequestRetentionDays = nil
 	updated, err := svc.UpdateRuntimeLogConfig(context.Background(), legacy, 1)
 	require.NoError(t, err)
-	require.Equal(t, 180, *updated.RequestRetentionDays)
-	for _, days := range []int{0, 1, 3650} {
+	require.Equal(t, 30, *updated.RequestRetentionDays)
+	settings.values[SettingKeyDataRetention] = `{"retention_days":7}`
+	for _, days := range []int{0, 180, 3650, -1, 3651} {
 		updated.RequestRetentionDays = &days
 		saved, err := svc.UpdateRuntimeLogConfig(context.Background(), updated, 1)
 		require.NoError(t, err)
-		require.Equal(t, days, *saved.RequestRetentionDays)
+		require.Equal(t, 7, *saved.RequestRetentionDays)
 		var persisted OpsRuntimeLogConfig
 		require.NoError(t, json.Unmarshal([]byte(settings.values[SettingKeyOpsRuntimeLogConfig]), &persisted))
-		require.Equal(t, days, *persisted.RequestRetentionDays)
-	}
-	for _, days := range []int{-1, 3651} {
-		updated.RequestRetentionDays = &days
-		before := settings.values[SettingKeyOpsRuntimeLogConfig]
-		_, err := svc.UpdateRuntimeLogConfig(context.Background(), updated, 1)
-		require.ErrorContains(t, err, "request_retention_days")
-		require.Equal(t, before, settings.values[SettingKeyOpsRuntimeLogConfig])
+		require.Equal(t, 7, *persisted.RequestRetentionDays)
 	}
 	reset, err := svc.ResetRuntimeLogConfig(context.Background(), 1)
 	require.NoError(t, err)
-	require.Equal(t, 90, *reset.RequestRetentionDays)
+	require.Equal(t, 7, *reset.RequestRetentionDays)
 }
 
 func TestRequestLogRetention_CutoffAlignsToConfiguredDayStart(t *testing.T) {

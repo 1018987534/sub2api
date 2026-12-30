@@ -1771,9 +1771,14 @@ func (s *ContentModerationService) runCleanupOnce() {
 		slog.Warn("content_moderation.cleanup_load_config_failed", "error", err)
 		return
 	}
+	policy, err := LoadDataRetentionSettings(ctx, s.settingRepo)
+	if err != nil {
+		slog.Warn("content_moderation.retention_policy_unavailable", "error", err)
+		return
+	}
 	now := time.Now()
-	hitBefore := now.AddDate(0, 0, -cfg.HitRetentionDays)
-	nonHitBefore := now.AddDate(0, 0, -cfg.NonHitRetentionDays)
+	hitBefore := DataRetentionCutoff(now, min(cfg.HitRetentionDays, policy.RetentionDays))
+	nonHitBefore := DataRetentionCutoff(now, min(cfg.NonHitRetentionDays, policy.RetentionDays))
 	result, err := s.repo.CleanupExpiredLogs(ctx, hitBefore, nonHitBefore)
 	if err != nil {
 		slog.Warn("content_moderation.cleanup_failed", "error", err)

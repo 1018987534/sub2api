@@ -93,7 +93,14 @@ type mergedReferenceScorer struct{}
 
 func (mergedReferenceScorer) BuiltAt() string { return "fixture" }
 func (mergedReferenceScorer) Analyze([]lmfpd.Output, bool) (*lmfpd.Analysis, error) {
-	return mergedReferenceFixture(), nil
+	a := mergedReferenceFixture()
+	a.Decision, a.UsedOutputs, a.ProbabilityStatus = "partial", 1, "unavailable"
+	a.Probability, a.ProbabilityScope, a.Calibration = nil, nil, nil
+	a.Diagnostics = []lmfpd.Diagnostic{{Index: 0, Accepted: true}}
+	for i := range a.Results {
+		a.Results[i].Probability = nil
+	}
+	return a, nil
 }
 
 func TestDubiasMergedReferenceRoundPreservesConfiguredModel(t *testing.T) {
@@ -106,7 +113,7 @@ func TestDubiasMergedReferenceRoundPreservesConfiguredModel(t *testing.T) {
 		record.AccountID = 42
 		return "1,2,3", nil
 	}, func(context.Context) (DubiasScorer, error) { return mergedReferenceScorer{}, nil })
-	require.Equal(t, 3, calls)
+	require.Equal(t, 1, calls)
 	require.Equal(t, "normal", r.Status)
 	require.Equal(t, c.Model, r.Fingerprint.ExpectedModel)
 }

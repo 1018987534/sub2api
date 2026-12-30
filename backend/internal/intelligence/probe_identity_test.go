@@ -40,7 +40,7 @@ func TestIntelligenceConcurrentChecksHaveIndependentSessions(t *testing.T) {
 	for record := range records {
 		require.Equal(t, "normal", record.Status)
 	}
-	require.Len(t, sessions, count*3)
+	require.Len(t, sessions, count)
 	seen := make(map[string]bool, count)
 	for _, session := range sessions {
 		_, err := uuid.Parse(session)

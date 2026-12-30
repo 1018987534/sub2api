@@ -88,6 +88,11 @@ const {
 
 const localeRef = vi.hoisted(() => ({ value: "zh-CN" }));
 
+vi.mock("@/api/admin/dataRetention", () => ({
+  getDataRetention: vi.fn().mockResolvedValue({ retention_days: 30 }),
+  updateDataRetention: vi.fn().mockImplementation(async (value) => value),
+}));
+
 vi.mock("@/api", () => ({
   adminAPI: {
     settings: {

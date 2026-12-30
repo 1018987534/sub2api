@@ -72,7 +72,7 @@ describe('independent V2 cards', () => {
     expect(wrapper.findAll('.metric dd').slice(0, 2).map(node => node.text())).toEqual(['—', '0.0%'])
   })
   it('preserves the requested display copy without inventing minute samples', () => {
-    expect(INTELLIGENCE_CAPTION).toBe('Dubias 三样本指纹检测 · 近 60 次 · 按配置间隔运行')
+    expect(INTELLIGENCE_CAPTION).toBe('持续自动检测，发现异常立即切换账号，并将异常账号移出正常调度池。')
     const wrapper = mount(GroupMonitorCard, { props: { row, records, now, countdown: 30 }, global: { stubs: { PlatformIcon: true } } })
     expect(wrapper.findAll('.probe-bar')).toHaveLength(6)
     expect(wrapper.text()).toContain(INTELLIGENCE_CAPTION)
@@ -106,8 +106,8 @@ describe('independent V2 cards', () => {
     })
     const primary = wrapper.get('[data-probe-id="0"]')
     const extra = wrapper.get('[data-probe-id="5"]')
-    expect(primary.text()).toContain('绿色指纹一致 · 黄色不一致 · 灰色无法判定')
-    expect(extra.text()).toContain('绿色指纹一致 · 黄色不一致 · 灰色无法判定')
+    expect(primary.text()).toContain('绿：检测通过 · 黄：异常触发自动切号 · 灰：无法判定')
+    expect(extra.text()).toContain('绿：检测通过 · 黄：异常触发自动切号 · 灰：无法判定')
     expect(wrapper.findAll('.intelligence-section > .intelligence-caption').map(node => node.text())).toEqual([INTELLIGENCE_CAPTION])
     expect(primary.get('.intelligence-model-label').text()).toBe('primary-model · low')
     expect(extra.get('.intelligence-model-label').text()).toBe('additional-model · high')
@@ -349,15 +349,16 @@ it('does not draw gray underline or empty-sample marks for either timeline', () 
   w.unmount()
  })
 
-it('switches every customer label and legend to candy, including unconfigured cards', async () => {
+it('keeps the approved protection copy in both detector modes, including unconfigured cards', async () => {
  const wrapper = mount(GroupMonitorCard, { props: { row, now, countdown: 30, detector: 'candy-v1' }, global: { stubs: { PlatformIcon: true } } })
  expect(wrapper.text()).toContain('糖果测试检测')
- expect(wrapper.text()).toContain('糖果单题测试')
- expect(wrapper.text()).toContain('绿色测试通过 · 黄色未通过 · 灰色无法判定')
+ expect(wrapper.get('.intelligence-caption').text()).toBe('持续自动检测，发现异常立即切换账号，并将异常账号移出正常调度池。')
+ expect(wrapper.text()).toContain('绿：检测通过 · 黄：异常触发自动切号 · 灰：无法判定')
  expect(wrapper.text()).not.toContain('指纹')
  await wrapper.setProps({ detector: 'dubias-v1' })
  expect(wrapper.text()).toContain('指纹检测')
- expect(wrapper.text()).toContain('绿色指纹一致')
+ expect(wrapper.text()).toContain('绿：检测通过 · 黄：异常触发自动切号 · 灰：无法判定')
+ expect(wrapper.get('.intelligence-caption').text()).toBe('持续自动检测，发现异常立即切换账号，并将异常账号移出正常调度池。')
 })
 
 it('renders candy evidence and discards old-mode timeline bars after a global switch', async () => {

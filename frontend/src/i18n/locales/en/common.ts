@@ -257,6 +257,10 @@ export default {
   },
 
   lottery: {
+    claimReward: 'Claim',
+    claiming: 'Claiming…',
+    claimSuccess: 'Reward credited',
+    claimFailed: 'Could not claim reward. Please try again.',
     goodStudentReward: 'Good Student Reward',
     alreadyJoined: 'Joined',
     joinNow: 'Join now',

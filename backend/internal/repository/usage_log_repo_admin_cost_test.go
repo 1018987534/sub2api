@@ -27,7 +27,7 @@ func TestUsageLogRepository_DashboardAdminAccountCostsUsesStoredCostAndLocalCale
 			month := timezone.StartOfMonth(at.In(loc))
 			// Exact SQL deliberately has no current-account JOIN, actual_cost
 			// predicate, request-type restriction, or two-decimal rounding.
-			mock.ExpectQuery(`(?s)^SELECT\s+COALESCE\(SUM\(COALESCE\(account_stats_cost, total_cost\) \* COALESCE\(account_rate_multiplier, 1\)\)\s+FILTER \(WHERE created_at >= \$3\), 0\),\s+COALESCE\(SUM\(COALESCE\(account_stats_cost, total_cost\) \* COALESCE\(account_rate_multiplier, 1\)\), 0\)\s+FROM usage_logs\s+WHERE user_id = \$1 AND created_at >= \$2 AND created_at < \$4$`).
+			mock.ExpectQuery(`(?s)^SELECT\s+COALESCE\(SUM\(COALESCE\(account_stats_cost, total_cost\) \* COALESCE\(account_rate_multiplier, 1\)\)\s+FILTER \(WHERE created_at >= \$3\), 0\),\s+COALESCE\(SUM\(COALESCE\(account_stats_cost, total_cost\) \* COALESCE\(account_rate_multiplier, 1\)\), 0\)\s+FROM financial_usage_totals\s+WHERE user_id = \$1 AND created_at >= \$2 AND created_at < \$4$`).
 				WithArgs(int64(7), month, day, day.AddDate(0, 0, 1)).
 				WillReturnRows(sqlmock.NewRows([]string{"today", "month"}).AddRow(0.81256789, 78.987654))
 			today, monthly, err := (&usageLogRepository{sql: db}).GetDashboardAdminAccountCosts(context.Background(), 7, at)
@@ -42,7 +42,7 @@ func TestUsageLogRepository_DashboardAdminAccountCostsUsesStoredCostAndLocalCale
 func TestUsageLogRepository_DashboardAdminAccountCostsDoesNotHideQueryErrors(t *testing.T) {
 	db, mock := newSQLMock(t)
 	want := errors.New("cost ledger unavailable")
-	mock.ExpectQuery("FROM usage_logs").WillReturnError(want)
+	mock.ExpectQuery("FROM financial_usage_totals").WillReturnError(want)
 	_, _, err := (&usageLogRepository{sql: db}).GetDashboardAdminAccountCosts(context.Background(), 7, time.Now())
 	require.ErrorIs(t, err, want)
 	require.NoError(t, mock.ExpectationsWereMet())

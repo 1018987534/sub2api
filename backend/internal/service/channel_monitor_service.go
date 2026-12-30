@@ -810,14 +810,8 @@ func (s *ChannelMonitorService) RunDailyMaintenance(ctx context.Context) error {
 		slog.Warn("channel_monitor: maintenance step failed",
 			"step", "aggregate", "error", err)
 	}
-	if err := s.cleanupOldHistory(ctx); err != nil {
-		slog.Warn("channel_monitor: maintenance step failed",
-			"step", "prune_history", "error", err)
-	}
-	if err := s.cleanupOldRollups(ctx, today); err != nil {
-		slog.Warn("channel_monitor: maintenance step failed",
-			"step", "prune_rollups", "error", err)
-	}
+	// Retention is owned by the shared data retention worker.
+
 	return nil
 }
 

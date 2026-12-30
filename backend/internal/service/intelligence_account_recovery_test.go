@@ -55,6 +55,9 @@ func TestIntelligenceRecoveryTargetsPausedAccount(t *testing.T) {
 					}
 					result := svc.runIntelligenceRecovery(context.Background(), claim, nil)
 					want := "error"
+					if status == "normal" || status == "degraded" {
+						want = "degraded"
+					}
 					require.Equal(t, want, result.Status)
 					require.Empty(t, result.Answer)
 					require.Empty(t, result.RequestID)
@@ -144,8 +147,8 @@ func TestIntelligenceRecoveryRetryBudget(t *testing.T) {
 		calls  int
 		status string
 	}{
-		{"ten_429_then_success", 13, "normal"}, {"ten_502_then_success", 13, "normal"}, {"persistent_502", 11, "error"},
-		{"shared_across_samples", 13, "error"}, {"quota", 1, "error"}, {"long_retry_after", 1, "error"}, {"round_deadline", 2, "error"}, {"episode_ended", 1, "error"},
+		{"ten_429_then_success", 11, "normal"}, {"ten_502_then_success", 11, "normal"}, {"persistent_502", 11, "error"},
+		{"stop_after_first_completed_sample", 4, "normal"}, {"quota", 1, "error"}, {"long_retry_after", 1, "error"}, {"round_deadline", 2, "error"}, {"episode_ended", 1, "error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -155,7 +158,7 @@ func TestIntelligenceRecoveryRetryBudget(t *testing.T) {
 				switch tc.name {
 				case "ten_429_then_success":
 					u.failureBody = `{"error":{"message":"Too many pending requests"}}`
-					for i := 2; i <= 11; i++ {
+					for i := 1; i <= 10; i++ {
 						u.statuses[i] = 429
 					}
 				case "ten_502_then_success":
@@ -166,7 +169,7 @@ func TestIntelligenceRecoveryRetryBudget(t *testing.T) {
 					for i := 1; i <= 12; i++ {
 						u.statuses[i] = 502
 					}
-				case "shared_across_samples":
+				case "stop_after_first_completed_sample":
 					for i := 1; i <= 13; i++ {
 						if i != 4 && i != 9 {
 							u.statuses[i] = 503
@@ -201,10 +204,9 @@ func TestIntelligenceRecoveryRetryBudget(t *testing.T) {
 					}
 				}
 				if tc.name == "ten_429_then_success" {
-					require.NotEqual(t, u.bodies[0], u.bodies[1])
-					require.NotEqual(t, u.bodies[11], u.bodies[12])
+					require.Equal(t, u.bodies[0], u.bodies[1])
 					for i, d := range []time.Duration{10, 20, 40, 60, 60, 60, 60, 60, 60, 60} {
-						elapsed := u.at[i+2].Sub(u.at[i+1])
+						elapsed := u.at[i+1].Sub(u.at[i])
 						require.GreaterOrEqual(t, elapsed, d*time.Second)
 						require.Less(t, elapsed, (d+1)*time.Second)
 					}
@@ -251,7 +253,7 @@ func TestIntelligenceRecoveryAdmission(t *testing.T) {
 				r := svc.runIntelligenceRecovery(ctx, claim, recoverySolScorer)
 				if mode == "short_limit" || mode == "busy" || mode == "extended" {
 					require.Equal(t, "normal", r.Status)
-					require.Len(t, u.ids, 3)
+					require.Len(t, u.ids, 1)
 					require.GreaterOrEqual(t, u.at[0].Sub(claim.StartedAt), wait)
 					require.GreaterOrEqual(t, r.DurationMS, wait.Milliseconds())
 					require.Equal(t, []int64{1}, released)
@@ -319,12 +321,12 @@ func TestIntelligenceSilentAttempt(t *testing.T) {
 				switch mode {
 				case "headers", "keepalive":
 					require.Equal(t, "normal", r.Status)
-					require.Len(t, u.ids, 4)
+					require.Len(t, u.ids, 2)
 					require.Equal(t, u.bodies[0], u.bodies[1])
 					require.Equal(t, 181*time.Second, u.at[1].Sub(u.at[0]))
 				case "slow_answer":
 					require.Equal(t, "normal", r.Status)
-					require.Len(t, u.ids, 3)
+					require.Len(t, u.ids, 1)
 					require.Equal(t, int64(190000), r.DurationMS)
 				case "cancel", "short_round":
 					require.Equal(t, "error", r.Status)
@@ -337,7 +339,7 @@ func TestIntelligenceSilentAttempt(t *testing.T) {
 
 // A synthetic challenge can receive headers and partial SSE frames without a
 // terminal answer. Only the unfinished question may be repeated.
-func TestIntelligenceThirdQuestionProgress(t *testing.T) {
+func TestIntelligenceSingleQuestionProgress(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name  string
@@ -362,7 +364,7 @@ func TestIntelligenceThirdQuestionProgress(t *testing.T) {
 					time.AfterFunc(10*time.Second, cancel)
 				}
 				u.beforeReply = func(ctx context.Context, n int, resp *http.Response) error {
-					if n != 3 {
+					if n != 1 {
 						return nil
 					}
 					original := resp.Body
@@ -395,12 +397,11 @@ func TestIntelligenceThirdQuestionProgress(t *testing.T) {
 				r := svc.runIntelligenceRecovery(parent, claim, recoverySolScorer)
 				if tc.wait != 0 {
 					require.Equal(t, "normal", r.Status)
-					require.Len(t, u.ids, 4)
-					require.Equal(t, u.bodies[2], u.bodies[3])
-					require.NotEqual(t, u.bodies[1], u.bodies[2])
-					require.Equal(t, tc.wait, u.at[3].Sub(u.at[2]))
+					require.Len(t, u.ids, 2)
+					require.Equal(t, u.bodies[0], u.bodies[1])
+					require.Equal(t, tc.wait, u.at[1].Sub(u.at[0]))
 				} else {
-					require.Len(t, u.ids, 3)
+					require.Len(t, u.ids, 1)
 					if tc.name == "slow_progress" {
 						require.Equal(t, "normal", r.Status)
 						require.Equal(t, int64(400000), r.DurationMS)

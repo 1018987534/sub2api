@@ -54,6 +54,7 @@ export async function getIntelligenceSchedule(groupId: number, probeId = 0, sign
  })).data
 }
 export interface DubiasResult {
+ sample_count?: number
  detector: 'dubias-v1'
  sdk_revision: string
  data_sha256: string
@@ -124,6 +125,7 @@ export interface IntelligenceRecordDetail {
 }
 // This customer DTO deliberately does not reuse the administrator DubiasResult.
 export interface PublicFingerprintDetail {
+ sample_count?: number
  candidates?: DubiasCandidate[]
  message: string
  reference_version?: string

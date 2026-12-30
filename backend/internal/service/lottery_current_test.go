@@ -26,9 +26,10 @@ func TestLotteryCurrentPreservesCompletedRound(t *testing.T) {
 					AddRow(10, 10, "drawn", 50, 2, 5, "auto", "manual", false, 0, 0, 0, 50, 0, 50, 2, 50, now, now, now))
 			mock.ExpectQuery("SELECT EXISTS").WithArgs(int64(10), int64(7)).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(joined))
 			columns := []string{"id", "round_id", "round_no", "email", "amount", "awarded", "joined", "reward_type"}
-			mock.ExpectQuery("FROM lottery_winners.*ORDER BY").WithArgs(lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 10, 10, "winner@example.com", 5, now, now, "lottery"))
+			mock.ExpectQuery("FROM lottery_winners.*ORDER BY").WithArgs(int64(7), lotteryRecentWinnerLimit).WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 10, 10, "winner@example.com", 5, now, now, "lottery"))
 			mock.ExpectQuery("FROM lottery_winners.*WHERE w.user_id").WithArgs(int64(7), 20).WillReturnRows(sqlmock.NewRows(columns).AddRow(1, 10, 10, "winner@example.com", 5, now, now, "lottery"))
 			mock.ExpectQuery("SELECT COALESCE\\(MAX\\(id\\),0\\)").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"latest_winner", "read_round", "read_winner"}).AddRow(1, 0, 0))
+			mock.ExpectQuery("FROM lottery_reward_claims").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "created"}))
 
 			current, err := NewLotteryService(db, nil, nil).GetCurrent(context.Background(), 7)
 			require.NoError(t, err)

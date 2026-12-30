@@ -51,16 +51,16 @@ func TestIntelligenceProbeUsesPublicRouting(t *testing.T) {
 			require.Equal(t, "degraded", completed.Status)
 			require.Equal(t, "unscorable_answers", completed.Fingerprint.Reason)
 			require.Nil(t, completed.Fingerprint.Analysis.Probability)
-			require.Equal(t, 3, calls)
+			require.Equal(t, 1, calls)
 			// Missing or failed public configuration never silently calls control.
 			routing.public.APIBaseURL = ""
 			require.Equal(t, "error", probe.Run(context.Background(), c).Status)
-			require.Equal(t, 3, calls)
+			require.Equal(t, 1, calls)
 			routing.err = errors.New("sensitive settings error")
 			r := probe.Run(context.Background(), c)
 			require.Equal(t, "error", r.Status)
 			require.NotContains(t, r.Error, "sensitive")
-			require.Equal(t, 3, calls)
+			require.Equal(t, 1, calls)
 		})
 	}
 }

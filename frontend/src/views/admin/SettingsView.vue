@@ -2105,15 +2105,10 @@
                     t("admin.settings.security.auditRetention")
                   }}</label>
                   <p class="text-sm text-gray-500 dark:text-gray-400">
-                    {{ t("admin.settings.security.auditRetentionHint") }}
+                    {{ t("admin.settings.dataRetention.unifiedHint") }}
                   </p>
                 </div>
-                <input
-                  v-model.number="form.audit_log_retention_days"
-                  type="number"
-                  min="0"
-                  class="input w-28 text-right"
-                />
+                <button type="button" class="btn btn-secondary" @click="activeTab = 'general'">{{ t("admin.settings.dataRetention.title") }}</button>
               </div>
             </div>
           </div>
@@ -6833,6 +6828,7 @@
 
         <!-- Tab: General -->
         <div v-show="activeTab === 'general'" class="space-y-6">
+          <DataRetentionSettingsCard />
           <!-- Site Settings -->
           <div class="card">
             <div
@@ -9505,6 +9501,7 @@ import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
+import DataRetentionSettingsCard from "@/components/admin/settings/DataRetentionSettingsCard.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";

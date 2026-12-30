@@ -18,7 +18,7 @@ func (r *usageLogRepository) GetDashboardAdminAccountCosts(ctx context.Context, 
 		COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1))
 			FILTER (WHERE created_at >= $3), 0),
 		COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)
-		FROM usage_logs
+		FROM financial_usage_totals
 		WHERE user_id = $1 AND created_at >= $2 AND created_at < $4`
 	err = scanSingleRow(ctx, r.sql, query, []any{adminID, monthStart, dayStart, dayStart.AddDate(0, 0, 1)}, &today, &month)
 	return today, month, err

@@ -178,10 +178,7 @@ func TestIntelligencePlatformNormalHandlersRecordEveryConfiguredAdminKey(t *test
 				router.POST("/v1/messages", h.Messages)
 				server := httptest.NewServer(router)
 				t.Cleanup(server.Close)
-				sampleCount := 3
-				if detector == intelligence.DetectorCandy {
-					sampleCount = 1
-				}
+				sampleCount := 1
 				ids := map[string]bool{}
 				for _, keyID := range []int64{1381, 1384} {
 					c := intelligence.DefaultConfig(79)

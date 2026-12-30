@@ -111,14 +111,15 @@ type LotteryEligibility struct {
 }
 
 type LotteryCurrent struct {
-	Enabled            bool                `json:"enabled"`
-	CurrentRound       *LotteryPublicRound `json:"current_round,omitempty"`
-	Joined             bool                `json:"joined"`
-	Eligibility        LotteryEligibility  `json:"eligibility"`
-	RecentWinners      []LotteryWinner     `json:"recent_winners"`
-	MyRecentWinners    []LotteryWinner     `json:"my_recent_winners"`
-	UnreadWinnerID     int64               `json:"unread_winner_id"`
-	CurrentRoundUnread bool                `json:"current_round_unread"`
+	PendingRewards     []PendingGoodStudentReward `json:"pending_rewards,omitempty"`
+	Enabled            bool                       `json:"enabled"`
+	CurrentRound       *LotteryPublicRound        `json:"current_round,omitempty"`
+	Joined             bool                       `json:"joined"`
+	Eligibility        LotteryEligibility         `json:"eligibility"`
+	RecentWinners      []LotteryWinner            `json:"recent_winners"`
+	MyRecentWinners    []LotteryWinner            `json:"my_recent_winners"`
+	UnreadWinnerID     int64                      `json:"unread_winner_id"`
+	CurrentRoundUnread bool                       `json:"current_round_unread"`
 }
 
 // LotteryAnnouncement is the intentionally small public payload consumed by
@@ -466,7 +467,7 @@ func (s *LotteryService) GetCurrent(ctx context.Context, userID int64) (LotteryC
 			}
 		}
 	}
-	out.RecentWinners, err = s.listWinners(ctx, 0, lotteryRecentWinnerLimit)
+	out.RecentWinners, err = s.listRecentWinners(ctx, userID, lotteryRecentWinnerLimit)
 	if err != nil {
 		return LotteryCurrent{}, err
 	}
@@ -487,6 +488,10 @@ func (s *LotteryService) GetCurrent(ctx context.Context, userID int64) (LotteryC
 			out.UnreadWinnerID = latestWinnerID
 		}
 		out.CurrentRoundUnread = out.CurrentRound != nil && out.CurrentRound.ID > lastReadRoundID
+		out.PendingRewards, err = s.listPendingGoodStudentRewards(ctx, userID)
+		if err != nil {
+			return LotteryCurrent{}, err
+		}
 	}
 	return out, nil
 }
@@ -912,11 +917,26 @@ func (s *LotteryService) ListPublicRounds(ctx context.Context, page, pageSize in
 }
 
 func (s *LotteryService) listWinners(ctx context.Context, userID int64, limit int) ([]LotteryWinner, error) {
+	return s.queryWinners(ctx, userID, 0, limit)
+}
+
+func (s *LotteryService) listRecentWinners(ctx context.Context, viewerID int64, limit int) ([]LotteryWinner, error) {
+	return s.queryWinners(ctx, 0, viewerID, limit)
+}
+
+func (s *LotteryService) queryWinners(ctx context.Context, userID, viewerID int64, limit int) ([]LotteryWinner, error) {
 	query := `SELECT w.id,COALESCE(w.round_id,0),COALESCE(r.round_no,0),w.email_snapshot,w.prize_amount,w.awarded_at,COALESCE(p.joined_at,w.awarded_at),w.reward_type FROM lottery_winners w LEFT JOIN lottery_rounds r ON r.id=w.round_id LEFT JOIN lottery_participants p ON p.id=w.participant_id`
 	args := []any{}
 	if userID > 0 {
-		query += ` WHERE w.user_id=$1`
+		// New claim-based rewards add only one row in Recent Winners. Keep old
+		// credited history intact, without duplicating new claims in this section.
+		query += ` WHERE w.user_id=$1 AND NOT EXISTS (SELECT 1 FROM lottery_reward_claims c WHERE c.winner_id=w.id)`
 		args = append(args, userID)
+	} else if viewerID > 0 {
+		query += ` WHERE (w.reward_type='lottery' OR w.user_id=$1)`
+		args = append(args, viewerID)
+	} else {
+		query += ` WHERE w.reward_type='lottery'`
 	}
 	query += fmt.Sprintf(` ORDER BY w.awarded_at DESC,w.id DESC LIMIT $%d`, len(args)+1)
 	args = append(args, limit)

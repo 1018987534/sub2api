@@ -60,6 +60,20 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.clearAllTimers(); vi.useRealTimers() })
 
 describe('AppSidebar lottery winner badge', () => {
+  it('shows the existing prize badge until pending rewards are claimed, even after viewing', async () => {
+    const pending = { ...current(false), enabled: false, current_round: null, unread_winner_id: 0, current_round_unread: false, pending_rewards: [{ id: 2, amount: 7.25, created_at: '2026-12-29T00:00:00Z' }] }
+    state.lottery.mockResolvedValue(pending)
+    const view = render()
+    await flushPromises()
+    expect(view.get('a[href="/lottery"] [role=status]').text()).toBe('奖')
+    window.dispatchEvent(new Event('lottery-availability-changed'))
+    await flushPromises()
+    expect(view.get('a[href="/lottery"] [role=status]').text()).toBe('奖')
+    state.lottery.mockResolvedValue({ ...pending, pending_rewards: [] })
+    window.dispatchEvent(new Event('lottery-availability-changed'))
+    await flushPromises()
+    expect(view.find('a[href="/lottery"] [role=status]').exists()).toBe(false)
+  })
   it('keeps the prize badge for a direct reward while the lottery is disabled', async () => {
     state.lottery.mockResolvedValue({ ...current(true), enabled: false, current_round: null })
     const view = render()
