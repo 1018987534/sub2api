@@ -91,7 +91,7 @@ export function retryDiagnostic(retry: NonNullable<Sample['retries']>[number]): 
 }
 
 const stopReasons = new Map([
-  ['retry_limit', '本轮三题已用完 10 次重试'],
+  ['retry_limit', '本轮已用完 10 次重试'],
   ['cooldown', '所需等待时间超过 60 秒或无法确定冷却结束时间'],
   ['deadline', '剩余时间不足以再试一次'],
   ['account_unavailable', '无法重新核实账号状态'],
@@ -130,7 +130,9 @@ export function intelligenceReason(record: IntelligenceRecord): string {
   const fingerprint = record.fingerprint
   const reason = record.error || fingerprint?.reason || ''
   const analysis = fingerprint?.analysis
+  const singleSample = fingerprint?.sample_count === 1
   if (reason === 'insufficient_evidence') {
+    if (singleSample) return '未取得一份有效且可评分的回答，单样本指纹无法判定'
     return finite(analysis?.used_outputs)
       ? '有效样本不足：仅 ' + analysis.used_outputs + '/3 份通过解析；需要三份有效样本'
       : '有效样本不足：需要三份有效样本且均可评分'
@@ -155,7 +157,10 @@ export function intelligenceReason(record: IntelligenceRecord): string {
   }
   if (reason === 'unscorable_answers' || reason === 'unscorable_sequence') {
     const why = reason === 'unscorable_answers' ? '回答未达到评分要求' : '数字序列不符合指纹评分条件'
-    return '三题均成功返回，' + why + '，渠道状态显示无法判定，账号保护按降智计数' + (record.paused ? '，已转备用' : '')
+    return (singleSample ? '本题已成功返回，' : '三题均成功返回，') + why + '，渠道状态显示无法判定，账号保护按降智计数' + (record.paused ? '，已转备用' : '')
+  }
+  if (singleSample && (reason === 'fingerprint_match' || reason === 'fingerprint_mismatch')) {
+    return '单样本：候选第一名' + (reason === 'fingerprint_match' ? '符合' : '不符合') + '预期型号，无校准置信概率' + (record.paused ? '，已转备用' : '')
   }
   return ({
     fingerprint_match: '指纹类别一致', fingerprint_mismatch: '指纹类别不一致',

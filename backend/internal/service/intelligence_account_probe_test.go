@@ -23,7 +23,7 @@ type fixedFingerprintScorer struct{ status string }
 
 func (f fixedFingerprintScorer) BuiltAt() string { return "fixture" }
 func (f fixedFingerprintScorer) Analyze(outputs []lmfpd.Output, _ bool) (*lmfpd.Analysis, error) {
-	p, q, scope := .98, .02, "reference-closed-set"
+
 	prediction, other := "gpt-6.3-astra", "fixture-other"
 	if f.status == "sol" {
 		prediction = "gpt-6-astra" // Pinned reference class for the 6.1-sol test.
@@ -31,10 +31,13 @@ func (f fixedFingerprintScorer) Analyze(outputs []lmfpd.Output, _ bool) (*lmfpd.
 	if f.status == "degraded" {
 		prediction, other = other, prediction
 	}
+	a := &lmfpd.Analysis{Decision: "partial", UsedOutputs: len(outputs), Prediction: prediction, ProbabilityStatus: "unavailable",
+		Results:     []lmfpd.AnalysisResult{{Model: prediction, Score: 2}, {Model: other, Score: 1}},
+		Diagnostics: []lmfpd.Diagnostic{{Index: 0, Accepted: true}}}
 	if f.status == "error" {
-		p = .5
+		a.Results = nil
 	}
-	return &lmfpd.Analysis{Decision: "scored", UsedOutputs: len(outputs), Prediction: prediction, Probability: &p, ProbabilityStatus: "reference_calibrated", ProbabilityScope: &scope, Results: []lmfpd.AnalysisResult{{Model: prediction, Probability: &p}, {Model: other, Probability: &q}}}, nil
+	return a, nil
 }
 
 type fixedFingerprintUpstream struct {
@@ -112,8 +115,8 @@ func TestIntelligenceFixedAccountCompletedText(t *testing.T) {
 			r := svc.runIntelligenceCheck(context.Background(), c, &group, nil)
 			require.Equal(t, "degraded", r.Status, r.Error)
 			require.Equal(t, "unscorable_answers", r.Fingerprint.Reason)
-			require.Equal(t, []int64{1, 1, 1}, upstream.ids)
-			require.Len(t, r.Fingerprint.Analysis.Diagnostics, 3)
+			require.Equal(t, []int64{1}, upstream.ids)
+			require.Len(t, r.Fingerprint.Analysis.Diagnostics, 1)
 			require.Nil(t, r.Fingerprint.Analysis.Probability)
 			for i, sample := range r.Fingerprint.Samples {
 				require.Equal(t, answers[i], sample.Answer)
@@ -131,7 +134,7 @@ func TestIntelligenceFixedAccountCompletedText(t *testing.T) {
 	}
 }
 
-func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
+func TestIntelligenceCheckLocksOneAccountForSingleSample(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, protocol := range []string{"responses", "chat_completions", "messages"} {
 		for _, status := range []string{"normal", "degraded", "error", "sample_failed", "rate_limited", "server_error", "pending"} {
@@ -149,7 +152,7 @@ func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 					switch status {
 					case "sample_failed":
 						upstream.statuses = map[int]int{}
-						for i := 2; i <= 12; i++ {
+						for i := 1; i <= 11; i++ {
 							upstream.statuses[i] = 500
 						}
 					case "pending":
@@ -159,10 +162,10 @@ func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 						}
 						upstream.failureBody = `{"error":{"message":"Too many pending requests private-error"}}`
 					case "rate_limited":
-						upstream.statuses = map[int]int{2: 429}
+						upstream.statuses = map[int]int{1: 429}
 						upstream.retryAfter = "7"
 					case "server_error":
-						upstream.statuses = map[int]int{2: 503}
+						upstream.statuses = map[int]int{1: 503}
 					}
 					acquired, released := []int64{}, []int64{}
 					svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: repo, httpUpstream: upstream, concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{acquiredIDs: &acquired, releasedIDs: &released})}
@@ -170,13 +173,13 @@ func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 					c.Protocol = protocol
 					c.ReasoningEffort = "low"
 					r := svc.runIntelligenceCheck(context.Background(), c, &group, func(context.Context) (intelligence.DubiasScorer, error) { return fixedFingerprintScorer{status}, nil })
-					want, calls := status, 3
+					want, calls := status, 1
 					if status == "sample_failed" {
-						want, calls = "degraded", 12
+						want, calls = "degraded", 11
 					} else if status == "pending" {
 						want, calls = "degraded", 11
 					} else if status == "rate_limited" || status == "server_error" {
-						want, calls = "normal", 4
+						want, calls = "normal", 2
 					}
 					require.Equal(t, want, r.Status)
 					require.Len(t, upstream.ids, calls)
@@ -199,31 +202,31 @@ func TestIntelligenceCheckLocksOneAccountForThreeSamples(t *testing.T) {
 						require.NotContains(t, detail.Answer, "指纹不一致")
 					} else if status == "sample_failed" {
 						require.Equal(t, "sample_failed", r.Error)
-						require.Equal(t, "http_error", r.Fingerprint.Samples[1].ErrorCode)
-						require.Equal(t, 500, r.Fingerprint.Samples[1].HTTPStatus)
-						require.Equal(t, "fixture-12", r.Fingerprint.Samples[1].RequestID)
-						require.Len(t, r.Fingerprint.Samples, 2)
+						require.Equal(t, "http_error", r.Fingerprint.Samples[0].ErrorCode)
+						require.Equal(t, 500, r.Fingerprint.Samples[0].HTTPStatus)
+						require.Equal(t, "fixture-11", r.Fingerprint.Samples[0].RequestID)
+						require.Len(t, r.Fingerprint.Samples, 1)
 						require.Nil(t, r.Fingerprint.Analysis)
-						require.Len(t, r.Fingerprint.Samples[1].Retries, 10)
-						require.Equal(t, upstream.bodies[1], upstream.bodies[11])
+						require.Len(t, r.Fingerprint.Samples[0].Retries, 10)
+						require.Equal(t, upstream.bodies[0], upstream.bodies[10])
 					} else {
-						require.Len(t, r.Fingerprint.Samples, 3)
-						require.Equal(t, 3, r.Fingerprint.Analysis.UsedOutputs)
+						require.Len(t, r.Fingerprint.Samples, 1)
+						require.Equal(t, 1, r.Fingerprint.Analysis.UsedOutputs)
 					}
 					if status == "rate_limited" || status == "server_error" {
-						sample := r.Fingerprint.Samples[1]
+						sample := r.Fingerprint.Samples[0]
 						require.Empty(t, sample.ErrorCode)
 						require.Zero(t, sample.HTTPStatus)
 						require.Len(t, sample.Retries, 1)
-						require.Equal(t, upstream.statuses[2], sample.Retries[0].HTTPStatus)
-						require.Equal(t, "fixture-2", sample.Retries[0].RequestID)
-						require.NotEqual(t, "fixture-2", sample.RequestID)
-						require.Equal(t, upstream.bodies[1], upstream.bodies[2], "only the failed question repeats")
+						require.Equal(t, upstream.statuses[1], sample.Retries[0].HTTPStatus)
+						require.Equal(t, "fixture-1", sample.Retries[0].RequestID)
+						require.NotEqual(t, "fixture-1", sample.RequestID)
+						require.Equal(t, upstream.bodies[0], upstream.bodies[1], "only the failed question repeats")
 						if status == "rate_limited" {
-							require.GreaterOrEqual(t, upstream.at[2].Sub(upstream.at[1]), 7*time.Second)
+							require.GreaterOrEqual(t, upstream.at[1].Sub(upstream.at[0]), 7*time.Second)
 						}
 						require.NotContains(t, r.Answer, "private-error")
-						require.Equal(t, sample.Retries, intelligence.DecodeDubias(r.Answer).Samples[1].Retries)
+						require.Equal(t, sample.Retries, intelligence.DecodeDubias(r.Answer).Samples[0].Retries)
 					}
 					require.Positive(t, r.AccountID)
 					require.Equal(t, []int64{r.AccountID}, acquired, "acquire once for the complete round")
@@ -252,9 +255,9 @@ func TestIntelligenceGroupRetriesShareRoundBudget(t *testing.T) {
 		group := Group{ID: 79, Name: "不降智-fixture", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, RateMultiplier: 1}
 		account := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{79}, Groups: []*Group{&group}, Credentials: map[string]any{"api_key": "sk-fixed-fixture", "base_url": "https://fixed.example.com"}, Extra: map[string]any{"use_responses_api": true}}
 		repo := &intelligenceProtectionRepo{schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{account}}}
-		// Two retries on the first question leave eight for the second.
+		// Different transient failures still share one ten-retry budget for this one question.
 		upstream := &fixedFingerprintUpstream{statuses: map[int]int{1: 500, 2: 500}}
-		for i := 4; i <= 12; i++ {
+		for i := 3; i <= 11; i++ {
 			upstream.statuses[i] = 500
 		}
 		svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: repo, httpUpstream: upstream, concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{})}
@@ -263,13 +266,11 @@ func TestIntelligenceGroupRetriesShareRoundBudget(t *testing.T) {
 
 		require.Equal(t, "degraded", r.Status)
 		require.Equal(t, "sample_failed", r.Error)
-		require.Len(t, upstream.ids, 12)
-		require.Len(t, r.Fingerprint.Samples, 2)
-		require.Len(t, r.Fingerprint.Samples[0].Retries, 2)
-		require.Len(t, r.Fingerprint.Samples[1].Retries, 8)
-		require.Equal(t, "fixture-3", r.Fingerprint.Samples[0].RequestID)
-		require.Equal(t, "fixture-12", r.Fingerprint.Samples[1].RequestID)
-		require.Equal(t, 500, r.Fingerprint.Samples[1].Retries[0].HTTPStatus)
+		require.Len(t, upstream.ids, 11)
+		require.Len(t, r.Fingerprint.Samples, 1)
+		require.Len(t, r.Fingerprint.Samples[0].Retries, 10)
+		require.Equal(t, "fixture-11", r.Fingerprint.Samples[0].RequestID)
+		require.Equal(t, 500, r.Fingerprint.Samples[0].Retries[0].HTTPStatus)
 	})
 }
 
@@ -333,7 +334,7 @@ func TestIntelligenceStandbyRecoveryKeepsOriginalConfiguration(t *testing.T) {
 			repo.accounts[0].Extra[intelligencePauseUntilKey] = generation
 			result := svc.runIntelligenceRecovery(context.Background(), &intelligence.RecoveryClaim{AccountID: 1, Generation: generation, Config: c}, func(context.Context) (intelligence.DubiasScorer, error) { return fixedFingerprintScorer{status}, nil })
 			require.Equal(t, status, result.Status)
-			require.Equal(t, []int64{1, 1, 1}, upstream.ids)
+			require.Equal(t, []int64{1}, upstream.ids)
 			require.Empty(t, result.Answer)
 			require.Nil(t, result.Fingerprint)
 			// The store invokes recovery only for normal; failed/uncertain probes stay isolated.
@@ -431,10 +432,10 @@ func TestIntelligenceGroupWaitsBeforeSelectionAndRecoversOnTenthRetry(t *testing
 		u.failureBody = `{"error":{"message":"Too many pending requests"}}`
 		r := svc.runIntelligenceCheck(context.Background(), claim.Config, &group, recoverySolScorer)
 		require.Equal(t, "normal", r.Status, r.Error)
-		require.Len(t, u.ids, 13)
+		require.Len(t, u.ids, 11)
 		require.Equal(t, []int64{1}, released)
 		require.GreaterOrEqual(t, u.at[0].Sub(claim.StartedAt), 5*time.Second)
-		require.Len(t, r.Fingerprint.Samples, 3)
+		require.Len(t, r.Fingerprint.Samples, 1)
 		require.Len(t, r.Fingerprint.Samples[0].Retries, 10)
 		require.Len(t, intelligence.DecodeDubias(r.Answer).Samples[0].Retries, 10)
 		for i := 1; i <= 10; i++ {

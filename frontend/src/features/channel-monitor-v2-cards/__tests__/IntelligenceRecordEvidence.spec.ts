@@ -168,3 +168,25 @@ describe('public fingerprint evidence', () => {
     expect(legacy.find('[aria-label="指纹评分"]').exists()).toBe(false)
   })
 })
+
+it('shows one dynamic sample and top-rank policy without calibrated probabilities', () => {
+  const wrapper = mount(IntelligenceRecordEvidence, { props: { detail: {
+    ...detail, fingerprint: { ...fingerprint, sample_count: 1,
+      message: '单样本指纹类别一致：候选第一名符合配置型号，无校准置信概率。',
+      probability: null, second_probability: null, threshold: null, minimum_margin: null, used_outputs: 1,
+      candidates: [{ display_name: 'gpt-6.3-astra', probability: null }, { display_name: 'gpt-4o', probability: null }],
+      samples: fingerprint.samples.slice(0, 1),
+    },
+  } } })
+  expect(wrapper.text()).toContain('单样本')
+  expect(wrapper.text()).toContain('无校准置信概率')
+  expect(wrapper.text()).toContain('候选第一名')
+  expect(wrapper.text()).toContain('1 / 1')
+  expect(wrapper.text()).toContain('已尝试 1 / 1 题 · 收到 1 份回答')
+  expect(wrapper.text()).not.toContain('三份')
+  expect(wrapper.text()).not.toContain('90.0%')
+  expect(wrapper.text()).not.toContain('领先第二名')
+  expect(wrapper.text()).not.toContain('预测概率')
+  expect(wrapper.get('table[aria-label="模型候选排名"]').findAll('tbody td').map(cell => cell.text())).toEqual(['第 1 名', '第 2 名'])
+  expect(wrapper.findAll('details[open]')).toHaveLength(1)
+})

@@ -51,6 +51,7 @@ type PublicCandidate struct {
 }
 
 type PublicFingerprint struct {
+	SampleCount       int               `json:"sample_count,omitempty"`
 	Candidates        []PublicCandidate `json:"candidates,omitempty"`
 	Message           string            `json:"message"`
 	ReferenceVersion  string            `json:"reference_version,omitempty"`
@@ -143,27 +144,33 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 		return detail
 	}
 	detail.Status, detail.Unscorable = publicVerdict(r.Status, result.Reason)
-	f := &PublicFingerprint{Message: publicFingerprintMessage(result.Reason), Samples: []PublicSample{}}
+	f := &PublicFingerprint{SampleCount: 3, Message: publicFingerprintResultMessage(result), Samples: []PublicSample{}}
+	single := result.SampleCount == 1
+	if single {
+		f.SampleCount = 1
+	}
 	if version, err := time.Parse(time.RFC3339Nano, result.BuiltAt); err == nil {
 		f.ReferenceVersion = version.UTC().Format(time.RFC3339Nano)
 	}
-	if result.Threshold > 0 {
+	if !single && result.Threshold > 0 {
 		f.Threshold = publicProbability(result.Threshold)
 	}
-	if result.Margin > 0 {
+	if !single && result.Margin > 0 {
 		f.MinimumMargin = publicProbability(result.Margin)
 	}
 	a := result.Analysis
 	if a != nil {
-		if a.UsedOutputs >= 0 && a.UsedOutputs <= 3 {
+		if a.UsedOutputs >= 0 && a.UsedOutputs <= f.SampleCount {
 			used := a.UsedOutputs
 			f.UsedOutputs = &used
 		}
-		if a.Decision == "scored" && a.ProbabilityStatus == "reference_calibrated" && a.ProbabilityScope != nil && *a.ProbabilityScope == "reference-closed-set" {
-			if a.Probability != nil {
+		calibrated := !single && a.Decision == "scored" && a.ProbabilityStatus == "reference_calibrated" && a.ProbabilityScope != nil && *a.ProbabilityScope == "reference-closed-set"
+		partial := single && a.Decision == "partial" && a.UsedOutputs == 1
+		if calibrated || partial {
+			if calibrated && a.Probability != nil {
 				f.Probability = publicProbability(*a.Probability)
 			}
-			if len(a.Results) > 1 && a.Results[1].Probability != nil {
+			if calibrated && len(a.Results) > 1 && a.Results[1].Probability != nil {
 				f.SecondProbability = publicProbability(*a.Results[1].Probability)
 			}
 			// Match the admin top five in saved order, including low-confidence
@@ -177,7 +184,7 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 					break
 				}
 				candidate := PublicCandidate{DisplayName: name}
-				if result.Probability != nil {
+				if calibrated && result.Probability != nil {
 					candidate.Probability = publicProbability(*result.Probability)
 				}
 				f.Candidates = append(f.Candidates, candidate)
@@ -185,7 +192,7 @@ func NewPublicRecordDetail(r Record) PublicRecordDetail {
 		}
 	}
 	for index, sample := range result.Samples {
-		if index == 3 {
+		if index == f.SampleCount {
 			break
 		}
 		s := PublicSample{ExpectedCount: sample.ExpectedCount}
@@ -284,6 +291,26 @@ func publicNumericAnswer(answer string) (string, string) {
 		numbers[i] = strconv.Itoa(v)
 	}
 	return strings.Join(numbers, ", "), "numeric"
+}
+
+func publicFingerprintResultMessage(result *DubiasResult) string {
+	if result.SampleCount != 1 {
+		return publicFingerprintMessage(result.Reason)
+	}
+	switch result.Reason {
+	case "fingerprint_match":
+		return "单样本指纹类别一致：候选第一名符合配置型号，无校准置信概率。"
+	case "fingerprint_mismatch":
+		return "单样本指纹类别不一致：候选第一名不符合配置型号，无校准置信概率。"
+	case "unscorable_answers":
+		return "本题已收到回答，但未达到评分要求，单样本指纹无法判定。"
+	case "unscorable_sequence":
+		return "本题已收到回答，但数字序列不符合评分条件，单样本指纹无法判定。"
+	case "insufficient_evidence":
+		return "未取得一份有效且可评分的回答，单样本指纹无法判定。"
+	default:
+		return publicFingerprintMessage(result.Reason)
+	}
 }
 
 func publicFingerprintMessage(reason string) string {

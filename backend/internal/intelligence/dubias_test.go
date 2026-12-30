@@ -16,7 +16,7 @@ type fixtureDubias struct{}
 
 func (fixtureDubias) BuiltAt() string { return "fixture" }
 func (fixtureDubias) Analyze(_ []lmfpd.Output, _ bool) (*lmfpd.Analysis, error) {
-	return calibratedFixture(), nil
+	return singleSampleFixture(), nil
 }
 func fixtureDubiasLoader(context.Context) (DubiasScorer, error) { return fixtureDubias{}, nil }
 func calibratedFixture() *lmfpd.Analysis {
@@ -47,7 +47,7 @@ func TestDubiasVerdictBoundaries(t *testing.T) {
 		require.Equal(t, "error", status)
 	}
 }
-func TestDubiasThreeSamplesAndFailure(t *testing.T) {
+func TestDubiasSingleSampleAndFailure(t *testing.T) {
 	c := DefaultConfig(1)
 	c.Model = "real-model"
 	count := 0
@@ -60,8 +60,8 @@ func TestDubiasThreeSamplesAndFailure(t *testing.T) {
 		return "21", nil
 	}, fixtureDubiasLoader)
 	require.Equal(t, "normal", r.Status)
-	require.Equal(t, 3, count)
-	require.Len(t, prompts, 3)
+	require.Equal(t, 1, count)
+	require.Len(t, prompts, 1)
 	require.Empty(t, r.RequestID)
 	require.Equal(t, r.Fingerprint.Detector, DecodeDubias(r.Answer).Detector)
 	count = 0

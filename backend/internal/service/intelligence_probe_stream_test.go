@@ -37,14 +37,14 @@ func TestIntelligenceProbeStream(t *testing.T) {
 	for _, tc := range []probeStreamCase{
 		{"before_output", probeCreated + probeTemporary, "stream_temporary", 1, 1, 1, true},
 		{"after_reasoning", probeCreated + probeThinking + probeTemporary, "stream_temporary", 1, 1, 1, true},
-		{"second_after_text", probePartial + probeTemporary, "stream_temporary", 2, 1, 1, true},
+		{"single_after_text", probePartial + probeTemporary, "stream_temporary", 1, 1, 1, true},
 		{"short_read", probeCreated + probePartial, "stream_interrupted", 1, 1, 1, true},
 		{"unexpected_eof", probeCreated + probePartial, "stream_interrupted", 1, 1, 1, true},
 		{"limit", probePartial + probeLimit, "stream_limited", 1, 1, 1, true},
 		{"limited_before_output", probeCreated + probeLimit, "stream_limited", 1, 1, 1, true},
 		{"slot_changed", probePartial + probeTemporary, "stream_temporary", 1, 1, 0, false},
 		{"long_cooldown", probePartial + probeLimit, "stream_limited", 1, 1, 0, false},
-		{"tenth_success", probePartial + probeTemporary, "stream_temporary", 2, 10, 10, true},
+		{"tenth_success", probePartial + probeTemporary, "stream_temporary", 1, 10, 10, true},
 		{"exhausted", probePartial + probeTemporary, "stream_temporary", 1, 11, 10, false},
 		{"bad_parameter", probeCreated + "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Missing required parameter: input\"}}}\n\n", "stream_invalid_request", 1, 1, 0, false},
 		{"quota", probePartial + "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\",\"code\":\"insufficient_quota\"}}}\n\n", "stream_rejected", 1, 1, 0, false},
@@ -123,7 +123,7 @@ func (tc probeStreamCase) check(t *testing.T, passthrough, recovery bool) {
 		require.NotContains(t, r.Answer, "private-example")
 		if tc.success {
 			require.Equal(t, "21", s.Answer)
-			require.Len(t, r.Fingerprint.Samples, 3)
+			require.Len(t, r.Fingerprint.Samples, 1)
 		} else {
 			require.Equal(t, "degraded", r.Status)
 			require.Equal(t, tc.code, s.ErrorCode)
@@ -147,7 +147,7 @@ func (tc probeStreamCase) check(t *testing.T, passthrough, recovery bool) {
 	}
 	calls := tc.question + tc.retries
 	if tc.success {
-		calls = 3 + tc.retries
+		calls = 1 + tc.retries
 		require.Equal(t, "normal", r.Status)
 	} else if recovery {
 		require.Equal(t, "error", r.Status)

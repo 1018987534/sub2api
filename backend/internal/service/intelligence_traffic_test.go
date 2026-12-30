@@ -188,7 +188,7 @@ func TestIntelligenceTrafficFollowsServedAccount(t *testing.T) {
 				default:
 					require.Equal(t, "scheduler", selected.Source)
 				}
-				require.Equal(t, []int64{want, want, want}, upstream.ids)
+				require.Equal(t, []int64{want}, upstream.ids)
 				require.Equal(t, []int64{want}, released)
 				require.Empty(t, cache.sessionBindings)
 			})

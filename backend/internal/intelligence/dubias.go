@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 
@@ -97,6 +98,7 @@ type DubiasSelection struct {
 }
 
 type DubiasResult struct {
+	SampleCount   int              `json:"sample_count,omitempty"`
 	Selection     *DubiasSelection `json:"selection,omitempty"`
 	Detector      string           `json:"detector"`
 	SDKRevision   string           `json:"sdk_revision"`
@@ -104,8 +106,8 @@ type DubiasResult struct {
 	BuiltAt       string           `json:"built_at"`
 	ExpectedModel string           `json:"expected_model"`
 	Reason        string           `json:"reason"`
-	Threshold     float64          `json:"threshold"`
-	Margin        float64          `json:"minimum_margin"`
+	Threshold     float64          `json:"threshold,omitempty"`
+	Margin        float64          `json:"minimum_margin,omitempty"`
 	Samples       []DubiasSample   `json:"samples"`
 	Analysis      *lmfpd.Analysis  `json:"analysis,omitempty"`
 }
@@ -134,7 +136,7 @@ func RunSelectedDubias(parent context.Context, c Config, call SampleCall, loader
 	r := Record{GroupID: c.GroupID, CheckedAt: start.UTC(), Status: "error"}
 	c = c.ForExecution()
 	result := &DubiasResult{Selection: selection, Detector: DetectorDubias, SDKRevision: dubiasRevision,
-		ExpectedModel: c.Model, Threshold: .90, Margin: .20, Samples: []DubiasSample{}}
+		ExpectedModel: c.Model, SampleCount: 1, Samples: []DubiasSample{}}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(c.TimeoutSeconds)*time.Second)
 	defer cancel()
 	finish := func(reason string) Record {
@@ -159,11 +161,11 @@ func RunSelectedDubias(parent context.Context, c Config, call SampleCall, loader
 	if ref, ok := d.(*dubiasSnapshot); ok {
 		result.DataSHA256 = ref.sha
 	}
-	challenges, err := lmfpd.GenerateChallenges(3)
+	challenges, err := lmfpd.GenerateChallenges(1)
 	if err != nil {
 		return finish("challenge_failed")
 	}
-	outputs := make([]lmfpd.Output, 0, 3)
+	outputs := make([]lmfpd.Output, 0, 1)
 	var interrupted string
 	for _, challenge := range challenges {
 		if ctx.Err() != nil {
@@ -203,7 +205,7 @@ func RunSelectedDubias(parent context.Context, c Config, call SampleCall, loader
 	}
 	// Send every completed reply verbatim, including letters and mixed text.
 	// A later failure must not discard earlier diagnostics or allow a verdict.
-	a, err := d.Analyze(outputs, true)
+	a, err := d.Analyze(outputs, false)
 	if err == nil && a != nil && (interrupted == "" || a.Decision == "unscorable") {
 		result.Analysis = a
 		for _, diag := range a.Diagnostics {
@@ -215,13 +217,51 @@ func RunSelectedDubias(parent context.Context, c Config, call SampleCall, loader
 	if interrupted != "" {
 		return finish(interrupted)
 	}
-	if result.Analysis == nil || len(outputs) != 3 {
+	if result.Analysis == nil || len(outputs) != 1 {
 		return finish("analysis_failed")
 	}
-	r.Status, result.Reason = DubiasVerdict(c.Model, a)
+	r.Status, result.Reason = DubiasSingleSampleVerdict(c.Model, a)
 	return finish(result.Reason)
 }
 
+// DubiasSingleSampleVerdict uses the SDK's uncalibrated ranking, not a
+// three-sample probability. One completed but unscorable answer retains the
+// existing internal protection policy; transport failures are handled earlier.
+func DubiasSingleSampleVerdict(expected string, a *lmfpd.Analysis) (string, string) {
+	if a != nil && len(a.Diagnostics) == 1 {
+		switch a.Decision {
+		case "unscorable":
+			return "degraded", "unscorable_answers"
+		case "not_model":
+			return "degraded", "unscorable_sequence"
+		}
+	}
+	if a == nil || a.Decision != "partial" || a.UsedOutputs != 1 || len(a.Diagnostics) != 1 || !a.Diagnostics[0].Accepted {
+		return "error", "insufficient_evidence"
+	}
+	if len(a.Results) < 2 || a.Prediction == "" || a.Prediction != a.Results[0].Model {
+		return "error", "analysis_failed"
+	}
+	covered := false
+	referenceModel := dubiasReferenceModel(expected, a.Results)
+	for i, candidate := range a.Results {
+		if candidate.Model == "" || math.IsNaN(candidate.Score) || math.IsInf(candidate.Score, 0) || (i > 0 && candidate.Score > a.Results[i-1].Score) {
+			return "error", "analysis_failed"
+		}
+		if candidate.Model == referenceModel {
+			covered = true
+		}
+	}
+	if !covered {
+		return "error", "model_not_in_reference"
+	}
+	if a.Prediction == referenceModel {
+		return "normal", "fingerprint_match"
+	}
+	return "degraded", "fingerprint_mismatch"
+}
+
+// DubiasVerdict preserves the policy for historical three-sample analyses.
 func DubiasVerdict(expected string, a *lmfpd.Analysis) (string, string) {
 	// This policy applies only to a full round. A partial set of replies also
 	// produces "unscorable" in strict mode, but is a sampling failure instead.
@@ -297,7 +337,7 @@ func PublicAnswer(r Record) string {
 		return "Dubias 指纹检测：无有效结果。"
 	}
 	if _, unscorable := publicVerdict(r.Status, result.Reason); unscorable {
-		return publicFingerprintMessage(result.Reason)
+		return publicFingerprintResultMessage(result)
 	}
 	label := "无法判定"
 	if r.Status == "normal" {
@@ -305,6 +345,9 @@ func PublicAnswer(r Record) string {
 	}
 	if r.Status == "degraded" {
 		label = "指纹不一致"
+	}
+	if result.SampleCount == 1 {
+		return "单样本指纹检测：" + label + "。按候选排名第一名与配置型号比较，无校准置信概率。结果只反映参考库内的行为相似度，不是模型身份认证或智力结论。"
 	}
 	return "Dubias 本地指纹检测：" + label + "。判定需要三份可评分的回答。结果只反映参考库内的行为相似度，不是模型身份认证或智力结论。"
 }

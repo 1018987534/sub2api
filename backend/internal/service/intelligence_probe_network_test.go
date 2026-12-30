@@ -30,8 +30,8 @@ func TestIntelligenceProbeNetwork(t *testing.T) {
 		question, failures, retries int
 		success                     bool
 	}{
-		{"third_interrupted_then_timeout", 3, 2, 2, true},
-		{"third_tenth_success", 3, 10, 10, true},
+		{"single_interrupted_then_timeout", 1, 2, 2, true},
+		{"single_tenth_success", 1, 10, 10, true},
 		{"first_timeout", 1, 1, 1, true},
 		{"dial_eof", 1, 1, 1, true},
 		{"closed_connection", 1, 1, 1, true},
@@ -59,9 +59,6 @@ func TestIntelligenceProbeNetwork(t *testing.T) {
 						a.Extra["openai_passthrough"] = passthrough
 						var acquired, released []int64
 						svc.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{acquiredIDs: &acquired, releasedIDs: &released})
-						if tc.question == 3 {
-							u.payloads = map[int]string{3: probeCreated + probePartial}
-						}
 						parent, cancel := context.WithCancel(context.Background())
 						defer cancel()
 						u.beforeReply = func(ctx context.Context, n int, resp *http.Response) error {
@@ -120,7 +117,7 @@ func TestIntelligenceProbeNetwork(t *testing.T) {
 						}
 						calls := tc.question + tc.retries
 						if tc.success {
-							calls = 3 + tc.retries
+							calls = 1 + tc.retries
 						}
 						require.Len(t, u.ids, calls, tc.name)
 						require.Equal(t, []int64{a.ID}, acquired)
@@ -148,7 +145,7 @@ func TestIntelligenceProbeNetwork(t *testing.T) {
 						s := r.Fingerprint.Samples[tc.question-1]
 						require.Len(t, s.Retries, tc.retries)
 						if tc.success {
-							require.Len(t, r.Fingerprint.Samples, 3)
+							require.Len(t, r.Fingerprint.Samples, 1)
 							require.Equal(t, "21", s.Answer)
 						} else {
 							require.Empty(t, s.Answer)
@@ -220,7 +217,7 @@ func TestIntelligenceProbeRetryAcrossProtocols(t *testing.T) {
 							require.Len(t, u.ids, 1)
 							require.Equal(t, "error", result.Status)
 						default:
-							require.Len(t, u.ids, 4)
+							require.Len(t, u.ids, 2)
 							require.Equal(t, "normal", result.Status)
 							require.Equal(t, u.bodies[0], u.bodies[1])
 							require.GreaterOrEqual(t, u.at[1].Sub(u.at[0]), time.Second)
@@ -253,10 +250,10 @@ func TestIntelligenceProbeBufferedInterruptions(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					svc, claim, u, _ := recoveryRetryFixture(t)
 					claim.Config.Protocol = protocol
-					u.payloads = map[int]string{3: tc.wire}
+					u.payloads = map[int]string{1: tc.wire}
 					if tc.readErr != nil {
 						u.beforeReply = func(_ context.Context, n int, r *http.Response) error {
-							if n == 3 {
+							if n == 1 {
 								r.Body = io.NopCloser(io.MultiReader(r.Body, iotest.ErrReader(tc.readErr)))
 							}
 							return nil
@@ -264,11 +261,11 @@ func TestIntelligenceProbeBufferedInterruptions(t *testing.T) {
 					}
 					result := svc.runIntelligenceRecovery(context.Background(), claim, recoverySolScorer)
 					if tc.retry {
-						require.Len(t, u.ids, 4)
+						require.Len(t, u.ids, 2)
 						require.Equal(t, "normal", result.Status)
-						require.Equal(t, u.bodies[2], u.bodies[3])
+						require.Equal(t, u.bodies[0], u.bodies[1])
 					} else {
-						require.Len(t, u.ids, 3)
+						require.Len(t, u.ids, 1)
 						require.Equal(t, "error", result.Status)
 					}
 				})
@@ -296,7 +293,7 @@ func TestIntelligenceProbeGatewayTimeout(t *testing.T) {
 			return nil
 		}
 		r := svc.runIntelligenceRecovery(context.Background(), claim, recoverySolScorer)
-		require.Len(t, u.ids, 4)
+		require.Len(t, u.ids, 2)
 		require.Equal(t, "normal", r.Status)
 		require.Equal(t, u.bodies[0], u.bodies[1])
 		require.Less(t, u.at[1].Sub(u.at[0]), 10*time.Second)
@@ -310,7 +307,7 @@ func TestIntelligenceProbeExplicitOverload(t *testing.T) {
 			code  string
 			calls int
 		}{
-			{"server_is_overloaded", 4}, {"invalid_api_key", 1}, {"missing_required_parameter", 1}, {"content_policy_violation", 1},
+			{"server_is_overloaded", 2}, {"invalid_api_key", 1}, {"missing_required_parameter", 1}, {"content_policy_violation", 1},
 		} {
 			t.Run(fmt.Sprintf("%s/pass=%t", tc.code, passthrough), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
@@ -320,7 +317,7 @@ func TestIntelligenceProbeExplicitOverload(t *testing.T) {
 					u.failureBody = fmt.Sprintf(`{"error":{"code":%q,"message":"The service is temporarily unavailable. Please retry later."}}`, tc.code)
 					r := svc.runIntelligenceRecovery(context.Background(), claim, recoverySolScorer)
 					require.Len(t, u.ids, tc.calls)
-					require.Equal(t, tc.calls == 4, r.Status == "normal")
+					require.Equal(t, tc.calls == 2, r.Status == "normal")
 				})
 			})
 		}

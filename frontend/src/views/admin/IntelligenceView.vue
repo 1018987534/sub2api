@@ -119,8 +119,8 @@
                 <p class="mt-2 text-xs text-gray-500">只反映当前档位该题是否答对，不是模型身份认证或整体能力证明。门槛为 1 时一次答错即转备用。一次正常检测只需一次模型请求。</p>
               </template>
               <template v-else>
-                <p class="mt-2 text-sm">同一账号完成 3 道随机多语言数字题，使用同一参考库评分。需要三份可评分回答、参考库覆盖、闭集概率 ≥90% 且领先第二名 ≥20 个百分点。</p>
-                <p class="mt-2 text-xs text-gray-500">指纹不一致计为未通过。三题完整返回但无法评分，或固定账号最终采样失败，按原保护规则计数，客户监控显示无法判定；低置信或评分异常不计入降智。</p>
+                <p class="mt-2 text-sm">同一账号每轮只完成 1 道动态多语言数字题，收到一条回答后立即评分。按候选第一名与配置型号比较；单样本无校准置信概率，不使用原三样本概率门槛。</p>
+                <p class="mt-2 text-xs text-gray-500">候选第一名不符合预期型号计为未通过。回答无法评分或固定账号最终采样失败，按原保护规则计数，客户监控显示无法判定；参考库未覆盖或评分异常不计入降智。</p>
               </template>
               <p class="mt-2 text-xs text-amber-600">临时网络故障、短期限流和中断仅重试原题，整轮最多额外重试 10 次，保留原账号和并发名额。明确拒绝、参数错误或失去资格即停止。备用至少等待 20 分钟后，沿用原模型、档位、协议和 Key，以当前检测方式复测；未通过按 30 / 40 / 50 分钟退避。</p>
             </section>
@@ -157,9 +157,10 @@
         <section v-if="detail.fingerprint">
           <h3>指纹评分</h3>
           <p>{{ intelligenceReason(detail) }} · 参考库 {{ detail.fingerprint.built_at }}</p>
-          <p>闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p>
+          <p v-if="detail.fingerprint.sample_count === 1">单样本 · 按候选第一名判定 · 无校准置信概率</p>
+          <p v-else>闭集概率 {{ detail.fingerprint.analysis?.probability == null ? '不可用' : (detail.fingerprint.analysis.probability * 100).toFixed(1) + '%' }}（不是身份认证概率）</p>
           <p class="mt-2 text-xs text-gray-500">合并指纹类别只能判定类别一致，不能区分其中的具体型号。</p>
-          <DubiasPredictions class="my-3" :candidates="detail.fingerprint.analysis?.results" />
+          <DubiasPredictions class="my-3" :candidates="detail.fingerprint.analysis?.results" :ranking-only="detail.fingerprint.sample_count === 1" />
           <details v-for="(sample, index) in detail.fingerprint.samples" :key="index"><summary>采样 {{ index + 1 }}（要求 {{ sample.expected_count }} 个数字） · <span class="break-all">{{ accountLabel(sample) }}</span></summary><p class="sample-diagnostic mt-2">{{ sampleDiagnostic(detail.fingerprint, index) }}</p>
           <ol v-if="sample.retries?.length" class="mt-2 text-xs text-gray-500">
             <li v-for="(retry, i) in sample.retries" :key="i" class="break-all">第 {{ i + 1 }} 次请求{{ retryDiagnostic(retry) }}，等待 {{ (retry.delay_ms / 1000).toFixed(1) }} 秒后重试<span v-if="retry.request_id"> · {{ retry.request_id.startsWith('probe:') ? '本地追踪号' : '请求号' }} {{ retry.request_id }}</span></li>

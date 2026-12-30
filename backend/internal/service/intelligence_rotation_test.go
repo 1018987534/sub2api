@@ -109,7 +109,7 @@ func TestIntelligenceRotationBusyKeepsPlaceAndLocksThree(t *testing.T) {
 		}
 		require.EqualValues(t, 1, probe().AccountID)
 		require.EqualValues(t, 3, probe().AccountID)
-		require.Equal(t, []int64{2, 2, 2, 1, 1, 1, 3, 3, 3}, upstream.ids)
+		require.Equal(t, []int64{2, 1, 3}, upstream.ids)
 		require.Equal(t, []int64{2, 1, 3}, released)
 	})
 }

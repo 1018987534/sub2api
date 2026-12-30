@@ -119,7 +119,7 @@ func TestIntelligenceHTTPProtocolsAndRedaction(t *testing.T) {
 			require.Equal(t, "normal", record.Status)
 			require.NotContains(t, record.Answer, key)
 			require.Contains(t, record.Answer, "[REDACTED]")
-			require.EqualValues(t, 3, calls.Load())
+			require.EqualValues(t, 1, calls.Load())
 		})
 	}
 }
