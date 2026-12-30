@@ -222,22 +222,29 @@ def build_snapshot(db, now, tz, groups, enabled_since='', dropped=0, errors=0, a
     db.execute('CREATE TEMP TABLE allowed_groups(id INTEGER PRIMARY KEY)')
     db.executemany('INSERT OR IGNORE INTO allowed_groups VALUES(?)', ((int(g['id']),) for g in groups if g.get('platform', 'openai') == 'openai'))
     scope = "u.created_at>=? AND u.created_at<? AND u.group_id IN (SELECT id FROM allowed_groups)"
-    sql = '''WITH matches AS (
+    # An aggregate CTE joined directly to every usage row can become a nested
+    # scan in SQLite (60k usages x thousands of observations). Materialize its
+    # small result with an explicit primary key, so the final join always uses
+    # one indexed lookup per usage. This is only the private local cache.
+    db.execute('DROP TABLE IF EXISTS temp.output_quality_scores')
+    db.execute('''CREATE TEMP TABLE output_quality_scores(
+      usage_id INTEGER PRIMARY KEY,observed INTEGER,blank INTEGER,messages INTEGER,last_blank TEXT)''')
+    score_sql = '''WITH matches AS (
       SELECT o.event_id,min(u.id) AS usage_id FROM observations o JOIN usage u
        ON u.request_id=o.request_id AND u.api_key_id=o.api_key_id AND u.account_id=o.account_id AND u.group_id=o.group_id
        WHERE %s GROUP BY o.event_id HAVING count(u.id)=1
     ), messages AS (
       SELECT m.usage_id,count(DISTINCT j.value) AS messages FROM matches m
       JOIN observations o ON o.event_id=m.event_id JOIN json_each(o.blank_items) j GROUP BY m.usage_id
-    ), scores AS (
-      SELECT m.usage_id,max(o.observed) AS observed,max(o.blank_messages>0) AS blank,
+    ) SELECT m.usage_id,max(o.observed) AS observed,max(o.blank_messages>0) AS blank,
        coalesce(max(messages.messages),0) AS messages,max(CASE WHEN o.blank_messages>0 THEN o.at END) AS last_blank
        FROM matches m JOIN observations o ON o.event_id=m.event_id
-       LEFT JOIN messages ON messages.usage_id=m.usage_id GROUP BY m.usage_id
-    ) SELECT u.account_id,count(*) AS total_calls,coalesce(sum(s.observed),0) AS observed_calls,
+       LEFT JOIN messages ON messages.usage_id=m.usage_id GROUP BY m.usage_id''' % scope
+    db.execute('INSERT INTO output_quality_scores ' + score_sql, (lower, upper))
+    sql = '''SELECT u.account_id,count(*) AS total_calls,coalesce(sum(s.observed),0) AS observed_calls,
       coalesce(sum(s.blank),0) AS blank_calls,coalesce(sum(s.messages),0) AS blank_messages,max(s.last_blank) AS last_blank_at
-      FROM usage u LEFT JOIN scores s ON s.usage_id=u.id WHERE %s GROUP BY u.account_id''' % (scope, scope)
-    rows = [dict(r) for r in db.execute(sql, (lower, upper, lower, upper))]
+      FROM usage u LEFT JOIN output_quality_scores s ON s.usage_id=u.id WHERE %s GROUP BY u.account_id''' % scope
+    rows = [dict(r) for r in db.execute(sql, (lower, upper))]
     unmatched_sql = '''SELECT account_id,count(*) AS n FROM (
       SELECT o.account_id,o.api_key_id,o.group_id,o.request_id FROM observations o
       WHERE o.blank_messages>0 AND o.at>=? AND o.at<? AND o.group_id IN (SELECT id FROM allowed_groups)

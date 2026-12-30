@@ -106,6 +106,39 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(s['accounts'][0]['observed_calls'], 0)
         self.assertEqual(s['status'], 'partial')
 
+    def test_daily_volume_and_new_account_fit_bounded_sqlite_work(self):
+        # A production-sized cache must not scan all observations once for each
+        # usage row. Count SQLite VM work instead of relying on machine timing.
+        at = a.iso(self.now - timedelta(minutes=1))
+        self.db.executemany('INSERT INTO usage VALUES(?,?,?,?,?,?,?)',
+            ((uid, 'client:r' + str(uid), 3, 12, 5, 'gpt-test', at)
+             for uid in range(1, 60001)))
+        for uid in range(1, 2001):
+            a.add_record(self.db, self.record(eid='e' + str(uid), rid='r' + str(uid),
+                blank=int(uid == 1)), self.now)
+        # A newly added account with its first real usage must join the next
+        # snapshot, even when the existing account already has a busy day.
+        self.usage(60001, account=13)
+        a.add_record(self.db, self.record(eid='new', rid='r60001', account=13), self.now)
+        callbacks = 0
+
+        def bounded_work():
+            nonlocal callbacks
+            callbacks += 1
+            return int(callbacks > 10000)
+
+        self.db.set_progress_handler(bounded_work, 1000)
+        try:
+            s = self.snapshot()
+        finally:
+            self.db.set_progress_handler(None, 0)
+        self.assertEqual((s['total_calls'], s['observed_calls'], s['blank_calls']),
+                         (60001, 2001, 1))
+        new = next(row for row in s['accounts'] if row['account_id'] == 13)
+        self.assertEqual((new['total_calls'], new['observed_calls'], new['blank_calls']),
+                         (1, 1, 0))
+        self.assertLessEqual(callbacks, 10000)
+
     def test_midnight_uses_application_timezone(self):
         midnight = datetime(2026, 12, 29, 16, 0, tzinfo=timezone.utc)
         self.usage(1, at=midnight - timedelta(microseconds=1))
