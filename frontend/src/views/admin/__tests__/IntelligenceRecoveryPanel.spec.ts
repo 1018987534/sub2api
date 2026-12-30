@@ -13,6 +13,8 @@ describe('account recovery admin history', () => {
  it('shows account identity, result, recovery action, source and next scheduled test', async () => {
   const wrapper = mount(IntelligenceRecoveryPanel); await flushPromises()
   for (const text of ['paused-account', '已恢复调度', '013不降智', 'probe-model', 'queued-account', '等待重试', '40 分钟']) expect(wrapper.text()).toContain(text)
+  expect(wrapper.text()).toContain('指纹单样本候选第一名符合预期，无校准置信概率')
+  expect(wrapper.text()).not.toContain('指纹三题')
   expect(wrapper.text()).not.toMatch(/12459|12464/)
   expect(wrapper.findAll('table')).toHaveLength(2); wrapper.unmount()
  })
