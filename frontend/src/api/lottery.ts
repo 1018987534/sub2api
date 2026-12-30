@@ -124,7 +124,27 @@ export interface GoodStudentRewardUser {
   last_recharge_at: string
 }
 
+export type GoodStudentRewardStatus = 'pending' | 'claimed' | 'credited'
+
+export interface GoodStudentRewardRecord {
+  request_id: string
+  user_id: number
+  email: string
+  username: string
+  amount: number
+  status: GoodStudentRewardStatus
+  created_at: string
+  claimed_at: string | null
+  credited_at: string | null
+  created_by: number
+  creator_email: string
+}
+
 export const lotteryAPI = {
+  async getRewardRecords(params: { status?: GoodStudentRewardStatus | ''; search?: string; page?: number; page_size?: number }) {
+    const { data } = await apiClient.get<BasePaginationResponse<GoodStudentRewardRecord>>('/admin/lottery/rewards', { params })
+    return data
+  },
   async getRewardUsers(params: { start_at: string; end_at: string; search?: string; page?: number; page_size?: number }) {
     const { data } = await apiClient.get<BasePaginationResponse<GoodStudentRewardUser>>('/admin/lottery/reward-users', { params })
     return data

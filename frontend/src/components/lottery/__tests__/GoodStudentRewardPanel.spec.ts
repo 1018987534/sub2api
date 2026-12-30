@@ -101,6 +101,7 @@ describe('GoodStudentRewardPanel', () => {
     await view.get('[data-testid=confirm-rewards]').trigger('click')
     await flushPromises()
     expect(api.awardGoodStudents).toHaveBeenCalledWith({ request_id: '00000000-0000-4000-8000-000000000001', user_ids: [2, 3], amount: 7.25 })
+    expect(view.emitted('sent')).toHaveLength(1)
     expect(view.get('[role=status]').text()).toBe('admin.lottery.rewardSent')
     expect(view.findAll('tbody input[type=checkbox]').every(input => !(input.element as HTMLInputElement).checked)).toBe(true)
     expect(sendButton(view).attributes('disabled')).toBeDefined()

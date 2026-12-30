@@ -8,7 +8,8 @@
 
       <div v-if="loading" class="card flex justify-center py-16"><div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-500 border-t-transparent"></div></div>
       <template v-else>
-        <GoodStudentRewardPanel />
+        <GoodStudentRewardPanel @sent="rewardHistoryVersion++" />
+        <GoodStudentRewardHistory :refresh-key="rewardHistoryVersion" />
         <form class="space-y-6" @submit.prevent="save">
           <section class="card p-5 sm:p-6">
             <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.lottery.enabled') }}</h2><p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('admin.lottery.enabledHint') }}</p></div><label class="inline-flex cursor-pointer items-center gap-3"><input v-model="form.enabled" type="checkbox" class="h-5 w-5 rounded border-gray-300 text-primary-600 focus:ring-primary-500" /><span class="text-sm font-medium text-gray-700 dark:text-gray-200">{{ form.enabled ? t('common.enabled') : t('common.disabled') }}</span></label></div>
@@ -81,6 +82,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import LotteryParticipantsDialog from '@/components/lottery/LotteryParticipantsDialog.vue'
 import GoodStudentRewardPanel from '@/components/lottery/GoodStudentRewardPanel.vue'
+import GoodStudentRewardHistory from '@/components/lottery/GoodStudentRewardHistory.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import lotteryAPI, { type LotteryConfig, type LotteryRound } from '@/api/lottery'
 import { useAppStore } from '@/stores/app'
@@ -89,6 +91,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 const { t } = useI18n()
 const appStore = useAppStore()
 const loading = ref(true)
+const rewardHistoryVersion = ref(0)
 const saving = ref(false)
 const starting = ref(false)
 const drawingId = ref<number | null>(null)

@@ -10,6 +10,29 @@ import (
 	"testing"
 )
 
+func TestLotteryRewardRecordsRejectUnauthenticatedAndInvalidFilters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewLotteryHandler(&service.LotteryService{}, nil)
+	for _, tc := range []struct {
+		query         string
+		authenticated bool
+		code          int
+	}{
+		{"", false, 401},
+		{"?status=all", true, 400},
+		{"?search=" + strings.Repeat("x", 201), true, 400},
+	} {
+		record := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(record)
+		c.Request = httptest.NewRequest("GET", "/api/v1/admin/lottery/rewards"+tc.query, nil)
+		if tc.authenticated {
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1})
+		}
+		handler.AdminRewardRecords(c)
+		require.Equal(t, tc.code, record.Code)
+	}
+}
+
 func TestLotteryRewardRangeAndClaimRejectInvalidRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler := NewLotteryHandler(&service.LotteryService{}, nil)

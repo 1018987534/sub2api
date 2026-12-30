@@ -66,6 +66,7 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
+const emit = defineEmits<{ sent: [] }>()
 const appStore = useAppStore()
 const query = ref('')
 const range = ref('7')
@@ -149,6 +150,7 @@ async function send(): Promise<void> {
     selected.value = []
     amount.value = ''
     request = null
+    emit('sent')
     window.dispatchEvent(new Event('lottery-availability-changed'))
     appStore.showSuccess(t('admin.lottery.rewardSent', { count: lastResult.value.awarded_count, total: lastResult.value.total_amount.toFixed(2) }))
   } catch (error) { appStore.showError(extractApiErrorMessage(error, t('admin.lottery.rewardFailed'))) }

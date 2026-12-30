@@ -5,6 +5,12 @@ import lotteryAPI from '@/api/lottery'
 
 describe('lottery login captcha API', () => {
   beforeEach(() => post.mockReset().mockResolvedValue({ data: { round_id: 3 } }))
+  it('loads recipient and claim filters only from the admin rewards endpoint', async () => {
+    const params = { status: 'claimed' as const, search: 'student', page: 2, page_size: 20 }
+    get.mockResolvedValue({ data: { items: [], total: 0 } })
+    expect(await lotteryAPI.getRewardRecords(params)).toEqual({ items: [], total: 0 })
+    expect(get).toHaveBeenCalledWith('/admin/lottery/rewards', { params })
+  })
   it('sends timezone-qualified ranking filters and pagination to the admin endpoint', async () => {
     const params = { start_at: '2026-12-22T00:00:00+08:00', end_at: '2026-12-29T00:00:00+08:00', search: '2', page: 2, page_size: 20 }
     get.mockResolvedValue({ data: { items: [], total: 0 } })
