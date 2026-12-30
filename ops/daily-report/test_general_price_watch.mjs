@@ -1,9 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {generalPriceWatch,attachQuotes} from './watch_quotes.mjs';
+import {generalPriceWatch,generalPreferenceInventory,attachQuotes} from './watch_quotes.mjs';
 const base={found:true,input_price:4e-6,output_price:20e-6,cache_read_price:.2e-6,cache_write_price:4e-6};
 const card=(model='m',extra={})=>({models:[model],billing_mode:'token',input_price:2e-6,output_price:10e-6,...extra});
 const group=(cards=[card()],extra={})=>({id:118,name:'企业',status:'active',model_pricing:cards,...extra});
+test('full governance inventory includes disabled targets and null cards but no secrets',()=>{
+ const groups=[group([card()],{status:'disabled',credentials:{api_key:'must-not-export'}})];
+ const channels=[{id:2,name:'channel',group_ids:[118],status:'disabled',base_url:'must-not-export',
+  model_pricing:[{models:['null-model'],input_price:null,credentials:'must-not-export'}]}];
+ const r=generalPreferenceInventory(groups,channels,()=>base,()=>true);
+ assert.equal(r.groups_count,1);assert.equal(r.channels_count,1);assert.equal(r.cards.length,2);
+ assert.equal(r.cards[1].models[0].model,'null-model');
+ assert.equal(r.cards[0].models[0].general_exact_model,true);
+ assert.ok(!JSON.stringify(r).includes('must-not-export'));
+});
+test('general lookup failure keeps every exact model result without zero substitution',()=>{
+ const r=generalPreferenceInventory([group([card('a'),card('b')])],[],()=>{throw new Error('private-error');});
+ assert.equal(r.cards.length,2);assert.equal(r.gaps.length,2);
+ assert.equal(r.cards[0].models[0].general_token_rates.input,null);
+ assert.equal(r.cards[1].models[0].model,'b');assert.ok(!JSON.stringify(r).includes('private-error'));
+});
+test('found token fallback does not establish exact general SKU identity',()=>{
+ const r=generalPreferenceInventory([group()],[],()=>base);
+ assert.equal(r.cards[0].models[0].general_found,true);
+ assert.equal(r.cards[0].models[0].general_exact_model,false);
+});
+test('exact catalogue identity failure preserves known current base prices',()=>{
+ const r=generalPreferenceInventory([group()],[],()=>base,()=>{throw new Error('private-error');});
+ assert.equal(r.cards[0].models[0].general_token_rates.input,'4');
+ assert.equal(r.cards[0].models[0].general_exact_model,false);assert.equal(r.gaps.length,1);
+});
 test('all four lower override components are high attention without any usage',()=>{
  const r=generalPriceWatch([group([card('m',{cache_read_price:.1e-6,cache_write_price:0})])],[],()=>base);
  assert.equal(r.high_attention_count,1);assert.equal(r.alerts[0].config_rows,1);
