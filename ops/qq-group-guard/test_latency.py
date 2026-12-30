@@ -33,7 +33,7 @@ class FastEvidenceTests(unittest.TestCase):
                     detector._evaluate_one.assert_not_called()
 
     def test_questions_links_prices_and_negations_keep_semantic_review(self):
-        for text in ('这个模型20元包月吗？', '开源项目 https://github.com/a/b',
+        for text in ('这个模型20元包月吗？', '开源项目如何安装？',
                      '扫码查看系统错误日志', '有人发广告，请管理员处理。',
                      '请问低价代充20元包月靠谱吗？', '出售账号20元吗？',
                      '本群不提供裸聊服务。', '禁止低价代充，加我微信下单这种广告。',

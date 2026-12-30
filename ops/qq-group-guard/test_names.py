@@ -48,7 +48,9 @@ class NameEvidenceTests(unittest.TestCase):
         event = {'user_id': 7, 'group_name': RECRUITMENT, 'sender': {'card': '普通昵称'},
                  'message': [{'type': 'node', 'data': {'nickname': MODEL_OFFER, 'content': []}}]}
         self.assertEqual(['普通昵称'], Service.text_media(event)['member_names'])
-        self.assertIsNone(quick_decision(Service.text_media(event)))
+        # Forwarded authors are still not sender names, but forwarding itself
+        # is now covered by the owner's external-share hard rule.
+        self.assertEqual('external_share_card', quick_decision(Service.text_media(event))['reason'])
 
     def test_malformed_and_overlong_names_fail_closed_without_truncation(self):
         for name in ('a' * 257, 123):

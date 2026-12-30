@@ -7,6 +7,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+from sharing import share_types
 
 MEDIA_SUFFIXES = ('qpic.cn', 'qq.com', 'qq.com.cn', 'gtimg.cn', 'gtimg.com')
 MAX_DOWNLOAD = 8 * 1024 * 1024
@@ -115,6 +116,7 @@ class MediaInspector:
         texts, images, unsupported = collect_segments(event.get('message', []))
         joined_text = '\n'.join(texts)
         result = {'text': joined_text[:8000], 'ocr': '', 'qr': [], 'images': [],
+                  'share_types': share_types(event.get('message', [])),
                   'incomplete': unsupported or len(images) > 8 or len(joined_text) > 8000,
                   'reply': any(s.get('type') == 'reply' for s in event.get('message', [])), 'image_count': len(images)}
         ocr = []

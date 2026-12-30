@@ -13,6 +13,7 @@ from core import Moderator, Store, PRIVILEGED
 from cleanup import Cleanup
 from classifier import Detector, quick_decision, block_uncertain
 from media import collect_segments
+from sharing import SHARE_TYPES, share_types
 
 
 def log(kind, **values):
@@ -88,13 +89,15 @@ class Service:
                     continue
                 if name.strip() and name not in names:
                     names.append(name)
-        return {'text': '\n'.join(texts)[:8000], 'member_names': names, 'incomplete_names': incomplete}
+        return {'text': '\n'.join(texts)[:8000], 'member_names': names, 'incomplete_names': incomplete,
+                'share_types': share_types(event.get('message', []))}
 
     def inspect_event(self, event, member):
         identity = self.text_media(event, member)
-        names = {key: identity[key] for key in ('member_names', 'incomplete_names')}
+        names = {key: identity[key] for key in ('member_names', 'incomplete_names', 'share_types')}
         with self.media_lock:
-            media = self.media.inspect(event, on_progress=lambda part: quick_decision({**part, **names}))
+            media = self.media.inspect(event, on_progress=lambda part: quick_decision(
+                {**part, **names}, self.config.get('self_domains', ())))
         return {**media, **names}
 
     def preflight(self):
@@ -127,7 +130,7 @@ class Service:
             return
         if event.get('post_type') == 'message' and event.get('message_type') == 'group':
             self.cleanup.index(event)
-        fast = bool(quick_decision(self.text_media(event)))
+        fast = bool(quick_decision(self.text_media(event), self.config.get('self_domains', ())))
         self.store.put(event, self.group, self.self_id, fast=fast)
 
     def listen(self):
@@ -165,7 +168,7 @@ class Service:
         started = time.monotonic()
         timing = {'queue_ms': max(0, time.time_ns() // 1_000_000 -
                                  event.get('_guard_received_ms', time.time_ns() // 1_000_000))}
-        immediate = quick_decision(self.text_media(event))
+        immediate = quick_decision(self.text_media(event), self.config.get('self_domains', ()))
         if (immediate and self.config.get('mode') == 'enforce'
                 and int(event['time']) >= int(self.config.get('policy_effective_at', 0))
                 and int(event['time']) >= self.store.activated_at
@@ -185,7 +188,7 @@ class Service:
             return 'stale'
         if int(event['time']) < int(self.config.get('policy_effective_at', 0)):
             return 'before_policy_change'
-        decision = quick_decision(self.text_media(event, member))
+        decision = quick_decision(self.text_media(event, member), self.config.get('self_domains', ()))
         if decision:
             return self.complete(event, decision, started, timing)
         media_started = time.monotonic()
@@ -195,7 +198,7 @@ class Service:
             return self.complete(event, block_uncertain('media_analysis_failed',
                                  error_type=type(error).__name__), started, timing)
         timing['media_ms'] = round((time.monotonic() - media_started) * 1000)
-        decision = media.pop('_quick_decision', None) or quick_decision(media)
+        decision = media.pop('_quick_decision', None) or quick_decision(media, self.config.get('self_domains', ()))
         if decision:
             return self.complete(event, decision, started, timing)
         if defer:
@@ -334,7 +337,9 @@ class Service:
 
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
-                'policy': 'fail-closed-names-content-recall-permanent-v4',
+                'policy': 'external-shares-names-content-recall-permanent-v5',
+                'external_share_action': 'recall_and_permanent_mute_without_model',
+                'external_share_types': sorted(SHARE_TYPES),
                 'member_name_audit': ['sender.card', 'sender.nickname', 'member.card', 'member.nickname'],
                 'uncertain_content_action': 'recall_and_permanent_mute',
                 'confidence': self.config.get('confidence', 0.55),
