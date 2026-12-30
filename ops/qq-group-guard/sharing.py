@@ -11,11 +11,11 @@ SCHEME = re.compile(r'(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,24}://', re.I)
 # Bare links need no scheme, including common shorteners. Do not mistake
 # ordinary source filenames (service.py, app.vue) or decimal prices for links.
 BARE_LINK = re.compile(
-    r'(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+'
+    r'(?<![a-z0-9_.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+'
     r'(?:com|cn|net|org|io|ai|xyz|top|cc|vip|shop|dev|app|me|link|site|online|'
     r'info|co|edu|gov|cloud|tech|fun|icu|lol|one|live|tv|run|ws|de|ru|us|uk|'
     r'pro|club|wiki|moe|biz|store|space|work|win|click|pw|mobi|zip|mov|'
-    r'xn--[a-z0-9-]+)(?![\w.-])', re.I)
+    r'xn--[a-z0-9-]+)(?![a-z0-9_.-])', re.I)
 TOKEN = re.compile(r'[^\s<>"{}，。！？；（）【】《》]+')
 MINIAPP = re.compile(r'#?小程序://[^\s]+')
 CQ_SHARE = re.compile(r'\[CQ:(' + '|'.join(sorted(SHARE_TYPES)) + r')(?:,|\])', re.I)

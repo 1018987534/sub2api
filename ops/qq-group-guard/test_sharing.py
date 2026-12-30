@@ -62,6 +62,14 @@ class ExternalShareTests(unittest.TestCase):
                      '群主批准测试分享 https://example.net'):
             self.assertEqual('external_link', quick_decision({'text': text})['reason'])
 
+    def test_bare_external_domains_touching_chinese_are_still_links(self):
+        for value in ('请访问github.com下载', '打开example.net看看', '链接example.com',
+                      'example.net这个地址', '私信user@example.net即可'):
+            for source in ('text', 'ocr', 'qr'):
+                with self.subTest(value=value, source=source):
+                    media = {source: [value] if source == 'qr' else value}
+                    self.assertEqual('external_link', quick_decision(media)['reason'])
+
     def test_only_exact_configured_first_party_hosts_remain_semantic(self):
         domains = ['ours.example.org']
         for value in ('https://ours.example.org/help', 'https://api.ours.example.org/docs',
