@@ -16,6 +16,7 @@ import sys
 import tempfile
 import uuid
 import audit_scope
+import general_preference
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -998,6 +999,10 @@ def execute(args):
         atomic_json(price_output/'followthrough-evidence.json',proof)
         pricing_brief=brief.build(diagnostic,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
         preference_path = price_output / 'general-preference-review.json'
+        if watch.get('general_preference_inventory'):
+            preference = general_preference.build(watch['general_preference_inventory'], diagnostic,
+                updated_bills or bills, proof)
+            atomic_json(preference_path, preference)
         if preference_path.is_file():
             preference = daily.load(preference_path)
             if preference.get('historical_window') == quality_window:

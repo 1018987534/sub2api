@@ -63,6 +63,34 @@ export function generalPriceWatch(groups,channels,getBase,{maxModels=1000}={}){
   note:'本站配置价低于本站通用价即高关注，只提醒不自动改价；与历史00—20核账分开，非实测缓存价或已确认亏损。',
   total_configurations:results.length,high_attention_count:alerts.length,unverified_count:unverified.length,alerts,unverified,results};
 }
+// Full inventory includes inactive targets and null catalogue cards. Export only
+// price fields, never channel credentials, account payloads or routing settings.
+export function generalPreferenceInventory(groups,channels,getBase,identify=()=>false){
+ const allowed=['id','platform','models','billing_mode',...Object.values(fields),
+  'cache_write_1h_price','cache_write_12h_price','image_input_price','image_output_price',
+  'per_request_price','fast_multiplier','flex_multiplier','ultrafast_multiplier',
+  'reasoning_effort_multipliers','intervals','time_pricing'];
+ const cards=[],gaps=[];
+ for(const [target,items] of [['group',groups],['channel',channels]])for(const item of items){
+  for(const [slot,raw] of (item.model_pricing??[]).entries()){
+   const card=Object.fromEntries(allowed.filter(k=>Object.hasOwn(raw,k)).map(k=>[k,raw[k]]));
+   const models=(card.models??[]).map(model=>{
+    let quote;
+    try{quote=getBase(model);
+    }catch(e){const reason=safe(e);gaps.push({target,target_id:item.id,model,reason});
+     return {model,general_token_rates:cardRates({}),general_found:false,general_exact_model:false,reason};}
+    const result={model,general_token_rates:cardRates(quote),general_found:quote?.found===true,general_exact_model:false};
+    try{result.general_exact_model=quote?.found===true&&identify(model,card.platform??item.platform)===true;
+    }catch(e){result.reason=safe(e);gaps.push({target,target_id:item.id,model,reason:result.reason});}
+    return result;
+   });
+   cards.push({target,target_id:item.id,target_name:item.name??String(item.id),target_status:item.status??null,
+    group_ids:target==='group'?[item.id]:(item.group_ids??[]),slot,card,models});
+  }
+ }
+ return {version:1,checked_at:new Date().toISOString(),status:gaps.length?'collected_with_gaps':'collected',
+  groups_count:groups.length,channels_count:channels.length,cards,gaps};
+}
 export async function context(vault,call=http){
  const origin='https://xiaohondou.com';let secret;
  await vault.withVault(async json=>{const item=json('Read exact production administrator API credential',['get','item','a65d87d9-7377-4924-8412-6f7ac9cc1e2a']);
@@ -79,6 +107,15 @@ export async function context(vault,call=http){
  }
  const cache=new Map(),catalogues=new Map();
  const getBase=model=>{if(!cache.has(model))cache.set(model,read('/channels/model-pricing?model='+encodeURIComponent(model)));return cache.get(model);};
+ const identify=(model,platform)=>{
+  if(!platform||platform==='composite')return false;
+  if(!catalogues.has(platform)){
+   const data=read('/channels/pricing/sync-models?platform='+encodeURIComponent(platform));
+   if(!Array.isArray(data.models))throw new SafeError('IDENTIFIED_PRICE_CATALOGUE_UNAVAILABLE');
+   catalogues.set(platform,new Set(data.models));
+  }
+  return catalogues.get(platform).has(model);
+ };
  const quoteModel=(row,model,{identify=false}={})=>{
   const ids=new Set((row.local_accounts??[]).flatMap(a=>accounts.find(x=>x.id===a)?.group_ids??[]));
   if(!ids.size)return [{status:'unverified',reason:'NO_CURRENT_LOCAL_GROUP_BINDING'}];
@@ -103,7 +140,9 @@ export async function context(vault,call=http){
    return {...q,pricing_identified:true};
   });
  };
- return {generalWatch:()=>generalPriceWatch(groups,channels,getBase),quote:row=>quoteModel(row,row.model),quoteModel};
+ return {generalWatch:()=>generalPriceWatch(groups,channels,getBase),
+  preferenceInventory:()=>generalPreferenceInventory(groups,channels,getBase,identify),
+  quote:row=>quoteModel(row,row.model),quoteModel};
 }
 const names=values=>[...new Set(values.filter(v=>typeof v==='string'&&v.trim()).map(v=>v.trim()))];
 export function modelChainEvidence(row){
@@ -181,6 +220,7 @@ export function compareQuotes(row){
 export async function attachQuotes(out,vault,call=http){
  let local;try{local=await context(vault,call);}catch(e){out.gaps.push({supplier:'本站',reason:safe(e)});out.general_price_watch={checked_at:new Date().toISOString(),status:'unavailable',reason:safe(e),alerts:[],unverified:[]};return null;}
  out.general_price_watch=local.generalWatch();
+ out.general_preference_inventory=local.preferenceInventory();
  return row=>{try{
   delete row.effective_quotes;delete row.effective_billing_model;delete row.response_model_evidence;
   row.local_quotes=local.quote(row);row.model_quotes=[];
