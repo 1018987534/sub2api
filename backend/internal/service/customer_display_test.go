@@ -114,6 +114,9 @@ func TestCustomerGatewayErrorWriters(t *testing.T) {
 	require.Equal(t, "max_tokens must be positive", CustomerFacingErrorMessage("max_tokens must be positive"))
 	require.Equal(t, "rate_limit_error", CustomerFacingErrorType("rate_limit_error"))
 	require.Equal(t, "invalid_parameter", CustomerFacingErrorCode("invalid_parameter"))
+	for _, value := range []string{"[code=upstream_error] request failed", "UPSTREAM_REJECTED", "upstream-service unavailable"} {
+		require.Equal(t, "The service could not complete this request. Please try again later.", CustomerFacingErrorMessage(value))
+	}
 }
 
 func TestCustomerAnthropicErrorCodePreservesPublicCodeAndOmitsSource(t *testing.T) {

@@ -5333,7 +5333,11 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 		}
 		if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
 			intendedStatus, message = credentialFailoverClientResponse(failoverErr)
-			errorType = "api_error"
+			if failoverErr.Reason == service.OpenAIUpstreamAccessStateReason {
+				errorType = "upstream_error"
+			} else {
+				errorType = "api_error"
+			}
 			closeStatus = coderws.StatusTryAgainLater
 		} else {
 			switch failoverErr.StatusCode {

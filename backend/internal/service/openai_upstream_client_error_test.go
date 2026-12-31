@@ -78,13 +78,14 @@ func TestHandleAnthropicErrorResponse_PublicBadRequestCode(t *testing.T) {
 			_, err := svc.handleAnthropicErrorResponse(resp, c, account, "test-model")
 			require.Error(t, err)
 			require.Equal(t, http.StatusBadRequest, rec.Code)
-			want := gin.H{"type": "invalid_request_error", "message": message}
+			want := gin.H{"type": "invalid_request_error", "message": CustomerFacingErrorMessage(message)}
 			if tc.want != "" {
-				want["code"] = tc.want
+				want["code"] = CustomerFacingErrorCode(tc.want)
 			}
 			var result gin.H
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
 			require.Equal(t, gin.H{"type": "error", "error": map[string]any(want)}, result)
+			require.NotContains(t, rec.Body.String(), "upstream")
 		})
 	}
 }
@@ -103,7 +104,7 @@ func TestHandleAnthropicErrorResponse_BadRequestRuleStillWins(t *testing.T) {
 	_, err := svc.handleAnthropicErrorResponse(resp, c, newOpenAIUpstreamErrorTestAccount())
 	require.Error(t, err)
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-	require.JSONEq(t, `{"type":"error","error":{"type":"upstream_error","message":"Try a different input"}}`, rec.Body.String())
+	require.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"Try a different input"}}`, rec.Body.String())
 }
 
 func TestHandleAnthropicErrorResponse_CodeScope(t *testing.T) {
