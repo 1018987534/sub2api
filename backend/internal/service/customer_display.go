@@ -14,7 +14,7 @@ func hasInternalSourceText(text string) bool { return internalSourceText.MatchSt
 // CustomerFacingErrorMessage is applied only at error response writers. Internal
 // matching, account protection, billing and diagnostic records retain the source.
 func CustomerFacingErrorMessage(message string) string {
-	if hasInternalSourceText(message) {
+	if hasInternalSourceText(message) || strings.Contains(strings.ToLower(message), "upstream") {
 		return "The service could not complete this request. Please try again later."
 	}
 	return message

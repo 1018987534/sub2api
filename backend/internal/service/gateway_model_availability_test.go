@@ -314,3 +314,39 @@ func TestDiagnoseModelAvailability_RetryAfterHint(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnoseModelAvailability_OpenAIPersistedCooldownResolvesLive(t *testing.T) {
+	groupID := int64(45)
+	for _, tc := range []struct {
+		name      string
+		cooldowns []time.Duration
+		want      int
+	}{
+		{"all persisted cooldowns pick earliest", []time.Duration{10 * time.Second, 45 * time.Second}, 10},
+		{"uncooled supporting account omits retry after", []time.Duration{10 * time.Second, 0}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &countingModelAvailabilityRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{}}}
+			for i, d := range tc.cooldowns {
+				repo.accounts = append(repo.accounts, retryAfterTestAccount(int64(i+1), PlatformOpenAI, groupID, d))
+			}
+			svc := &OpenAIGatewayService{accountRepo: repo, cfg: testConfig(), schedulerSnapshot: &SchedulerSnapshotService{}}
+			for range 2 {
+				diag := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "claude-opus-4-8", PlatformOpenAI)
+				require.True(t, diag.HasAccountsInPool)
+				require.True(t, diag.HasModelSupport)
+				require.InDelta(t, tc.want, diag.RetryAfterSeconds, 1)
+			}
+			require.Equal(t, int64(1), repo.calls.Load())
+		})
+	}
+	now := time.Now()
+	snapshot := modelAvailabilityDiagnosisSnapshot{
+		diagnosis:          ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true},
+		liveCooldowns:      true,
+		supportingAccounts: []cachedModelAvailabilityAccountCooldown{{accountID: 1, persistedUntil: now.Add(time.Minute)}},
+	}
+	require.Equal(t, 60, snapshot.resolve(now, 600, nil).RetryAfterSeconds)
+	require.Equal(t, 30, snapshot.resolve(now.Add(30*time.Second), 600, nil).RetryAfterSeconds)
+	require.Zero(t, snapshot.resolve(now.Add(time.Minute), 600, nil).RetryAfterSeconds)
+}

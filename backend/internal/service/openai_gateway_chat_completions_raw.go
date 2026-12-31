@@ -350,6 +350,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	startTime time.Time,
 	requestBodyLen int,
 ) (*OpenAIForwardResult, error) {
+	quality := s.beginOutputQuality(c, account, originalModel, resp.Header.Get("x-request-id"))
+	defer quality.Finish()
+
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -419,6 +422,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
 			terminal.ObserveDataLine(trimmedPayload)
+			quality.ObserveChat(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
 				if !clientOutputStarted && !clientDisconnected && strings.Contains(payload, `"error"`) {
 					earlyFailure = s.preoutputJSONFailure(c, account, resp, []byte(payload), false)
@@ -631,6 +635,9 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	serviceTier *string,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
+	quality := s.beginOutputQuality(c, account, originalModel, resp.Header.Get("x-request-id"))
+	defer quality.Finish()
+
 	requestID := resp.Header.Get("x-request-id")
 
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
@@ -655,6 +662,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 			return nil, failure
 		}
 	}
+	quality.ObserveJSON(respBody)
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
 	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, requestID)
 

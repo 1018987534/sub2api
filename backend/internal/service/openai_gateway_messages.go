@@ -668,7 +668,7 @@ func (s *OpenAIGatewayService) handleAnthropicErrorResponse(
 	account *Account,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
-	return s.handleCompatErrorResponse(resp, c, account, writeAnthropicError, requestedModel...)
+	return s.handleCompatErrorResponseWithCode(resp, c, account, writeAnthropicError, writeAnthropicErrorWithCode, requestedModel...)
 }
 
 // handleAnthropicBufferedStreamingResponse reads all Responses SSE events from
@@ -942,6 +942,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 	logPrefix string,
 	requestID string,
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, *openAIImageOutputCounter, error) {
+	quality := s.beginOutputQuality(c, account, "", requestID)
+	defer quality.Finish()
+
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
@@ -1044,6 +1047,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 					outputSlots.Observe([]byte(payload))
 					var event apicompat.ResponsesStreamEvent
 					if err := json.Unmarshal([]byte(payload), &event); err == nil {
+						quality.ObserveString(payload, event.Type)
 						if probe != nil {
 							probe.observe(event.Type, []byte(payload), resp.Header)
 						}
@@ -1101,6 +1105,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 				)
 				continue
 			}
+			quality.ObserveString(payload, event.Type)
 			if probe != nil {
 				probe.observe(event.Type, []byte(payload), resp.Header)
 			}
@@ -1149,6 +1154,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	upstreamModel string,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
+	quality := s.beginOutputQuality(c, account, originalModel, resp.Header.Get("x-request-id"))
+	defer quality.Finish()
+
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
@@ -1263,6 +1271,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			)
 			return false
 		}
+		quality.ObserveString(payload, event.Type)
 		observer.ObserveOpenAI([]byte(payload), event.Type)
 		imageCounter.AddSSEData([]byte(payload))
 		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
@@ -1646,9 +1655,13 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 // body would be unreadable to the client's SSE parser, so the error is written
 // as an SSE error event instead.
 func writeAnthropicError(c *gin.Context, statusCode int, errType, message string) {
+	writeAnthropicErrorWithCode(c, statusCode, errType, message, "")
+}
+
+func writeAnthropicErrorWithCode(c *gin.Context, statusCode int, errType, message, code string) {
 	message = CustomerFacingErrorMessage(message)
 	errType = CustomerFacingErrorType(errType)
-
+	code = CustomerFacingErrorCode(code)
 	MarkResponseCommitted(c)
 	if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
 		if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(errType, message)); err == nil {
@@ -1656,13 +1669,11 @@ func writeAnthropicError(c *gin.Context, statusCode int, errType, message string
 		}
 		return
 	}
-	c.JSON(statusCode, gin.H{
-		"type": "error",
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
+	detail := gin.H{"type": errType, "message": message}
+	if code != "" {
+		detail["code"] = code
+	}
+	c.JSON(statusCode, gin.H{"type": "error", "error": detail})
 }
 
 // buildAnthropicStreamErrorSSE builds one Anthropic SSE `error` event so a

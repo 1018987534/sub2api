@@ -1062,7 +1062,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				return nil, errOpenAIWSSessionPreempted
 			}
 			canonicalModel := canonicalOpenAIAccountSchedulingModel(account, ingressSessionOriginalModel)
-			s.handleOpenAIWSDialTransientFailure(ctx, account, canonicalModel, acquireErr)
 			dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := summarizeOpenAIWSDialError(acquireErr)
 			logOpenAIWSModeInfo(
 				"ingress_ws_upstream_acquire_fail account_id=%d turn=%d reason=%s dial_status=%d dial_class=%s dial_close_status=%s dial_close_reason=%s dial_resp_server=%s dial_resp_via=%s dial_resp_cf_ray=%s dial_resp_x_request_id=%s cause=%s preferred_conn_id=%s force_preferred_conn=%v ws_host=%s ws_path=%s proxy_enabled=%v",
@@ -1084,41 +1083,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				wsPath,
 				account.ProxyID != nil && account.Proxy != nil,
 			)
-			var dialErr *openAIWSDialError
-			if errors.As(acquireErr, &dialErr) && dialErr != nil && dialErr.StatusCode == http.StatusTooManyRequests {
-				s.persistOpenAIWSRateLimitSignal(ctx, account, dialErr.ResponseHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(acquireErr.Error()), canonicalModel)
-				return nil, s.newOpenAIWSRateLimitFailoverError(account, dialErr.ResponseHeaders, nil, acquireErr.Error())
-			}
-			if errors.Is(acquireErr, errOpenAIWSPreferredConnUnavailable) {
-				return nil, NewOpenAIWSClientCloseError(
-					coderws.StatusPolicyViolation,
-					"upstream continuation connection is unavailable; please restart the conversation",
-					acquireErr,
-				)
-			}
-			if errors.Is(acquireErr, context.DeadlineExceeded) || errors.Is(acquireErr, errOpenAIWSConnQueueFull) {
-				if account.IsOpenAI() && ctx.Err() == nil {
-					return nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable}
-				}
-				return nil, NewOpenAIWSClientCloseError(
-					coderws.StatusTryAgainLater,
-					"upstream websocket is busy, please retry later",
-					acquireErr,
-				)
-			}
-			if account.IsOpenAI() && ctx.Err() == nil {
-				status := http.StatusBadGateway
-				var headers http.Header
-				var body []byte
-				if errors.As(acquireErr, &dialErr) && dialErr != nil {
-					if dialErr.StatusCode > 0 {
-						status = dialErr.StatusCode
-					}
-					headers, body = dialErr.ResponseHeaders, dialErr.ResponseBody
-				}
-				if status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 500 {
-					return nil, s.newOpenAIAccountFailoverError(account, status, headers, body, acquireErr.Error(), false, false)
-				}
+			allowCrossAccountFailover := turn == 1 && !forcePreferredConn
+			if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, canonicalModel, acquireErr, allowCrossAccountFailover, false); handled {
+				return nil, mappedErr
 			}
 			return nil, acquireErr
 		}
@@ -1154,6 +1121,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
+		quality := s.beginOutputQuality(c, account, originalModel, "")
+		defer quality.Finish()
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
 		}
@@ -1244,6 +1213,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 
 			eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+			quality.UseResponseID(eventResponseID)
+			quality.Observe(upstreamMessage, eventType)
 			responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 			if responseID == "" && eventResponseID != "" {
 				responseID = eventResponseID

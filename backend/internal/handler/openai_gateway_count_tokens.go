@@ -306,7 +306,7 @@ func (h *OpenAIGatewayHandler) runTokenCount(c *gin.Context, apiKey *service.API
 			if err != nil {
 				reqLog.Warn("openai_count_tokens.account_select_failed", zap.Error(openAICompatibleSelectionErrorForLog(err, platform)))
 			}
-			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, requestedModel)
+			cls := classifyOpenAICompatibleNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, routingModel, requestedModel, err)
 			if anthropic {
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 			}

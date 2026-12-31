@@ -95,6 +95,8 @@
           </div>
         </div>
 
+        <DashboardOutputQuality />
+
         <!-- Row 2: Token Stats -->
         <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <!-- Today Tokens -->
@@ -668,6 +670,7 @@ import TotalDurationCircuitBreakerControl from '@/components/admin/TotalDuration
 import FastPoolPriorityControl from '@/components/admin/FastPoolPriorityControl.vue'
 import FastPoolThresholdControl from '@/components/admin/FastPoolThresholdControl.vue'
 import DashboardServerCostControl from '@/components/admin/DashboardServerCostControl.vue'
+import DashboardOutputQuality from '@/components/admin/DashboardOutputQuality.vue'
 import type { FastPoolPrioritySettings } from '@/api/admin/settings'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'

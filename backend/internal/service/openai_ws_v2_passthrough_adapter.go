@@ -990,10 +990,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			statusCode,
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
-		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
-		if statusCode == http.StatusTooManyRequests {
-			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
-			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
+		if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, capturedSessionModel, dialErr, true, true); handled {
+			return mappedErr
 		}
 		if failure := inferenceRejectionFailover(ctx, c, account, statusCode, handshakeHeaders, responseBody, true, capturedSessionModel); failure != nil {
 			return failure
@@ -1298,6 +1296,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		firstTurnStartedAt = hooks.InitialTurnStartedAt
 	}
 	imageTracker := newOpenAIWSPassthroughImageTracker()
+	quality := s.beginOutputQuality(c, account, capturedSessionModel, "")
+	qualityActive := true
+	defer func() {
+		if qualityActive {
+			quality.Finish()
+		}
+	}()
 	failureAccountSideEffectsApplied := false
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
 		Ctx:                ctx,
@@ -1331,6 +1336,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				)
 			},
 			OnTurnComplete: func(turn openaiwsv2.RelayTurnResult) {
+				quality.UseResponseID(turn.RequestID)
+				quality.Finish()
+				qualityActive = false
 				turnNo := int(completedTurns.Add(1))
 				if hooks != nil && hooks.TurnStarted != nil && !turn.StartedAt.IsZero() {
 					hooks.TurnStarted(turnNo, turn.StartedAt)
@@ -1420,7 +1428,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					return nil
 				}
 				imageTracker.Observe(msgType, payload)
-				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+				eventType, qualityResponseID, _ := parseOpenAIWSEventEnvelope(payload)
+				if !qualityActive {
+					qualityModel, _ := usageMeta.turnModels(capturedSessionModel)
+					quality = s.beginOutputQuality(c, account, qualityModel, "")
+					qualityActive = true
+				}
+				quality.UseResponseID(qualityResponseID)
+				quality.Observe(payload, eventType)
 				rememberAccountStabilityWSError(c, account, payload)
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false

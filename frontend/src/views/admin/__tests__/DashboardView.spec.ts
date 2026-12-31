@@ -1,3 +1,4 @@
+vi.mock('@/components/admin/DashboardOutputQuality.vue', () => ({ default: { template: '<div />' } }))
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
