@@ -341,6 +341,8 @@ export async function getBatchApiKeysUsage(
 }
 
 export interface OutputQualityCounts {
+  non_text_calls?: number
+  telemetry_calls?: number
   total_calls: number
   blank_calls: number
   observed_calls: number
@@ -353,6 +355,8 @@ export interface OutputQualityAccount extends OutputQualityCounts {
   unmatched_blank_calls: number
 }
 export interface OutputQualitySnapshot extends OutputQualityCounts {
+  coverage_gaps?: Record<string, number>
+  current_detector?: { since: string; total_calls: number; observed_calls: number } | null
   version: number
   scope: 'gpt_groups'
   group_platform: 'openai'

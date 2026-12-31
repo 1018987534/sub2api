@@ -17,6 +17,12 @@
       <div><p class="text-xs text-gray-500">{{ t('outputQuality.observedCalls') }}</p><p class="text-xl font-semibold" data-testid="quality-observed">{{ data?.totals_available ? data.observed_calls : '—' }}</p></div>
     </div>
     <p v-if="data?.totals_available" class="mt-2 text-xs text-gray-500">{{ t('outputQuality.coverage', { observed: data.observed_calls, total: data.total_calls }) }}</p>
+    <p v-if="data?.current_detector" class="mt-1 text-xs text-gray-500" data-testid="quality-current">{{ t('outputQuality.currentDetector', { time: formatTime(data.current_detector.since), observed: data.current_detector.observed_calls, total: data.current_detector.total_calls }) }}</p>
+    <p v-if="data?.non_text_calls" class="mt-1 text-xs text-gray-500">{{ t('outputQuality.nonText', { count: data.non_text_calls }) }}</p>
+    <details v-if="gaps.length" class="mt-2 text-xs text-gray-500" data-testid="quality-gaps">
+      <summary class="cursor-pointer">{{ t('outputQuality.gapsTitle') }}</summary>
+      <ul class="mt-1 space-y-1"><li v-for="gap in gaps" :key="gap.reason">{{ t('outputQuality.gaps.' + gap.label) }}：{{ gap.count }}</li></ul>
+    </details>
     <p v-if="observed" class="mt-1 text-xs text-gray-500">{{ t('outputQuality.messages', { count: data?.blank_messages ?? 0 }) }}</p>
     <p v-if="data && data.unmatched_blank_calls > 0" class="mt-2 text-xs text-amber-700 dark:text-amber-400">{{ t('outputQuality.pendingNote', { count: data.unmatched_blank_calls }) }}</p>
     <div v-if="data?.accounts.length" class="mt-4 overflow-x-auto">
@@ -56,6 +62,10 @@ let alive = true
 let timer: ReturnType<typeof setInterval> | undefined
 let controller: AbortController | undefined
 const observed = computed(() => (data.value?.observed_calls ?? 0) > 0)
+const gaps = computed(() => Object.entries(data.value?.coverage_gaps ?? {}).filter(([, count]) => count > 0).map(([reason, count]) => ({
+  reason, count,
+  label: reason === 'no_telemetry' ? 'notCollected' : reason === 'legacy_partial' ? 'legacy' : ['stream_failed', 'missing_terminal', 'response_incomplete', 'incomplete_message'].includes(reason) ? 'incomplete' : ['observer_busy', 'item_limit', 'blank_item_limit', 'choice_limit'].includes(reason) ? 'budget' : reason === 'empty_text' || reason === 'no_output' ? 'empty' : 'unknown'
+})))
 const rows = computed(() => showAll.value ? (data.value?.accounts ?? []) : (data.value?.accounts ?? []).slice(0, 20))
 const stateLabel = computed(() => {
   switch (data.value?.status) {

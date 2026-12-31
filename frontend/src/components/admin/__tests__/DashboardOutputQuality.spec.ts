@@ -31,6 +31,19 @@ describe('DashboardOutputQuality', () => {
     expect(wrapper.text()).toContain('outputQuality.scope')
     wrapper.unmount()
   })
+  it('separates new coverage, tool-only calls and legacy gaps', async () => {
+    const s=snapshot()
+    s.non_text_calls=20
+    s.current_detector={since:'2026-12-30T10:00:00Z',total_calls:60,observed_calls:59}
+    s.coverage_gaps={legacy_partial:18,missing_terminal:1,no_telemetry:1}
+    getOutputQuality.mockResolvedValue(s)
+    const wrapper=mount(DashboardOutputQuality);await flushPromises()
+    expect(wrapper.get('[data-testid="quality-current"]').text()).toContain('"observed":59,"total":60')
+    expect(wrapper.get('[data-testid="quality-gaps"]').text()).toContain('outputQuality.gaps.legacy：18')
+    expect(wrapper.text()).toContain('outputQuality.nonText{"count":20}')
+    expect(wrapper.get('[data-testid="quality-observed"]').text()).toBe('80')
+    wrapper.unmount()
+  })
   it('does not turn missing coverage into zero blanks', async () => {
     const s = snapshot(); s.observed_calls = 0; s.blank_calls = 0; s.accounts[0]!.observed_calls = 0
     getOutputQuality.mockResolvedValue(s)

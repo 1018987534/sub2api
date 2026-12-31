@@ -594,7 +594,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
-			quality.Observe(dataBytes, eventType)
+			quality.ObserveString(data, eventType)
 			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
@@ -1994,6 +1994,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 }
 
 func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, originalModel, mappedModel string, opts openAINonStreamingOptions) (*openaiNonStreamingResult, error) {
+	quality := s.beginOutputQuality(c, account, originalModel, resp.Header.Get("x-request-id"))
+	defer quality.Finish()
+
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if canRotateBufferedFailure(c) && shouldClassifyOpenAIUpstreamStreamReadError(err, ctx) {
@@ -2009,6 +2012,8 @@ func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context
 			return nil, failure
 		}
 	}
+	observeOutputQualityBody(&quality, body)
+
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)

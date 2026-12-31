@@ -39,6 +39,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, wrapOpenAIWSFallback("invalid_state", errors.New("service or account is nil"))
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
+	quality := s.beginOutputQuality(c, account, originalModel, "")
+	defer quality.Finish()
 
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
 	if err != nil {
@@ -616,6 +618,7 @@ readLoop:
 		if eventType == "" {
 			continue
 		}
+		quality.Observe(message, eventType)
 		responseModelObserver.ObserveOpenAI(message, eventType)
 		eventCount++
 		if firstEventType == "" {

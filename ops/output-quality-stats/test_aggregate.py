@@ -34,6 +34,43 @@ class StatsTest(unittest.TestCase):
                     group_id=group, blank_messages=blank, blank_items=['msg-' + str(i) for i in range(blank)], observed=observed, at=a.iso(at or self.now - timedelta(seconds=20)),
                     group_platform=platform)
 
+    def test_new_detector_gaps_and_tool_only_are_explicit(self):
+        for uid in range(1, 5):
+            self.usage(uid)
+        old = self.record(eid='legacy', rid='r1', observed=False)
+        self.assertTrue(a.add_record(self.db, old, self.now))
+        tool = self.record(eid='tool', rid='r2', at=self.now-timedelta(minutes=2))
+        tool.update(detector_version=2, non_text=True, protocol='responses')
+        self.assertTrue(a.add_record(self.db, tool, self.now))
+        failed = self.record(eid='failed', rid='r3', observed=False)
+        failed.update(detector_version=2, gap_reason='missing_terminal', protocol='chat')
+        self.assertTrue(a.add_record(self.db, failed, self.now))
+        snapshot = a.build_snapshot(self.db, self.now, self.tz, self.groups, active=1)
+        self.assertEqual((snapshot['total_calls'], snapshot['observed_calls'], snapshot['non_text_calls'], snapshot['telemetry_calls']), (4, 1, 1, 3))
+        self.assertEqual(snapshot['coverage_gaps'], dict(legacy_partial=1, missing_terminal=1, no_telemetry=1))
+        self.assertEqual(sum(snapshot['coverage_gaps'].values()), snapshot['total_calls']-snapshot['observed_calls'])
+        self.assertEqual(snapshot['current_detector']['total_calls'], 4)
+        self.assertEqual(snapshot['current_detector']['observed_calls'], 1)
+
+    def test_long_identity_summaries_roundtrip_without_original_text(self):
+        self.usage(1)
+        record = self.record(blank=64)
+        record['blank_items'] = ['item-'+str(i)+'x'*180 for i in range(64)]
+        record['detector_version'] = 2
+        self.assertTrue(a.add_record(self.db, record, self.now))
+        snapshot = a.build_snapshot(self.db, self.now, self.tz, self.groups, active=1)
+        self.assertEqual((snapshot['blank_calls'], snapshot['blank_messages']), (1, 64))
+        self.assertEqual(snapshot['coverage_gaps'], {})
+
+    def test_corrupt_summary_does_not_certify_a_call(self):
+        self.usage(1)
+        record=self.record()
+        record.update(non_text=True, blank_messages=1, blank_items=['m'])
+        self.assertFalse(a.add_record(self.db, record, self.now))
+        snapshot = a.build_snapshot(self.db, self.now, self.tz, self.groups, active=1)
+        self.assertEqual(snapshot['observed_calls'], 0)
+        self.assertEqual(snapshot['coverage_gaps'], {'no_telemetry': 1})
+
     def snapshot(self):
         return a.build_snapshot(self.db, self.now, self.tz, self.groups, active=1)
 
@@ -148,6 +185,38 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(s['date'], '2026-12-30')
         self.assertEqual(s['total_calls'], 1)
         self.assertEqual(s['blank_calls'], 1)
+
+    def test_dense_full_coverage_stays_within_sqlite_work_budget(self):
+        # Full coverage is a denser join than the historical sparse fixture.
+        # Bound VM work, not machine-specific elapsed time or a production query.
+        count = 60001
+        at = a.iso(self.now - timedelta(minutes=1))
+        since = a.iso(self.now - timedelta(minutes=2))
+        self.db.executemany('INSERT INTO usage VALUES(?,?,?,?,?,?,?)',
+            ((uid, 'r' + str(uid), 3, 12, 5, 'gpt-test', at)
+             for uid in range(1, count + 1)))
+        self.db.executemany('INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?)',
+            ((str(uid), 'r' + str(uid), 3, 12, 5, since, 1, 0, '[]')
+             for uid in range(1, count + 1)))
+        self.db.executemany('INSERT INTO observation_details VALUES(?,?,?,?,?)',
+            ((str(uid), 0, '', 'responses', 2) for uid in range(1, count + 1)))
+        callbacks = 0
+
+        def bounded_work():
+            nonlocal callbacks
+            callbacks += 1
+            return int(callbacks > 120000)
+
+        self.db.set_progress_handler(bounded_work, 1000)
+        try:
+            snapshot = self.snapshot()
+        finally:
+            self.db.set_progress_handler(None, 0)
+        self.assertEqual((snapshot['total_calls'], snapshot['observed_calls'],
+                          snapshot['telemetry_calls']), (count, count, count))
+        self.assertEqual(snapshot['coverage_gaps'], {})
+        self.assertEqual(snapshot['current_detector']['observed_calls'], count)
+        self.assertLessEqual(callbacks, 120000)
 
     def test_restart_and_file_rotation_idempotent(self):
         d = self.root / 'instances'

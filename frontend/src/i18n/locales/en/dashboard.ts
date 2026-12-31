@@ -1,5 +1,10 @@
 export default {
   outputQuality: {
+    "currentDetector": "Since this upgrade ({time}): observed {observed} / total {total}. Earlier missing evidence is not backfilled.",
+    "nonText": "Includes {count} tool-only or reasoning-only calls without an independent text message; this does not certify conversation quality.",
+    "gapsTitle": "Unobserved call reasons",
+    "gaps": { "notCollected": "No exactly matched telemetry", "legacy": "Incomplete legacy telemetry", "incomplete": "Failed response or missing terminal event", "budget": "Observer busy or identity budget exceeded", "empty": "No classifiable completed output", "unknown": "Unknown format or message identity" },
+
     "title": "GPT group blank output",
     "scope": "GPT groups only · Today · Statistics only; no account actions",
     "blankCalls": "Calls with blank messages",

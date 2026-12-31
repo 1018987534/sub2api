@@ -942,6 +942,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 	logPrefix string,
 	requestID string,
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, *openAIImageOutputCounter, error) {
+	quality := s.beginOutputQuality(c, account, "", requestID)
+	defer quality.Finish()
+
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
@@ -1044,6 +1047,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 					outputSlots.Observe([]byte(payload))
 					var event apicompat.ResponsesStreamEvent
 					if err := json.Unmarshal([]byte(payload), &event); err == nil {
+						quality.ObserveString(payload, event.Type)
 						if probe != nil {
 							probe.observe(event.Type, []byte(payload), resp.Header)
 						}
@@ -1101,6 +1105,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 				)
 				continue
 			}
+			quality.ObserveString(payload, event.Type)
 			if probe != nil {
 				probe.observe(event.Type, []byte(payload), resp.Header)
 			}
@@ -1149,6 +1154,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	upstreamModel string,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
+	quality := s.beginOutputQuality(c, account, originalModel, resp.Header.Get("x-request-id"))
+	defer quality.Finish()
+
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
@@ -1263,6 +1271,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			)
 			return false
 		}
+		quality.ObserveString(payload, event.Type)
 		observer.ObserveOpenAI([]byte(payload), event.Type)
 		imageCounter.AddSSEData([]byte(payload))
 		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)

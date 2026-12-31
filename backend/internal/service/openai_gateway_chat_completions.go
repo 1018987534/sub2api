@@ -975,6 +975,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	startTime time.Time,
 	requestBodyLen int,
 ) (*OpenAIForwardResult, error) {
+	quality := s.beginOutputQuality(c, account, originalModel, resp.Header.Get("x-request-id"))
+	defer quality.Finish()
+
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
@@ -1063,6 +1066,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			)
 			return false
 		}
+		quality.ObserveString(payload, event.Type)
 		observer.ObserveOpenAI([]byte(payload), event.Type)
 		imageCounter.AddSSEData([]byte(payload))
 		refusalDetector.ObservePayload([]byte(payload))

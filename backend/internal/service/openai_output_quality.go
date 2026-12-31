@@ -22,3 +22,12 @@ func (s *OpenAIGatewayService) beginOutputQuality(c *gin.Context, account *Accou
 	localID, _ := ctx.Value(ctxkey.RequestID).(string)
 	return s.outputQuality.Begin(key.Group.Platform, outputquality.Meta{AccountID: account.ID, APIKeyID: key.ID, GroupID: key.Group.ID, ClientRequestID: strings.TrimSpace(clientID), LocalRequestID: strings.TrimSpace(localID), UpstreamRequestID: strings.TrimSpace(upstreamRequestID), Model: model})
 }
+
+// The buffer already belongs to forwarding. Inspect it without retaining it.
+func observeOutputQualityBody(a *outputquality.Attempt, body []byte) {
+	if bodyHasSSEFraming(body) {
+		forEachOpenAISSEFrame(string(body), func(eventType string, payload []byte) { a.Observe(payload, eventType) })
+	} else {
+		a.ObserveJSON(body)
+	}
+}

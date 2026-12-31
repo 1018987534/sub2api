@@ -11,7 +11,7 @@ import (
 func TestReadSnapshotValidationAndStale(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-10 * time.Minute)
-	for _, kind := range []string{"valid", "stale", "bad_scope", "bad_counts", "bad_date", "absent"} {
+	for _, kind := range []string{"valid", "extended", "stale", "bad_scope", "bad_counts", "bad_date", "bad_gaps", "bad_nontext", "bad_recent", "absent"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
 			s := unavailable(now)
@@ -19,6 +19,17 @@ func TestReadSnapshotValidationAndStale(t *testing.T) {
 			s.UpdatedAt = &now
 			s.Counts = Counts{TotalCalls: 10, ObservedCalls: 8, BlankCalls: 2, BlankMessages: 3}
 			switch kind {
+			case "extended":
+				s.NonTextCalls = 3
+				s.TelemetryCalls = 9
+				s.CoverageGaps = map[string]int64{"legacy_partial": 1, "no_telemetry": 1}
+				s.CurrentDetector = &DetectorCoverage{Since: old.Format(time.RFC3339Nano), TotalCalls: 4, ObservedCalls: 4}
+			case "bad_gaps":
+				s.CoverageGaps = map[string]int64{"no_telemetry": 3}
+			case "bad_nontext":
+				s.NonTextCalls = 9
+			case "bad_recent":
+				s.CurrentDetector = &DetectorCoverage{Since: now.Format(time.RFC3339Nano), TotalCalls: 1, ObservedCalls: 2}
 			case "stale":
 				s.UpdatedAt = &old
 			case "bad_scope":
@@ -34,9 +45,12 @@ func TestReadSnapshotValidationAndStale(t *testing.T) {
 			}
 			got := ReadSnapshot(root, now)
 			switch kind {
-			case "valid":
+			case "valid", "extended":
 				if got.Status != "ready" || got.BlankCalls != 2 {
 					t.Fatalf("%+v", got)
+				}
+				if kind == "extended" && (got.NonTextCalls != 3 || got.CurrentDetector == nil || got.CoverageGaps["no_telemetry"] != 1) {
+					t.Fatalf("extension lost: %+v", got)
 				}
 			case "stale":
 				if got.Status != "stale" || got.BlankCalls != 2 {

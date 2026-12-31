@@ -1,5 +1,10 @@
 export default {
   outputQuality: {
+    "currentDetector": "本次升级后（{time}起）：已检测 {observed} / 总调用 {total}；此前缺失不倒填。",
+    "nonText": "已检测中有 {count} 次为纯工具或推理输出，无独立文本消息；不代表对话能力正常。",
+    "gapsTitle": "查看未覆盖原因",
+    "gaps": { "notCollected": "未取得可精确关联的采集记录", "legacy": "旧版采集不完整", "incomplete": "响应失败或缺少完整终态", "budget": "采集繁忙或超出身份数量预算", "empty": "没有可判定的完整输出", "unknown": "格式或消息身份无法确认" },
+
     "title": "GPT 分组空白输出",
     "scope": "仅 GPT 分组 · 今日 · 只统计，不自动操作账号",
     "blankCalls": "空白调用数",

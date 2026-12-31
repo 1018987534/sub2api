@@ -67,7 +67,7 @@ func TestClassifyCompletedMessage(t *testing.T) {
 	}
 }
 func TestClassifyUnknownIsNotNormal(t *testing.T) {
-	for _, b := range [][]byte{[]byte("{broken"), []byte(`{"item":{"type":"message","role":"assistant","content":[]}}`), frame("m", ""), []byte(`{"item":{"type":"message","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}}`), []byte(`{"item":{"type":"message","role":"user","status":"completed","content":[{"type":"output_text","text":" "}]}}`)} {
+	for _, b := range [][]byte{[]byte("{broken"), []byte(`{"item":{"type":"message","role":"assistant","content":[]}}`), frame("m", ""), []byte(`{"item":{"type":"message","role":"user","status":"completed","content":[{"type":"output_text","text":" "}]}}`)} {
 		_, _, blank, known := classify(b)
 		if blank || known {
 			t.Fatalf("unknown schema claimed known: %s", b)
@@ -138,26 +138,20 @@ func TestOnlyGPTGroupPlatformIsAccepted(t *testing.T) {
 	}
 	a.Finish()
 }
-func TestFrameBudgetAndMissingTerminalAreUnknown(t *testing.T) {
-	for _, kind := range []string{"oversize", "too_many", "interrupted"} {
+func TestMalformedAndMissingTerminalAreUnknown(t *testing.T) {
+	for _, kind := range []string{"invalid", "interrupted"} {
 		t.Run(kind, func(t *testing.T) {
 			c := collector(t)
 			a := c.Begin("openai", metadata())
-			if kind == "oversize" {
-				a.Observe(make([]byte, MaxFrameBytes+1), "response.output_item.done")
-			} else if kind == "too_many" {
-				for i := 0; i < MaxFrames+1; i++ {
-					a.Observe(frame("m", "answer"), "response.output_item.done")
-				}
+			if kind == "invalid" {
+				a.Observe([]byte("{broken"), "response.output_item.done")
+				a.Observe(nil, "response.completed")
 			} else {
 				a.Observe(frame("m", "answer"), "response.output_item.done")
 			}
-			if kind != "interrupted" {
-				a.Observe(nil, "response.completed")
-			}
 			a.Finish()
 			r := records(t, c)
-			if len(r) != 1 || r[0].Observed || !r[0].Partial {
+			if len(r) != 1 || r[0].Observed || !r[0].Partial || r[0].GapReason == "" {
 				t.Fatalf("%+v", r)
 			}
 		})

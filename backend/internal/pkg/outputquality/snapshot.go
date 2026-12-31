@@ -9,10 +9,12 @@ import (
 )
 
 type Counts struct {
-	TotalCalls    int64 `json:"total_calls"`
-	BlankCalls    int64 `json:"blank_calls"`
-	ObservedCalls int64 `json:"observed_calls"`
-	BlankMessages int64 `json:"blank_messages"`
+	NonTextCalls   int64 `json:"non_text_calls"`
+	TelemetryCalls int64 `json:"telemetry_calls"`
+	TotalCalls     int64 `json:"total_calls"`
+	BlankCalls     int64 `json:"blank_calls"`
+	ObservedCalls  int64 `json:"observed_calls"`
+	BlankMessages  int64 `json:"blank_messages"`
 }
 type AccountStats struct {
 	AccountID int64  `json:"account_id"`
@@ -21,18 +23,25 @@ type AccountStats struct {
 	LastBlankAt         *time.Time `json:"last_blank_at"`
 	UnmatchedBlankCalls int64      `json:"unmatched_blank_calls"`
 }
+type DetectorCoverage struct {
+	Since         string `json:"since"`
+	TotalCalls    int64  `json:"total_calls"`
+	ObservedCalls int64  `json:"observed_calls"`
+}
 type Snapshot struct {
-	TotalsAvailable bool       `json:"totals_available"`
-	Version         int        `json:"version"`
-	Scope           string     `json:"scope"`
-	GroupPlatform   string     `json:"group_platform"`
-	Status          string     `json:"status"`
-	Date            string     `json:"date"`
-	Timezone        string     `json:"timezone"`
-	UpdatedAt       *time.Time `json:"updated_at"`
-	WindowStart     *time.Time `json:"window_start"`
-	WindowEnd       *time.Time `json:"window_end"`
-	EnabledSince    string     `json:"enabled_since"`
+	CoverageGaps    map[string]int64  `json:"coverage_gaps,omitempty"`
+	CurrentDetector *DetectorCoverage `json:"current_detector,omitempty"`
+	TotalsAvailable bool              `json:"totals_available"`
+	Version         int               `json:"version"`
+	Scope           string            `json:"scope"`
+	GroupPlatform   string            `json:"group_platform"`
+	Status          string            `json:"status"`
+	Date            string            `json:"date"`
+	Timezone        string            `json:"timezone"`
+	UpdatedAt       *time.Time        `json:"updated_at"`
+	WindowStart     *time.Time        `json:"window_start"`
+	WindowEnd       *time.Time        `json:"window_end"`
+	EnabledSince    string            `json:"enabled_since"`
 	Counts
 	UnmatchedBlankCalls  int64          `json:"unmatched_blank_calls"`
 	TelemetryDropped     uint64         `json:"telemetry_dropped"`
@@ -51,7 +60,7 @@ func unavailable(now time.Time) Snapshot {
 	return Snapshot{Version: 1, Scope: "gpt_groups", GroupPlatform: "openai", Status: "unavailable", Date: now.Format("2006-01-02"), Timezone: now.Location().String(), Accounts: []AccountStats{}}
 }
 func validCounts(c Counts) bool {
-	return c.TotalCalls >= 0 && c.BlankCalls >= 0 && c.BlankCalls <= c.ObservedCalls && c.ObservedCalls <= c.TotalCalls && c.BlankMessages >= c.BlankCalls
+	return c.NonTextCalls >= 0 && c.NonTextCalls <= c.ObservedCalls && c.TelemetryCalls >= 0 && c.TelemetryCalls <= c.TotalCalls && c.TotalCalls >= 0 && c.BlankCalls >= 0 && c.BlankCalls <= c.ObservedCalls && c.ObservedCalls <= c.TotalCalls && c.BlankMessages >= c.BlankCalls
 }
 
 // ReadSnapshot never touches the database and caps private file reads at 1 MiB.
@@ -74,6 +83,24 @@ func ReadSnapshot(root string, now time.Time) Snapshot {
 					if !validCounts(a.Counts) || a.AccountID <= 0 || a.UnmatchedBlankCalls < 0 {
 						valid = false
 						break
+					}
+				}
+				if len(candidate.CoverageGaps) > 0 {
+					var missing int64
+					for reason, n := range candidate.CoverageGaps {
+						if len(reason) > 64 || n < 0 {
+							valid = false
+						}
+						missing += n
+					}
+					if missing != candidate.TotalCalls-candidate.ObservedCalls {
+						valid = false
+					}
+				}
+				if recent := candidate.CurrentDetector; recent != nil {
+					since, err := time.Parse(time.RFC3339Nano, recent.Since)
+					if err != nil || recent.TotalCalls < 0 || recent.ObservedCalls < 0 || recent.ObservedCalls > recent.TotalCalls || since.After(*candidate.UpdatedAt) {
+						valid = false
 					}
 				}
 				if valid {

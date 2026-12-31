@@ -1,4 +1,5 @@
-// Package outputquality observes completed Responses messages off the request path.
+// Package outputquality classifies completed output and asynchronously writes
+// bounded metadata summaries. Ordinary Responses deltas are untouched.
 // It has no account mutation, database, billing-pool or scheduler dependency.
 package outputquality
 
@@ -12,7 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,10 +20,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const MaxFrameBytes = 4096
-const MaxFrames = 8
 const QueueSize = 256
-const maxPending = 1024
+const MaxRecordBytes = 16 * 1024
 
 type Meta struct {
 	AccountID         int64  `json:"account_id"`
@@ -36,15 +34,19 @@ type Meta struct {
 }
 
 type Record struct {
-	BlankItems []string `json:"blank_items"`
-	Version    int      `json:"version"`
-	EventID    string   `json:"event_id"`
-	Platform   string   `json:"group_platform"`
+	BlankItems      []string `json:"blank_items"`
+	DetectorVersion int      `json:"detector_version,omitempty"`
+	Version         int      `json:"version"`
+	EventID         string   `json:"event_id"`
+	Platform        string   `json:"group_platform"`
 	Meta
 	At            time.Time `json:"at"`
 	Observed      bool      `json:"observed"`
 	BlankMessages int       `json:"blank_messages"`
 	Partial       bool      `json:"partial"`
+	NonText       bool      `json:"non_text,omitempty"`
+	GapReason     string    `json:"gap_reason,omitempty"`
+	Protocol      string    `json:"protocol,omitempty"`
 }
 
 type control struct {
@@ -57,11 +59,7 @@ type job struct {
 	ids                          [4][192]byte
 	lengths                      [4]uint16
 	seq                          uint64
-	n                            int
-	end                          bool
-	seen, sent                   uint32
-	complete, partial            bool
-	data                         [MaxFrameBytes]byte
+	summary                      verdictSummary
 }
 
 func (j *job) packMeta(m Meta) {
@@ -90,10 +88,12 @@ type Collector struct {
 // Attempt is a small request-local value. It never owns response buffers or a context.
 // Atomic scalar operations also tolerate a cancelled reader finishing concurrently.
 type Attempt struct {
-	c                                     *Collector
-	meta                                  Meta
-	seq                                   uint64
-	seen, sent, partial, complete, closed uint32
+	c            *Collector
+	meta         Meta
+	seq          uint64
+	closed, busy uint32
+	state        *verdictState
+	access       uint32
 }
 
 func Root() string {
@@ -180,45 +180,12 @@ func (c *Collector) Begin(groupPlatform string, m Meta) Attempt {
 }
 
 func (a *Attempt) Observe(data []byte, eventType string) {
-	if a.c == nil {
-		return
-	}
+	// Do not convert ordinary token buffers into strings.
 	switch eventType {
-	case "response.failed", "response.incomplete", "error":
-		atomic.StoreUint32(&a.partial, 1)
-		return
-	case "response.completed", "response.done":
-		atomic.StoreUint32(&a.complete, 1)
-		return
-	case "response.output_item.done":
-	default:
-		return
-	}
-	if atomic.LoadUint32(&a.closed) != 0 {
-		return
-	}
-	n := atomic.AddUint32(&a.seen, 1)
-	if !a.c.enabled.Load() || n > MaxFrames || len(data) > MaxFrameBytes {
-		atomic.StoreUint32(&a.partial, 1)
-		a.c.dropped.Add(1)
-		return
-	}
-	select {
-	case j := <-a.c.free:
-		j.packMeta(a.meta)
-		j.seq, j.n, j.end = a.seq, len(data), false
-		copy(j.data[:], data)
-		select {
-		case a.c.jobs <- j:
-			atomic.AddUint32(&a.sent, 1)
-		default:
-			a.c.release(j)
-			atomic.StoreUint32(&a.partial, 1)
-			a.c.dropped.Add(1)
+	case "response.output_item.done", "response.completed", "response.done", "response.failed", "response.incomplete", "error":
+		if a.c != nil {
+			a.ObserveString(string(data), eventType)
 		}
-	default:
-		atomic.StoreUint32(&a.partial, 1)
-		a.c.dropped.Add(1)
 	}
 }
 
@@ -226,12 +193,40 @@ func (a *Attempt) Finish() {
 	if a.c == nil || atomic.SwapUint32(&a.closed, 1) != 0 {
 		return
 	}
+	summary := verdictSummary{partial: true, reason: "missing_terminal"}
+	if atomic.LoadUint32(&a.busy) != 0 {
+		summary.reason = "observer_busy"
+	}
+	meta := a.meta
+	if atomic.CompareAndSwapUint32(&a.access, 0, 1) {
+		if v := a.state; v != nil {
+			reason := v.reason
+			if atomic.LoadUint32(&a.busy) != 0 {
+				reason = "observer_busy"
+			}
+			if reason == "" && !v.complete && v.pendingError {
+				reason = "stream_failed"
+			}
+			if reason == "" && !v.complete {
+				reason = "missing_terminal"
+			}
+			if reason == "" && !v.known {
+				reason = "no_output"
+			}
+			covered := reason == ""
+			summary = verdictSummary{items: v.items, observed: covered, partial: !covered, nontext: covered && len(v.items) == 0, reason: reason, protocol: v.protocol}
+			if v.responseID != "" {
+				meta.ClientRequestID, meta.LocalRequestID, meta.UpstreamRequestID = "", "", v.responseID
+			}
+		}
+		a.unlock()
+	} else {
+		summary.reason = "observer_busy"
+	}
 	select {
 	case j := <-a.c.free:
-		j.packMeta(a.meta)
-		j.seq, j.n, j.end = a.seq, 0, true
-		j.seen, j.sent = atomic.LoadUint32(&a.seen), atomic.LoadUint32(&a.sent)
-		j.complete, j.partial = atomic.LoadUint32(&a.complete) != 0, atomic.LoadUint32(&a.partial) != 0
+		j.packMeta(meta)
+		j.seq, j.summary = a.seq, summary
 		select {
 		case a.c.jobs <- j:
 		default:
@@ -244,12 +239,11 @@ func (a *Attempt) Finish() {
 }
 
 func (c *Collector) release(j *job) {
-	clear(j.data[:j.n])
 	for i, n := range j.lengths {
 		clear(j.ids[i][:n])
 		j.lengths[i] = 0
 	}
-	j.n = 0
+	j.summary = verdictSummary{}
 	c.free <- j
 }
 
@@ -265,83 +259,23 @@ func (c *Collector) Close() {
 	}
 }
 
-// classify returns a stable message identity and its verdict. Unknown schemas are
-// never normal. Completed tool/reasoning items are irrelevant, not blank text.
+// classify is the completed-item classifier shared by the package tests.
 func classify(data []byte) (key string, text, blank, known bool) {
 	if !gjson.ValidBytes(data) {
-		return "", false, false, false
+		return
 	}
-	item := gjson.GetBytes(data, "item")
-	if !item.IsObject() {
-		return "", false, false, false
+	var v verdictState
+	v.item(gjson.GetBytes(data, "item"), "")
+	for k, b := range v.items {
+		return k, true, b, v.reason == ""
 	}
-	kind := item.Get("type").String()
-	switch kind {
-	case "function_call", "custom_tool_call", "reasoning", "web_search_call", "image_generation_call", "file_search_call", "computer_call":
-		return "", false, false, true
-	case "message":
-	default:
-		return "", false, false, false
-	}
-	if item.Get("role").String() != "assistant" || item.Get("status").String() != "completed" {
-		return "", false, false, false
-	}
-	key = item.Get("id").String()
-	if len(key) > 192 {
-		return "", false, false, false
-	}
-	if key == "" {
-		index := gjson.GetBytes(data, "output_index")
-		if index.Type != gjson.Number || index.Int() < 0 {
-			return "", false, false, false
-		}
-		key = "#" + index.Raw
-	}
-	content := item.Get("content")
-	if !content.IsArray() {
-		return key, false, false, false
-	}
-	count, total, nonblank := 0, 0, false
-	valid := true
-	content.ForEach(func(_, part gjson.Result) bool {
-		count++
-		if count > 32 || part.Get("type").String() != "output_text" {
-			valid = false
-			return false
-		}
-		s := part.Get("text")
-		if s.Type != gjson.String {
-			valid = false
-			return false
-		}
-		value := s.String()
-		total += len(value)
-		if strings.TrimSpace(value) != "" {
-			nonblank = true
-		}
-		return true
-	})
-	if !valid || count == 0 || total == 0 {
-		return key, false, false, false
-	}
-	return key, true, !nonblank, true
-}
-
-type pending struct {
-	meta    Meta
-	at      time.Time
-	frames  uint32
-	texts   int
-	blank   int
-	invalid bool
-	ids     map[string]bool
+	return "", false, false, v.known && v.reason == ""
 }
 
 func (c *Collector) run() {
 	defer close(c.done)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	states := map[uint64]*pending{}
 	path := filepath.Join(c.root, "instances", c.instance+"-"+c.runID+".jsonl")
 	var file *os.File
 	var writer *bufio.Writer
@@ -373,15 +307,16 @@ func (c *Collector) run() {
 			}
 		}
 	}
-	emit := func(seq uint64, p *pending, observed, partial bool) {
-		items := make([]string, 0, p.blank)
-		for id, blank := range p.ids {
+	process := func(j *job) {
+		defer c.release(j)
+		items := make([]string, 0)
+		for id, blank := range j.summary.items {
 			if blank {
 				items = append(items, id)
 			}
 		}
 		sort.Strings(items)
-		r := Record{BlankItems: items, Version: 1, EventID: c.runID + ":" + strconv.FormatUint(seq, 10), Platform: "openai", Meta: p.meta, At: time.Now().UTC(), Observed: observed || p.blank > 0, BlankMessages: p.blank, Partial: partial}
+		r := Record{BlankItems: items, Version: 1, DetectorVersion: 2, EventID: c.runID + ":" + strconv.FormatUint(j.seq, 10), Platform: "openai", Meta: j.unpackMeta(), At: time.Now().UTC(), Observed: j.summary.observed || len(items) > 0, BlankMessages: len(items), Partial: j.summary.partial, NonText: j.summary.nontext, GapReason: j.summary.reason, Protocol: j.summary.protocol}
 		if !open() {
 			return
 		}
@@ -390,14 +325,17 @@ func (c *Collector) run() {
 			c.writeErrors.Add(1)
 			return
 		}
-		b = append(b, '\n')
+		if len(b) >= MaxRecordBytes {
+			c.dropped.Add(1)
+			return
+		}
+		b = append(b, 10)
 		if size+int64(len(b)) > 8<<20 {
 			flush()
 			if file != nil {
 				_ = file.Close()
 			}
-			file = nil
-			writer = nil
+			file, writer = nil, nil
 			_ = os.Remove(path + ".3")
 			for i := 2; i >= 1; i-- {
 				_ = os.Rename(path+"."+strconv.Itoa(i), path+"."+strconv.Itoa(i+1))
@@ -414,52 +352,6 @@ func (c *Collector) run() {
 		}
 		size += int64(len(b))
 		c.emitted.Add(1)
-	}
-	process := func(j *job) {
-		defer c.release(j)
-		p := states[j.seq]
-		if p == nil {
-			if len(states) >= maxPending {
-				for seq, old := range states {
-					emit(seq, old, false, true)
-					delete(states, seq)
-					c.dropped.Add(1)
-					break
-				}
-			}
-			p = &pending{meta: j.unpackMeta(), at: time.Now(), ids: map[string]bool{}}
-			states[j.seq] = p
-		}
-		if j.end {
-			covered := j.complete && !j.partial && j.seen == j.sent && p.frames == j.sent && !p.invalid && p.texts > 0
-			emit(j.seq, p, covered, !covered)
-			delete(states, j.seq)
-			return
-		}
-		p.frames++
-		key, text, blank, known := classify(j.data[:j.n])
-		if !known {
-			p.invalid = true
-			return
-		}
-		if !text {
-			return
-		}
-		if previous, exists := p.ids[key]; exists {
-			if previous != blank {
-				p.invalid = true
-				if previous {
-					p.blank--
-					p.ids[key] = false
-				}
-			}
-			return
-		}
-		p.ids[key] = blank
-		p.texts++
-		if blank {
-			p.blank++
-		}
 	}
 	health := func() {
 		data, _ := json.Marshal(map[string]any{"version": 1, "instance": c.instance, "run_id": c.runID, "at": time.Now().UTC(), "enabled": c.enabled.Load(), "dropped": c.dropped.Load(), "write_errors": c.writeErrors.Load(), "records": c.emitted.Load()})
@@ -482,13 +374,7 @@ func (c *Collector) run() {
 			}
 			if ticks%10 == 0 {
 				health()
-				for seq, p := range states {
-					if time.Since(p.at) > 15*time.Minute {
-						emit(seq, p, false, true)
-						delete(states, seq)
-						c.dropped.Add(1)
-					}
-				}
+
 			}
 		case <-c.stop:
 			for {
@@ -496,9 +382,7 @@ func (c *Collector) run() {
 				case j := <-c.jobs:
 					process(j)
 				default:
-					for seq, p := range states {
-						emit(seq, p, false, true)
-					}
+
 					flush()
 					health()
 					if file != nil {
