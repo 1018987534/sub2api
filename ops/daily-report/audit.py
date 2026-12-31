@@ -1010,6 +1010,8 @@ def execute(args):
                 atomic_json(preference_path, preference)
                 daily.csv_write(price_output / 'general-preference-review.csv', preference.get('review_rows', []))
                 pricing_brief['general_preference_review'] = preference
+        pricing_brief['account_capability_review'] = brief.account_capability.load_current(
+            price_output / 'account-capability-review.json', pricing_brief['window'])
         result['pricing_brief']=pricing_brief
         dest = output / day
         dest.mkdir(exist_ok=True)

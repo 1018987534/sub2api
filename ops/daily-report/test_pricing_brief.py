@@ -114,7 +114,7 @@ class PricingBriefTests(unittest.TestCase):
 
     def test_only_four_visible_sections_and_no_effective_prices(self):
         text=brief.render(self.build())
-        self.assertEqual(text.count('<h2>'),4)
+        self.assertEqual(text.count('<h2>'),5)
         self.assertNotIn('>999<',text);self.assertNotIn('rate_multiplier',text);self.assertNotIn('折后',text)
 
     def test_zero_whitespace_issue_summary_is_visible_before_first_section(self):
@@ -127,7 +127,7 @@ class PricingBriefTests(unittest.TestCase):
         self.assertIn('待核账号：0个',first_screen)
         self.assertIn('≤5条只观察',first_screen)
         self.assertIn('不代表全部请求正常',first_screen)
-        self.assertEqual(text.count('<h2>'),4)
+        self.assertEqual(text.count('<h2>'),5)
 
     def test_missing_whitespace_telemetry_does_not_report_zero_issues(self):
         report=self.build()
@@ -152,7 +152,7 @@ class PricingBriefTests(unittest.TestCase):
         self.assertEqual(report['price_differences'],original['price_differences'])
         self.assertEqual(report['base_fee_differences'],original['base_fee_differences'])
         text=brief.render(report)
-        self.assertEqual(text.count('<h2>'),4)
+        self.assertEqual(text.count('<h2>'),5)
         self.assertLess(text.index('高关注'),text.index('差别原因'))
         for expected in ('gemini-4-carbon','企业118','2026-12-25 23:30:00','不自动改其他价格','不代表缓存实测','general-price-watch.json','缺数据不能判正常'):
             self.assertIn(expected,text)
@@ -169,7 +169,7 @@ class PricingBriefTests(unittest.TestCase):
             'plaza_autofill':{'applied_count':75,'before_count':50,'after_count':119,'issues':[]}}
         text=brief.render(brief.build(current,bills,proof,{}, {}, {},watch))
         self.assertIn('75个展示项',text);self.assertIn('型号50→119',text)
-        self.assertIn('没有剩余漏项',text);self.assertEqual(text.count('<h2>'),4)
+        self.assertIn('没有剩余漏项',text);self.assertEqual(text.count('<h2>'),5)
 
 
 
@@ -182,7 +182,7 @@ class PricingBriefTests(unittest.TestCase):
         text=brief.render(brief.build(current,bills,proof,{}, {}, {},watch))
         self.assertIn('保留用户隐藏',text);self.assertIn('deepseek-v4-flash',text)
         self.assertIn('无明确展示价（显示—）',text);self.assertIn('new-unknown',text)
-        self.assertEqual(text.count('<h2>'),4)
+        self.assertEqual(text.count('<h2>'),5)
 
     def test_catalogue_body_keeps_current_calls_and_old_differences_out_of_long_ledger(self):
         current,bills,proof=fixture()

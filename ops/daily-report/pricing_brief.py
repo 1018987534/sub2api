@@ -12,6 +12,7 @@ import model_watch
 import pricing_policy
 import output_quality
 import account_review
+import account_capability
 import audit_scope
 from zoneinfo import ZoneInfo
 
@@ -491,7 +492,9 @@ def render(report):
     missing = defaultdict(int)
     for row in report['unverified']:
         missing[(row['supplier'], row['model'])] += row['local_rows']
-    body += '</section>' + catalogue_html(report['model_catalogue']) + '<details data-report-evidence><summary>核对范围与未核实项目</summary><p>' + escape(report['scope_note']) + '</p>'
+    body += '</section>' + catalogue_html(report['model_catalogue'])
+    body += account_capability.render(report.get('account_capability_review') or account_capability.load_current('', report['window']))
+    body += '<details data-report-evidence><summary>核对范围与未核实项目</summary><p>' + escape(report['scope_note']) + '</p>'
     body += '<p>已检查本站Token记录' + str(report['coverage']['local_token_rows_checked']) + '条，可唯一确定对照报价' + str(report['coverage']['local_rows_with_unambiguous_quote']) + '条；其余没有同计量账单或存在多价候选，未算正常。</p>'
     if missing:
         body += table(['供应商', '未核实型号', '本站记录数'], [[s, m, n] for (s, m), n in sorted(missing.items())])
