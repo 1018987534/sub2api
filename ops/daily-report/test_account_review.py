@@ -72,7 +72,7 @@ class AccountReviewTests(unittest.TestCase):
         row=next(r for r in r['accounts'] if r['account_id']==9)
         self.assertEqual(row['unexplained_price_usage_rows'],1);self.assertEqual(row['expected_policy_usage_rows'],1)
 
-    def test_render_preserves_four_sections_explicit_window_and_full_coverage(self):
+    def test_render_preserves_first_four_and_adds_capability_with_explicit_window(self):
         c,b,p=fixture();c['accounts'][0].update(type='apikey',name='fixture');c['errors']=[]
         r=pricing_brief.build(c,b,p,{},stability.analyze(c));s=pricing_brief.render(r)
         self.assertEqual(s.count('<h2>'),5);self.assertIn('空格检查覆盖',s)

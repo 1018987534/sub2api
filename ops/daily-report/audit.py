@@ -1016,6 +1016,7 @@ def execute(args):
         dest = output / day
         dest.mkdir(exist_ok=True)
         atomic_json(dest/'pricing-brief.json',pricing_brief)
+        atomic_json(dest/'account-capability-review.json',pricing_brief['account_capability_review'])
         atomic_json(dest/'general-price-watch.json',pricing_brief['general_price_watch'])
         daily.csv_write(dest/'general-price-watch.csv',pricing_brief['general_price_watch'].get('results', []))
         atomic_json(dest/'output-quality.json',pricing_brief['output_quality'])
