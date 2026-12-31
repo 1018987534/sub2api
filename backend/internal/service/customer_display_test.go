@@ -116,6 +116,31 @@ func TestCustomerGatewayErrorWriters(t *testing.T) {
 	require.Equal(t, "invalid_parameter", CustomerFacingErrorCode("invalid_parameter"))
 }
 
+func TestCustomerAnthropicErrorCodePreservesPublicCodeAndOmitsSource(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, stream := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		if stream {
+			c.Header("Content-Type", "text/event-stream")
+			c.Writer.WriteHeaderNow()
+		}
+		writeAnthropicErrorWithCode(c, 400, "upstream_error", "MDKJ upstream https://mdkj.lol failed", "upstream_rejected")
+		for _, term := range []string{"upstream", "MDKJ", "mdkj.lol"} {
+			require.NotContains(t, w.Body.String(), term)
+		}
+		require.Contains(t, w.Body.String(), "service could not complete")
+		if !stream {
+			require.Contains(t, w.Body.String(), `"code":"service_error"`)
+		}
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	writeAnthropicErrorWithCode(c, 400, "invalid_request_error", "max_tokens must be positive", "invalid_parameter")
+	require.Contains(t, w.Body.String(), `"code":"invalid_parameter"`)
+	require.Contains(t, w.Body.String(), "max_tokens must be positive")
+}
+
 func TestCustomerRequestScopedSSEErrorOmitsSourceDiagnostics(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

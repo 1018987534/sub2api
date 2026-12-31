@@ -990,10 +990,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			statusCode,
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
-		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
-		if statusCode == http.StatusTooManyRequests {
-			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
-			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
+		if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, capturedSessionModel, dialErr, true, true); handled {
+			return mappedErr
 		}
 		if failure := inferenceRejectionFailover(ctx, c, account, statusCode, handshakeHeaders, responseBody, true, capturedSessionModel); failure != nil {
 			return failure

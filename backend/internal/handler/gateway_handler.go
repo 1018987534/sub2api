@@ -372,7 +372,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
-					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, service.PlatformGemini)
+					cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, service.PlatformGemini, err)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -766,7 +766,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
-					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform)
+					cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform, err)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -797,11 +797,19 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				default: // FailoverExhausted
 					if fs.LastFailoverErr != nil {
 						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
-					} else if lastPolicyFailure.denied() {
+					} else if shouldRespondCompositePoolPolicyFailureOnSelectionError(lastPolicyFailure, err) {
 						streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 							h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 						}
 						respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, streamAwareWrite)
+					} else if lastPolicyFailure.isChannelRestrictionOnly() {
+						cls := classifyNoAccountErrorWithContext(c, selectCtx, h.gatewayService, schedAPIKey, schedReqModel, reqModel, effectiveAPIKeyPlatform(c, schedAPIKey))
+						if !cls.ModelNotFound {
+							markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+							cls.Message = "No available accounts: " + err.Error()
+						}
+						cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
+						h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					} else {
 						h.handleFailoverExhaustedSimple(c, 502, streamStarted)
 					}
@@ -878,14 +886,18 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					if attemptPolicy.Failure.deniesPlatform() {
 						poolDenials.deny(account.Platform)
 					}
-					lastPolicyFailure = attemptPolicy.Failure
+					lastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(lastPolicyFailure, attemptPolicy.Failure)
 					fs.RejectAccount(account.ID)
 					// 候选全部被业务限制：按 deny 原因明确终止（后续重选不再尝试）。
 					if _, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials); !ok {
-						streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
-							h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+						if fs.LastFailoverErr != nil {
+							h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						} else {
+							streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
+								h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+							}
+							respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, streamAwareWrite)
 						}
-						respondCompositePoolAttemptPolicyFailure(c, attemptPolicy.Failure, streamAwareWrite)
 						return
 					}
 					continue
@@ -2607,7 +2619,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 				h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformAnthropic, false)
 				return
 			}
-			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, originalModel, originalModel, service.PlatformAnthropic)
+			cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, originalModel, originalModel, service.PlatformAnthropic, selectErr)
 			cls = customizeCompositeNoAccountResponse(c, apiKey, selectErr, cls)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, selectErr)
