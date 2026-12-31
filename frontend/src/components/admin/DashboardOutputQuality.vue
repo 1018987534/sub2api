@@ -11,14 +11,16 @@
     </div>
     <p v-if="failed" class="mt-2 text-xs text-amber-700 dark:text-amber-400" role="alert">{{ t('outputQuality.failed') }}</p>
     <p class="mt-2 text-xs text-gray-500" data-testid="quality-state">{{ stateLabel }}</p>
-    <div class="mt-3 grid grid-cols-3 gap-3">
+    <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div><p class="text-xs text-gray-500">{{ t('outputQuality.blankCalls') }}</p><p class="text-xl font-semibold" data-testid="quality-blank">{{ observed ? data?.blank_calls : '—' }}</p></div>
+      <div><p class="text-xs text-gray-500">{{ t('outputQuality.textGapCalls') }}</p><p class="text-xl font-semibold text-amber-700 dark:text-amber-400" data-testid="quality-text-gap">{{ data?.totals_available ? (data.text_gap_calls ?? '—') : '—' }}</p></div>
       <div><p class="text-xs text-gray-500">{{ t('outputQuality.totalCalls') }}</p><p class="text-xl font-semibold" data-testid="quality-total">{{ data?.totals_available ? data.total_calls : '—' }}</p></div>
       <div><p class="text-xs text-gray-500">{{ t('outputQuality.observedCalls') }}</p><p class="text-xl font-semibold" data-testid="quality-observed">{{ data?.totals_available ? data.observed_calls : '—' }}</p></div>
     </div>
     <p v-if="data?.totals_available" class="mt-2 text-xs text-gray-500">{{ t('outputQuality.coverage', { observed: data.observed_calls, total: data.total_calls }) }}</p>
     <p v-if="data?.current_detector" class="mt-1 text-xs text-gray-500" data-testid="quality-current">{{ t('outputQuality.currentDetector', { time: formatTime(data.current_detector.since), observed: data.current_detector.observed_calls, total: data.current_detector.total_calls }) }}</p>
     <p v-if="data?.non_text_calls" class="mt-1 text-xs text-gray-500">{{ t('outputQuality.nonText', { count: data.non_text_calls }) }}</p>
+    <p v-if="data?.text_gap_calls" class="mt-2 text-xs text-amber-700 dark:text-amber-400" role="status">{{ t('outputQuality.textGapNote') }}</p>
     <details v-if="gaps.length" class="mt-2 text-xs text-gray-500" data-testid="quality-gaps">
       <summary class="cursor-pointer">{{ t('outputQuality.gapsTitle') }}</summary>
       <ul class="mt-1 space-y-1"><li v-for="gap in gaps" :key="gap.reason">{{ t('outputQuality.gaps.' + gap.label) }}：{{ gap.count }}</li></ul>
@@ -29,13 +31,13 @@
       <table class="w-full text-left text-xs">
         <thead><tr class="border-b border-gray-200 text-gray-500 dark:border-gray-700">
           <th class="py-2 pr-3">{{ t('outputQuality.account') }}</th>
-          <th class="px-2">{{ t('outputQuality.blankCalls') }}</th><th class="px-2">{{ t('outputQuality.totalCalls') }}</th>
+          <th class="px-2">{{ t('outputQuality.blankCalls') }}</th><th class="px-2">{{ t('outputQuality.textGapCalls') }}</th><th class="px-2">{{ t('outputQuality.totalCalls') }}</th>
           <th class="px-2">{{ t('outputQuality.observedCalls') }}</th><th class="px-2">{{ t('outputQuality.lastBlank') }}</th>
           <th class="px-2">{{ t('outputQuality.pending') }}</th>
         </tr></thead>
         <tbody><tr v-for="row in rows" :key="row.account_id" class="border-b border-gray-100 dark:border-gray-800" data-testid="quality-account">
           <td class="max-w-56 truncate py-2 pr-3" :title="row.account">{{ row.account }}</td>
-          <td class="px-2">{{ row.observed_calls > 0 ? row.blank_calls : '—' }}</td><td class="px-2">{{ row.total_calls }}</td>
+          <td class="px-2">{{ row.observed_calls > 0 ? row.blank_calls : '—' }}</td><td class="px-2 text-amber-700 dark:text-amber-400" data-testid="quality-account-text-gap">{{ row.text_gap_calls ?? '—' }}</td><td class="px-2">{{ row.total_calls }}</td>
           <td class="px-2">{{ row.observed_calls }}</td><td class="whitespace-nowrap px-2">{{ formatTime(row.last_blank_at) }}</td>
           <td class="px-2">{{ row.unmatched_blank_calls }}</td>
         </tr></tbody>
@@ -64,7 +66,7 @@ let controller: AbortController | undefined
 const observed = computed(() => (data.value?.observed_calls ?? 0) > 0)
 const gaps = computed(() => Object.entries(data.value?.coverage_gaps ?? {}).filter(([, count]) => count > 0).map(([reason, count]) => ({
   reason, count,
-  label: reason === 'no_telemetry' ? 'notCollected' : reason === 'legacy_partial' ? 'legacy' : ['stream_failed', 'missing_terminal', 'response_incomplete', 'incomplete_message'].includes(reason) ? 'incomplete' : ['observer_busy', 'item_limit', 'blank_item_limit', 'choice_limit'].includes(reason) ? 'budget' : reason === 'empty_text' || reason === 'no_output' ? 'empty' : 'unknown'
+  label: reason === 'no_telemetry' ? 'notCollected' : reason === 'legacy_partial' ? 'legacy' : ['stream_failed', 'missing_terminal', 'response_incomplete', 'incomplete_message', 'missing_text_terminal'].includes(reason) ? 'incomplete' : ['observer_busy', 'item_limit', 'blank_item_limit', 'choice_limit'].includes(reason) ? 'budget' : reason === 'empty_text' || reason === 'no_output' ? 'empty' : 'unknown'
 })))
 const rows = computed(() => showAll.value ? (data.value?.accounts ?? []) : (data.value?.accounts ?? []).slice(0, 20))
 const stateLabel = computed(() => {

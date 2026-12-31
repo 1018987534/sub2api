@@ -40,10 +40,10 @@ class StatsTest(unittest.TestCase):
         old = self.record(eid='legacy', rid='r1', observed=False)
         self.assertTrue(a.add_record(self.db, old, self.now))
         tool = self.record(eid='tool', rid='r2', at=self.now-timedelta(minutes=2))
-        tool.update(detector_version=2, non_text=True, protocol='responses')
+        tool.update(detector_version=3, non_text=True, protocol='responses')
         self.assertTrue(a.add_record(self.db, tool, self.now))
         failed = self.record(eid='failed', rid='r3', observed=False)
-        failed.update(detector_version=2, gap_reason='missing_terminal', protocol='chat')
+        failed.update(detector_version=3, gap_reason='missing_terminal', protocol='chat')
         self.assertTrue(a.add_record(self.db, failed, self.now))
         snapshot = a.build_snapshot(self.db, self.now, self.tz, self.groups, active=1)
         self.assertEqual((snapshot['total_calls'], snapshot['observed_calls'], snapshot['non_text_calls'], snapshot['telemetry_calls']), (4, 1, 1, 3))
@@ -51,6 +51,51 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(sum(snapshot['coverage_gaps'].values()), snapshot['total_calls']-snapshot['observed_calls'])
         self.assertEqual(snapshot['current_detector']['total_calls'], 4)
         self.assertEqual(snapshot['current_detector']['observed_calls'], 1)
+
+    def test_text_gaps_are_visible_per_account_without_turning_tools_into_blanks(self):
+        for uid in (1, 2, 3):
+            self.usage(uid)
+        self.usage(4, account=13)
+        self.usage(5, account=13)
+        records = [self.record(eid='text-gap', rid='r1', observed=False),
+                   self.record(eid='tool', rid='r2'),
+                   self.record(eid='blank', rid='r3', blank=1),
+                   self.record(eid='legacy-tool', rid='r4', account=13)]
+        for record in records:
+            record.update(detector_version=3, protocol='responses')
+        records[0]['gap_reason'] = 'missing_text_terminal'
+        records[1]['non_text'] = True
+        records[3].update(detector_version=2, non_text=True)
+        for record in records + records:
+            self.assertTrue(a.add_record(self.db, record, self.now))
+        snapshot = self.snapshot()
+        self.assertEqual((snapshot['total_calls'], snapshot['observed_calls'],
+                          snapshot['blank_calls'], snapshot['non_text_calls'],
+                          snapshot['text_gap_calls']), (5, 3, 1, 2, 1))
+        self.assertEqual(snapshot['coverage_gaps'], {'missing_text_terminal': 1, 'no_telemetry': 1})
+        by_account = {r['account_id']: r for r in snapshot['accounts']}
+        self.assertEqual(by_account[12]['text_gap_calls'], 1)
+        self.assertEqual(by_account[13]['text_gap_calls'], 0)
+        self.assertEqual(sum(r['text_gap_calls'] for r in snapshot['accounts']), snapshot['text_gap_calls'])
+
+    def test_confirmed_blank_and_unfinished_other_message_are_both_visible(self):
+        self.usage(1)
+        record = self.record(blank=1)
+        record.update(detector_version=3, gap_reason='missing_text_terminal', protocol='responses')
+        self.assertTrue(a.add_record(self.db, record, self.now))
+        snapshot = self.snapshot()
+        self.assertEqual((snapshot['blank_calls'], snapshot['observed_calls'], snapshot['text_gap_calls']), (1, 1, 1))
+        self.assertEqual(snapshot['coverage_gaps'], {})
+        self.assertEqual(snapshot['status'], 'partial')
+
+    def test_old_tool_only_summaries_are_not_reinterpreted_as_empty_messages(self):
+        self.usage(1)
+        record = self.record()
+        record.update(detector_version=2, non_text=True, protocol='responses')
+        self.assertTrue(a.add_record(self.db, record, self.now))
+        snapshot = self.snapshot()
+        self.assertEqual((snapshot['observed_calls'], snapshot['non_text_calls'], snapshot['text_gap_calls']), (1, 1, 0))
+        self.assertIsNone(snapshot['current_detector'])
 
     def test_long_identity_summaries_roundtrip_without_original_text(self):
         self.usage(1)
@@ -199,7 +244,7 @@ class StatsTest(unittest.TestCase):
             ((str(uid), 'r' + str(uid), 3, 12, 5, since, 1, 0, '[]')
              for uid in range(1, count + 1)))
         self.db.executemany('INSERT INTO observation_details VALUES(?,?,?,?,?)',
-            ((str(uid), 0, '', 'responses', 2) for uid in range(1, count + 1)))
+            ((str(uid), 0, '', 'responses', 3) for uid in range(1, count + 1)))
         callbacks = 0
 
         def bounded_work():

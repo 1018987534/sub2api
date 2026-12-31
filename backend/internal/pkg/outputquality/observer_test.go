@@ -57,7 +57,7 @@ func TestClassifyCompletedMessage(t *testing.T) {
 	for _, tt := range []struct {
 		name, text string
 		blank      bool
-	}{{"space", " ", true}, {"unicode", "\u3000\u00a0\t\n", true}, {"normal", " hello world ", false}, {"indent", "\n  code()\n", false}, {"zero_width_is_not_space", "\u200b", false}} {
+	}{{"empty", "", true}, {"space", " ", true}, {"unicode", "\u3000\u00a0\t\n", true}, {"normal", " hello world ", false}, {"indent", "\n  code()\n", false}, {"zero_width_is_not_space", "\u200b", false}} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, text, blank, known := classify(frame("msg", tt.text))
 			if !known || !text || blank != tt.blank {
@@ -67,7 +67,7 @@ func TestClassifyCompletedMessage(t *testing.T) {
 	}
 }
 func TestClassifyUnknownIsNotNormal(t *testing.T) {
-	for _, b := range [][]byte{[]byte("{broken"), []byte(`{"item":{"type":"message","role":"assistant","content":[]}}`), frame("m", ""), []byte(`{"item":{"type":"message","role":"user","status":"completed","content":[{"type":"output_text","text":" "}]}}`)} {
+	for _, b := range [][]byte{[]byte("{broken"), []byte(`{"item":{"type":"message","role":"assistant","content":[]}}`), []byte(`{"item":{"type":"message","role":"user","status":"completed","content":[{"type":"output_text","text":" "}]}}`)} {
 		_, _, blank, known := classify(b)
 		if blank || known {
 			t.Fatalf("unknown schema claimed known: %s", b)

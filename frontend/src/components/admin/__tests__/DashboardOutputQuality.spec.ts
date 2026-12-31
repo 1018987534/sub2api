@@ -44,6 +44,27 @@ describe('DashboardOutputQuality', () => {
     expect(wrapper.get('[data-testid="quality-observed"]').text()).toBe('80')
     wrapper.unmount()
   })
+  it('shows text gaps per account without mixing them into blank or observed calls', async () => {
+    const s = snapshot()
+    s.text_gap_calls = 7
+    s.accounts[0]!.text_gap_calls = 7
+    s.accounts[1]!.text_gap_calls = 0
+    s.coverage_gaps = { missing_text_terminal: 7, no_telemetry: 13 }
+    getOutputQuality.mockResolvedValue(s)
+    const wrapper = mount(DashboardOutputQuality); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-text-gap"]').text()).toBe('7')
+    expect(wrapper.findAll('[data-testid="quality-account-text-gap"]').map(row => row.text())).toEqual(['7', '0'])
+    expect(wrapper.get('[data-testid="quality-blank"]').text()).toBe('2')
+    expect(wrapper.get('[data-testid="quality-observed"]').text()).toBe('80')
+    expect(wrapper.get('[role="status"]').text()).toContain('outputQuality.textGapNote')
+    expect(wrapper.get('[data-testid="quality-gaps"]').text()).toContain('outputQuality.gaps.incomplete：7')
+    wrapper.unmount()
+  })
+  it('does not invent a zero text-gap count for a legacy snapshot', async () => {
+    const wrapper = mount(DashboardOutputQuality); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-text-gap"]').text()).toBe('—')
+    wrapper.unmount()
+  })
   it('does not turn missing coverage into zero blanks', async () => {
     const s = snapshot(); s.observed_calls = 0; s.blank_calls = 0; s.accounts[0]!.observed_calls = 0
     getOutputQuality.mockResolvedValue(s)

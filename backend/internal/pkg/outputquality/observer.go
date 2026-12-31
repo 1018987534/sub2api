@@ -1,5 +1,5 @@
 // Package outputquality classifies completed output and asynchronously writes
-// bounded metadata summaries. Ordinary Responses deltas are untouched.
+// bounded metadata summaries. Responses text deltas only set an atomic flag.
 // It has no account mutation, database, billing-pool or scheduler dependency.
 package outputquality
 
@@ -88,12 +88,13 @@ type Collector struct {
 // Attempt is a small request-local value. It never owns response buffers or a context.
 // Atomic scalar operations also tolerate a cancelled reader finishing concurrently.
 type Attempt struct {
-	c            *Collector
-	meta         Meta
-	seq          uint64
-	closed, busy uint32
-	state        *verdictState
-	access       uint32
+	c             *Collector
+	meta          Meta
+	seq           uint64
+	closed, busy  uint32
+	textDeltaSeen uint32
+	state         *verdictState
+	access        uint32
 }
 
 func Root() string {
@@ -181,8 +182,12 @@ func (c *Collector) Begin(groupPlatform string, m Meta) Attempt {
 
 func (a *Attempt) Observe(data []byte, eventType string) {
 	// Do not convert ordinary token buffers into strings.
+	if eventType == "response.output_text.delta" {
+		a.ObserveString("", eventType)
+		return
+	}
 	switch eventType {
-	case "response.output_item.done", "response.completed", "response.done", "response.failed", "response.incomplete", "error":
+	case "response.output_item.added", "response.content_part.added", "response.content_part.done", "response.output_text.done", "response.refusal.done", "response.output_item.done", "response.completed", "response.done", "response.failed", "response.incomplete", "error":
 		if a.c != nil {
 			a.ObserveString(string(data), eventType)
 		}
@@ -194,6 +199,9 @@ func (a *Attempt) Finish() {
 		return
 	}
 	summary := verdictSummary{partial: true, reason: "missing_terminal"}
+	if atomic.LoadUint32(&a.textDeltaSeen) != 0 {
+		summary.reason = "missing_text_terminal"
+	}
 	if atomic.LoadUint32(&a.busy) != 0 {
 		summary.reason = "observer_busy"
 	}
@@ -206,6 +214,9 @@ func (a *Attempt) Finish() {
 			}
 			if reason == "" && !v.complete && v.pendingError {
 				reason = "stream_failed"
+			}
+			if reason == "" && (len(v.pendingText) > 0 || (atomic.LoadUint32(&a.textDeltaSeen) != 0 && len(v.items) == 0)) {
+				reason = "missing_text_terminal"
 			}
 			if reason == "" && !v.complete {
 				reason = "missing_terminal"
@@ -316,7 +327,7 @@ func (c *Collector) run() {
 			}
 		}
 		sort.Strings(items)
-		r := Record{BlankItems: items, Version: 1, DetectorVersion: 2, EventID: c.runID + ":" + strconv.FormatUint(j.seq, 10), Platform: "openai", Meta: j.unpackMeta(), At: time.Now().UTC(), Observed: j.summary.observed || len(items) > 0, BlankMessages: len(items), Partial: j.summary.partial, NonText: j.summary.nontext, GapReason: j.summary.reason, Protocol: j.summary.protocol}
+		r := Record{BlankItems: items, Version: 1, DetectorVersion: 3, EventID: c.runID + ":" + strconv.FormatUint(j.seq, 10), Platform: "openai", Meta: j.unpackMeta(), At: time.Now().UTC(), Observed: j.summary.observed || len(items) > 0, BlankMessages: len(items), Partial: j.summary.partial, NonText: j.summary.nontext, GapReason: j.summary.reason, Protocol: j.summary.protocol}
 		if !open() {
 			return
 		}

@@ -32,7 +32,7 @@ func TestLongResponsesAndToolOnlyCallsAreCovered(t *testing.T) {
 			a.Observe(nil, "response.completed")
 			a.Finish()
 			r := records(t, c)
-			if len(r) != 1 || !r[0].Observed || r[0].Partial || r[0].BlankMessages != 0 || r[0].DetectorVersion != 2 {
+			if len(r) != 1 || !r[0].Observed || r[0].Partial || r[0].BlankMessages != 0 || r[0].DetectorVersion != 3 {
 				t.Fatalf("%+v", r)
 			}
 			wantNonText := kind == "large_reasoning" || kind == "many_tools" || kind == "json"

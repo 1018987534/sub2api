@@ -341,6 +341,7 @@ export async function getBatchApiKeysUsage(
 }
 
 export interface OutputQualityCounts {
+  text_gap_calls?: number
   non_text_calls?: number
   telemetry_calls?: number
   total_calls: number

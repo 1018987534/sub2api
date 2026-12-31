@@ -90,12 +90,12 @@ def add_record(db, r, now):
     allowed_reasons = {'', 'observer_busy', 'unknown_item', 'incomplete_message', 'message_identity',
                        'unknown_content', 'empty_text', 'conflicting_message', 'item_limit',
                        'blank_item_limit', 'response_incomplete', 'stream_failed', 'invalid_json',
-                       'choice_limit', 'unknown_role', 'missing_terminal', 'no_output'}
+                       'choice_limit', 'unknown_role', 'missing_terminal', 'missing_text_terminal', 'no_output'}
     protocol = r.get('protocol', '')
     version = r.get('detector_version', 1)
     if reason not in allowed_reasons or protocol not in ('', 'responses', 'responses_json', 'responses_ws', 'chat'):
         return False
-    if type(r.get('non_text', False)) is not bool or type(version) is not int or version not in (1, 2):
+    if type(r.get('non_text', False)) is not bool or type(version) is not int or version not in (1, 2, 3):
         return False
     if r.get('non_text') and (not r['observed'] or r['blank_messages']):
         return False
@@ -249,7 +249,7 @@ def build_snapshot(db, now, tz, groups, enabled_since='', dropped=0, errors=0, a
     db.execute('DROP TABLE IF EXISTS temp.output_quality_scores')
     db.execute('''CREATE TEMP TABLE output_quality_scores(
       usage_id INTEGER PRIMARY KEY,observed INTEGER,blank INTEGER,messages INTEGER,last_blank TEXT,
-      non_text INTEGER,reason TEXT,detector_version INTEGER)''')
+      non_text INTEGER,text_gap INTEGER,reason TEXT,detector_version INTEGER)''')
     score_sql = '''WITH matches AS (
       SELECT o.event_id,min(u.id) AS usage_id FROM observations o JOIN usage u
        ON u.request_id=o.request_id AND u.api_key_id=o.api_key_id AND u.account_id=o.account_id AND u.group_id=o.group_id
@@ -260,6 +260,7 @@ def build_snapshot(db, now, tz, groups, enabled_since='', dropped=0, errors=0, a
     ) SELECT m.usage_id,max(o.observed) AS observed,max(o.blank_messages>0) AS blank,
        coalesce(max(messages.messages),0) AS messages,max(CASE WHEN o.blank_messages>0 THEN o.at END) AS last_blank,
        max(coalesce(d.non_text,0)) AS non_text,
+       max(CASE WHEN d.reason IN ('empty_text','incomplete_message','missing_text_terminal') THEN 1 ELSE 0 END) AS text_gap,
        max(CASE WHEN o.observed=0 THEN coalesce(nullif(d.reason,''),'legacy_partial') END) AS reason,
        max(coalesce(d.detector_version,1)) AS detector_version
        FROM matches m JOIN observations o ON o.event_id=m.event_id
@@ -268,7 +269,9 @@ def build_snapshot(db, now, tz, groups, enabled_since='', dropped=0, errors=0, a
     db.execute('INSERT INTO output_quality_scores ' + score_sql, (lower, upper))
     sql = '''SELECT u.account_id,count(*) AS total_calls,coalesce(sum(s.observed),0) AS observed_calls,
       coalesce(sum(s.blank),0) AS blank_calls,coalesce(sum(s.messages),0) AS blank_messages,max(s.last_blank) AS last_blank_at,
-      coalesce(sum(s.non_text),0) AS non_text_calls,count(s.usage_id) AS telemetry_calls
+      coalesce(sum(s.non_text),0) AS non_text_calls,
+      coalesce(sum(s.text_gap),0) AS text_gap_calls,
+      count(s.usage_id) AS telemetry_calls
       FROM usage u LEFT JOIN output_quality_scores s ON s.usage_id=u.id WHERE %s GROUP BY u.account_id''' % scope
     rows = [dict(r) for r in db.execute(sql, (lower, upper))]
     unmatched_sql = '''SELECT account_id,count(*) AS n FROM (
@@ -282,16 +285,16 @@ def build_snapshot(db, now, tz, groups, enabled_since='', dropped=0, errors=0, a
     for account_id in unmatched:
         if account_id not in found:
             row = dict(account_id=account_id, total_calls=0, observed_calls=0, blank_calls=0, blank_messages=0, last_blank_at=None,
-                       non_text_calls=0, telemetry_calls=0)
+                       non_text_calls=0, text_gap_calls=0, telemetry_calls=0)
             rows.append(row)
     for row in rows:
         row['account'] = get_meta(db, 'account:' + str(row['account_id']), '#' + str(row['account_id']))
         row['unmatched_blank_calls'] = unmatched.get(row['account_id'], 0)
-    rows.sort(key=lambda r: (-r['blank_calls'], -r['unmatched_blank_calls'], -r['total_calls'], r['account_id']))
-    totals = {k: sum(r[k] for r in rows) for k in ('total_calls', 'observed_calls', 'blank_calls', 'blank_messages', 'non_text_calls', 'telemetry_calls')}
+    rows.sort(key=lambda r: (-r['blank_calls'], -r['text_gap_calls'], -r['unmatched_blank_calls'], -r['total_calls'], r['account_id']))
+    totals = {k: sum(r[k] for r in rows) for k in ('total_calls', 'observed_calls', 'blank_calls', 'blank_messages', 'non_text_calls', 'text_gap_calls', 'telemetry_calls')}
     gaps_sql = "SELECT CASE WHEN s.usage_id IS NULL THEN 'no_telemetry' ELSE coalesce(s.reason,'incomplete') END AS reason,count(*) AS n FROM usage u LEFT JOIN output_quality_scores s ON s.usage_id=u.id WHERE " + scope + " AND coalesce(s.observed,0)=0 GROUP BY 1"
     gaps = {r['reason']: r['n'] for r in db.execute(gaps_sql, (lower, upper))}
-    since_row = db.execute('SELECT o.at FROM observations o INDEXED BY obs_at CROSS JOIN observation_details d ON o.event_id=d.event_id WHERE d.detector_version=2 AND o.at>=? AND o.at<? ORDER BY o.at LIMIT 1', (lower, upper)).fetchone()
+    since_row = db.execute('SELECT o.at FROM observations o INDEXED BY obs_at CROSS JOIN observation_details d ON o.event_id=d.event_id WHERE d.detector_version=3 AND o.at>=? AND o.at<? ORDER BY o.at LIMIT 1', (lower, upper)).fetchone()
     since = since_row[0] if since_row else None
     recent = None
     if since:
@@ -299,7 +302,7 @@ def build_snapshot(db, now, tz, groups, enabled_since='', dropped=0, errors=0, a
         recent = dict(db.execute(recent_sql, (since, upper)).fetchone())
         recent['since'] = since
     status = 'ready'
-    if totals['observed_calls'] < totals['total_calls'] or dropped or errors or unmatched:
+    if totals['observed_calls'] < totals['total_calls'] or totals['text_gap_calls'] or dropped or errors or unmatched:
         status = 'partial'
     if backlog:
         status = 'catching_up'

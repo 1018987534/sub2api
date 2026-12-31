@@ -15,6 +15,8 @@ const MaxBlankItems = 64
 type verdictState struct {
 	events                        int
 	items                         map[string]bool
+	pendingText                   map[string]bool
+	pendingTextIndex              map[string]string
 	known, complete, pendingError bool
 	reason, protocol, responseID  string
 	chat                          map[int64]*chatChoice
@@ -82,7 +84,7 @@ func (v *verdictState) item(item gjson.Result, fallback string) {
 		v.gap("unknown_content")
 		return
 	}
-	count, total, nonblank, valid := 0, 0, false, true
+	count, nonblank, valid := 0, false, true
 	content.ForEach(func(_, part gjson.Result) bool {
 		count++
 		switch part.Get("type").String() {
@@ -92,7 +94,6 @@ func (v *verdictState) item(item gjson.Result, fallback string) {
 				valid = false
 				return false
 			}
-			total += len(text.Str)
 			if strings.TrimSpace(text.Str) != "" {
 				nonblank = true
 			}
@@ -108,16 +109,90 @@ func (v *verdictState) item(item gjson.Result, fallback string) {
 		}
 		return true
 	})
-	if !valid || count == 0 {
+	if !valid {
 		v.gap("unknown_content")
 		return
 	}
-	if total == 0 && !nonblank {
+	if count == 0 {
 		v.gap("empty_text")
 		return
 	}
 	v.addText(key, !nonblank)
+	if alias := v.pendingTextIndex[fallback]; alias != "" {
+		if alias != key && key != fallback && alias != fallback {
+			v.gap("conflicting_message")
+		}
+		delete(v.pendingText, alias)
+		delete(v.pendingTextIndex, fallback)
+	}
+	delete(v.pendingText, key)
+	delete(v.pendingText, fallback)
 }
+
+// Retain only bounded message identities, never text or tool arguments.
+// A completed text part is not an authoritative assistant-message terminal.
+func (v *verdictState) textStarted(root gjson.Result, eventType string) {
+	key := root.Get("item_id").String()
+	if eventType == "response.output_item.added" {
+		item := root.Get("item")
+		if item.Get("type").String() != "message" || item.Get("role").String() != "assistant" {
+			return
+		}
+		key = item.Get("id").String()
+	} else if eventType == "response.content_part.added" || eventType == "response.content_part.done" {
+		kind := root.Get("part.type").String()
+		if kind != "output_text" && kind != "refusal" {
+			return
+		}
+	}
+	fallback := ""
+	if index := root.Get("output_index"); index.Type == gjson.Number && index.Int() >= 0 {
+		fallback = "#" + index.Raw
+	}
+	if len(fallback) > 192 {
+		v.gap("message_identity")
+		return
+	}
+	if key == "" {
+		key = fallback
+	}
+	if key == "" || len(key) > 192 {
+		v.gap("message_identity")
+		return
+	}
+	if _, done := v.items[key]; done {
+		return
+	}
+	if _, exists := v.pendingText[key]; exists {
+		return
+	}
+	if len(v.pendingText)+len(v.items) >= MaxItems {
+		v.gap("item_limit")
+		return
+	}
+	if v.pendingText == nil {
+		v.pendingText = make(map[string]bool)
+	}
+	if fallback != "" {
+		if alias := v.pendingTextIndex[fallback]; alias != "" && alias != key && v.pendingText[alias] {
+			if alias != fallback {
+				v.gap("conflicting_message")
+				return
+			}
+			delete(v.pendingText, alias)
+		}
+		if len(v.pendingTextIndex) >= MaxItems {
+			v.gap("item_limit")
+			return
+		}
+		if v.pendingTextIndex == nil {
+			v.pendingTextIndex = make(map[string]string)
+		}
+		v.pendingTextIndex[strings.Clone(fallback)] = strings.Clone(key)
+	}
+	v.pendingText[strings.Clone(key)] = true
+}
+
 func (v *verdictState) addText(key string, blank bool) {
 	if old, ok := v.items[key]; ok {
 		if old != blank {
@@ -166,13 +241,20 @@ func (v *verdictState) response(root gjson.Result) {
 	})
 }
 
-// Ordinary Responses deltas return before parsing, allocation, locking or copying.
+// Text deltas set one scalar before returning, without parsing or retaining data.
 func (a *Attempt) ObserveString(data, eventType string) {
 	if a.c == nil {
 		return
 	}
+	if eventType == "response.output_text.delta" {
+		// Hot tokens only set a scalar: no parsing, locking or buffer retention.
+		if atomic.LoadUint32(&a.closed) == 0 && atomic.LoadUint32(&a.textDeltaSeen) == 0 {
+			atomic.StoreUint32(&a.textDeltaSeen, 1)
+		}
+		return
+	}
 	switch eventType {
-	case "response.output_item.done", "response.completed", "response.done", "response.failed", "response.incomplete", "error":
+	case "response.output_item.added", "response.content_part.added", "response.content_part.done", "response.output_text.done", "response.refusal.done", "response.output_item.done", "response.completed", "response.done", "response.failed", "response.incomplete", "error":
 	default:
 		return
 	}
@@ -202,6 +284,11 @@ func (a *Attempt) ObserveString(data, eventType string) {
 	}
 	if !gjson.Valid(data) {
 		v.gap("invalid_json")
+		return
+	}
+	switch eventType {
+	case "response.output_item.added", "response.content_part.added", "response.content_part.done", "response.output_text.done", "response.refusal.done":
+		v.textStarted(gjson.Parse(data), eventType)
 		return
 	}
 	if eventType == "response.output_item.done" {
@@ -300,7 +387,7 @@ func (v *verdictState) chatEvent(root gjson.Result, streaming bool) {
 		}
 		text := message.Get("content")
 		if text.Type == gjson.String {
-			c.text = c.text || len(text.Str) > 0
+			c.text = true
 			c.nonblank = c.nonblank || strings.TrimSpace(text.Str) != ""
 		} else if text.Exists() && text.Type != gjson.Null {
 			v.gap("unknown_content")

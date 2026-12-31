@@ -1,5 +1,7 @@
 export default {
   outputQuality: {
+    "textGapCalls": "Text calls to review",
+    "textGapNote": "Text events lack a complete message, or the text structure is empty. These are separate from confirmed blanks and tool-only calls. Missing historical evidence is not backfilled.",
     "currentDetector": "Since this upgrade ({time}): observed {observed} / total {total}. Earlier missing evidence is not backfilled.",
     "nonText": "Includes {count} tool-only or reasoning-only calls without an independent text message; this does not certify conversation quality.",
     "gapsTitle": "Unobserved call reasons",
@@ -12,7 +14,7 @@ export default {
     "observedCalls": "Observed calls",
     "messages": "{count} complete blank messages",
     "coverage": "Observed {observed} / total {total}; unobserved calls are not confirmed normal.",
-    "definition": "Only complete, independent, whitespace-only assistant messages count. Multiple blank messages in one call count as one call. Normal spaces and indentation do not count.",
+    "definition": "Complete independent assistant text that is empty or whitespace-only counts once per call. Normal spaces, indentation and tool placeholders do not count.",
     "ready": "Updated",
     "partial": "Partial coverage",
     "unavailable": "Not collected",

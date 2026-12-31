@@ -9,6 +9,7 @@ import (
 )
 
 type Counts struct {
+	TextGapCalls   int64 `json:"text_gap_calls"`
 	NonTextCalls   int64 `json:"non_text_calls"`
 	TelemetryCalls int64 `json:"telemetry_calls"`
 	TotalCalls     int64 `json:"total_calls"`
@@ -60,7 +61,7 @@ func unavailable(now time.Time) Snapshot {
 	return Snapshot{Version: 1, Scope: "gpt_groups", GroupPlatform: "openai", Status: "unavailable", Date: now.Format("2006-01-02"), Timezone: now.Location().String(), Accounts: []AccountStats{}}
 }
 func validCounts(c Counts) bool {
-	return c.NonTextCalls >= 0 && c.NonTextCalls <= c.ObservedCalls && c.TelemetryCalls >= 0 && c.TelemetryCalls <= c.TotalCalls && c.TotalCalls >= 0 && c.BlankCalls >= 0 && c.BlankCalls <= c.ObservedCalls && c.ObservedCalls <= c.TotalCalls && c.BlankMessages >= c.BlankCalls
+	return c.TextGapCalls >= 0 && c.TextGapCalls <= c.TotalCalls && c.NonTextCalls >= 0 && c.NonTextCalls <= c.ObservedCalls && c.TelemetryCalls >= 0 && c.TelemetryCalls <= c.TotalCalls && c.TotalCalls >= 0 && c.BlankCalls >= 0 && c.BlankCalls <= c.ObservedCalls && c.ObservedCalls <= c.TotalCalls && c.BlankMessages >= c.BlankCalls
 }
 
 // ReadSnapshot never touches the database and caps private file reads at 1 MiB.

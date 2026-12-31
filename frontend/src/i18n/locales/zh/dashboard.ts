@@ -1,5 +1,7 @@
 export default {
   outputQuality: {
+    "textGapCalls": "文本待核",
+    "textGapNote": "出现文本事件但未确认完整消息，或文本结构为空；不混入确认空白，也不归为纯工具轮。历史缺失不倒填。",
     "currentDetector": "本次升级后（{time}起）：已检测 {observed} / 总调用 {total}；此前缺失不倒填。",
     "nonText": "已检测中有 {count} 次为纯工具或推理输出，无独立文本消息；不代表对话能力正常。",
     "gapsTitle": "查看未覆盖原因",
@@ -12,7 +14,7 @@ export default {
     "observedCalls": "已检测调用数",
     "messages": "完整空白消息 {count} 条",
     "coverage": "已检测 {observed} / 总调用 {total}；未覆盖不能当作正常。",
-    "definition": "一条完整独立助手消息仅含空白才计数；同一调用多条空白消息只计一次。正常空格和缩进不计。",
+    "definition": "完整独立助手文本为空或仅含空白才计数；同一调用只计一次。正常空格、缩进和工具占位不计。",
     "ready": "已更新",
     "partial": "部分覆盖",
     "unavailable": "未采集",
