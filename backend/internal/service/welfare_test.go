@@ -84,7 +84,7 @@ func welfareFixture(t *testing.T) *WelfareService {
 	})
 	_, err = db.Exec(`
 CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
-CREATE TABLE users(id BIGINT PRIMARY KEY,email TEXT,status TEXT DEFAULT 'active',
+CREATE TABLE users(id BIGINT PRIMARY KEY,email TEXT,username TEXT NOT NULL DEFAULT '',status TEXT DEFAULT 'active',
  created_at TIMESTAMPTZ DEFAULT NOW()-INTERVAL '7 days',updated_at TIMESTAMPTZ DEFAULT NOW(),
  deleted_at TIMESTAMPTZ,balance NUMERIC(20,8) DEFAULT 0.10000001);
 CREATE TABLE auth_identities(id BIGSERIAL PRIMARY KEY,user_id BIGINT,provider_type TEXT,
@@ -95,7 +95,7 @@ CREATE TABLE lottery_balance_ledger(id BIGSERIAL PRIMARY KEY,winner_id BIGINT NO
  balance_after NUMERIC(20,8),created_at TIMESTAMPTZ);
 CREATE TABLE redeem_codes(id BIGSERIAL PRIMARY KEY,type TEXT,value NUMERIC);
 CREATE TABLE affiliate_rebates(id BIGSERIAL PRIMARY KEY);
-INSERT INTO users(id,email) SELECT n,'fixture-'||n||'@example.test' FROM generate_series(1,50) n;
+INSERT INTO users(id,email,username) SELECT n,'fixture-'||n||'@example.test','fixture-user-'||n FROM generate_series(1,50) n;
 INSERT INTO auth_identities(user_id,provider_type,provider_key,provider_subject,verified_at,metadata)
  SELECT id,'email','email',email,NOW(),'{"email_ownership_verified":true}'::jsonb FROM users;
 `)
@@ -108,6 +108,47 @@ INSERT INTO auth_identities(user_id,provider_type,provider_key,provider_subject,
 	}
 	return &WelfareService{db: db, secret: []byte("test-only-welfare-secret-0123456789"), now: time.Now}
 }
+func TestWelfareAdminRecipientDetails(t *testing.T) {
+	s := welfareFixture(t)
+	ctx := context.Background()
+	batch := welfareBatchFixture(t, s, 3)
+	_, err := s.Claim(ctx, welfareInput(t, s, 2, batch.Codes[0].Code, "203.0.113.2", ""))
+	require.NoError(t, err)
+	_, err = s.Claim(ctx, welfareInput(t, s, 3, batch.Codes[1].Code, "203.0.113.3", ""))
+	require.NoError(t, err)
+	// These are current account details, not a stale claim-time snapshot.
+	_, err = s.db.ExecContext(ctx, `UPDATE users SET username=$1,email=$2,deleted_at=NOW() WHERE id=2`, "领取人 <管理员>", "updated@example.test")
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(ctx, `UPDATE users SET username='' WHERE id=3`)
+	require.NoError(t, err)
+	codes, err := s.ListCodes(ctx, batch.Batch.ID, 1, 20, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, codes.Total)
+	require.Len(t, codes.Items, 3)
+	require.EqualValues(t, 2, *codes.Items[0].UsedBy)
+	require.Equal(t, "领取人 <管理员>", codes.Items[0].UsedByUsername)
+	require.Equal(t, "updated@example.test", codes.Items[0].UsedByEmail)
+	require.Empty(t, codes.Items[1].UsedByUsername)
+	require.Equal(t, "fixture-3@example.test", codes.Items[1].UsedByEmail)
+	require.Nil(t, codes.Items[2].UsedBy)
+	require.Empty(t, codes.Items[2].UsedByUsername)
+	require.Empty(t, codes.Items[2].UsedByEmail)
+	claims, err := s.ListClaims(ctx, batch.Batch.ID, 2, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, claims.Total)
+	require.Len(t, claims.Items, 1)
+	require.EqualValues(t, 2, claims.Items[0].UserID)
+	require.Equal(t, codes.Items[0].UsedByUsername, claims.Items[0].Username)
+	require.Equal(t, codes.Items[0].UsedByEmail, claims.Items[0].Email)
+	exported, err := s.ExportCodes(ctx, batch.Batch.ID)
+	require.NoError(t, err)
+	require.Len(t, exported, 1)
+	raw, err := json.Marshal(exported)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "used_by_email")
+	require.NotContains(t, string(raw), "used_by_username")
+}
+
 func welfareBatchFixture(t *testing.T, s *WelfareService, count int) *WelfareGenerateResult {
 	t.Helper()
 	no := false
@@ -264,6 +305,10 @@ func TestWelfareRealPostgresGiveawayDefaultsAndIndependentEmailRule(t *testing.T
 	require.False(t, result.Batch.RequireVerifiedEmail)
 	require.True(t, result.Batch.DeviceLimit)
 	input := welfareInput(t, s, 2, result.Codes[0].Code, "203.0.113.2", "")
+	missingSession := input
+	missingSession.DeviceToken = ""
+	_, err = s.Claim(ctx, missingSession)
+	require.ErrorIs(t, err, ErrWelfareBrowserSession, "a missing cookie is not an IP collision or an expired challenge")
 	// Reproduce the reported batch: zero hours, but the independent email gate on.
 	_, err = s.db.Exec("UPDATE welfare_batches SET require_verified_email=true WHERE id=$1", result.Batch.ID)
 	require.NoError(t, err)

@@ -112,7 +112,7 @@ func (s *WelfareService) Claim(ctx context.Context, input WelfareClaimInput) (*W
 	}
 	deviceID, err := s.DeviceID(input.DeviceToken)
 	if err != nil {
-		return nil, err
+		return nil, ErrWelfareBrowserSession
 	}
 	var challenge welfareChallenge
 	if err = s.verify(input.ClaimToken, &challenge); err != nil {

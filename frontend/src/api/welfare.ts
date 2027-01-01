@@ -10,8 +10,8 @@ export interface WelfareCreate {
   name: string; amount: string; count: number; starts_at?: string; expires_at: string
   min_account_age_hours: number; require_verified_email: boolean; require_captcha: boolean; device_limit: boolean
 }
-export interface WelfareCode { id: number; code: string; used_by?: number; used_at?: string }
-export interface WelfareClaim { id: number; user_id: number; email: string; code: string; amount: string; created_at: string }
+export interface WelfareCode { id: number; code: string; used_by?: number; used_by_username?: string; used_by_email?: string; used_at?: string }
+export interface WelfareClaim { id: number; user_id: number; username: string; email: string; code: string; amount: string; created_at: string }
 export interface WelfarePage<T> { items: T[]; total: number; page: number; page_size: number }
 export interface WelfareGenerated { batch: WelfareBatch; codes: WelfareCode[] }
 export interface WelfareCapabilities { captcha_available: boolean; phone_verification_available: boolean }

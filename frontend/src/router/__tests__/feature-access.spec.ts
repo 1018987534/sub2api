@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type NavigationGuard = (
   to: Record<string, any>,
@@ -9,6 +9,8 @@ type NavigationGuard = (
 const routerHarness = vi.hoisted(() => ({
   guard: null as NavigationGuard | null,
 }))
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 const authStore = vi.hoisted(() => ({
   checkAuth: vi.fn(),
@@ -120,6 +122,18 @@ describe('feature route guard', () => {
     appStore.publicSettingsLoaded = false
     appStore.cachedPublicSettings = null
     appStore.fetchPublicSettings.mockReset()
+  })
+
+  it('upgrades the HTTP redemption route before auth or cookie-dependent API work', async () => {
+    const replace = vi.fn()
+    vi.stubGlobal('window', { location: { href: 'http://example.test/dashboard', replace } })
+    const authChecks = authStore.checkAuth.mock.calls.length
+    const { navigation, next } = runGuard({}, '/redeem')
+    await navigation
+    expect(replace).toHaveBeenCalledWith('https://example.test/redeem')
+    expect(next).toHaveBeenCalledWith(false)
+    expect(authStore.checkAuth.mock.calls.length).toBe(authChecks)
+    expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
   })
 
   it('allows any authenticated user to access image studio', async () => {

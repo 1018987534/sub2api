@@ -2,7 +2,9 @@ package handler
 
 import (
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -11,6 +13,18 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWelfareSecureCookieIsNotSentOnHTTP(t *testing.T) {
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	https, err := url.Parse("https://example.test/redeem")
+	require.NoError(t, err)
+	httpURL, err := url.Parse("http://example.test/redeem")
+	require.NoError(t, err)
+	jar.SetCookies(https, []*http.Cookie{{Name: welfareDeviceCookie, Value: "signed-session-fixture", Path: "/", Secure: true, HttpOnly: true}})
+	require.Len(t, jar.Cookies(https), 1)
+	require.Empty(t, jar.Cookies(httpURL), "an HTTP page cannot retain the HTTPS-only redemption session")
+}
 
 func TestWelfareClientIPIgnoresSpoofedUntrustedForwarding(t *testing.T) {
 	gin.SetMode(gin.TestMode)

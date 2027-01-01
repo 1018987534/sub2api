@@ -6,7 +6,7 @@ vi.mock('@/api/welfare', () => ({ welfareAPI: api }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: api.showError, showSuccess: api.showSuccess }) }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key }) }))
 const batch = { id: 21, name: 'internal-name', amount: '1.00000000', status: 'open', starts_at: '2026-01-01T00:00:00Z', expires_at: '2028-01-01T00:00:00Z', issued_count: 100, claimed_count: 1, min_account_age_hours: 24, require_verified_email: true, require_captcha: true, device_limit: true }
-const codes = [{ id: 1, code: 'WF-12345678901234567890123456789012' }, { id: 2, code: 'WF-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', used_by: 7 }]
+const codes = [{ id: 1, code: 'WF-12345678901234567890123456789012' }, { id: 2, code: 'WF-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', used_by: 7, used_by_username: '领取人 <img src=x onerror=alert(1)>', used_by_email: 'recipient@example.test' }]
 let view: VueWrapper | undefined
 const copy = vi.fn()
 function button(text: string) { return view!.findAll('button').find(button => button.text() === text)! }
@@ -18,12 +18,33 @@ beforeEach(() => {
   api.list.mockImplementation(async (page = 1) => ({ items: [{ ...batch }], total: 45, page, page_size: 20 }))
   api.create.mockResolvedValue({ batch, codes }); api.generate.mockResolvedValue({ batch: { ...batch, issued_count: 102 }, codes })
   api.codes.mockImplementation(async (_id, page = 1) => ({ items: codes, total: 30, page, page_size: 20 }))
-  api.claims.mockResolvedValue({ items: [{ id: 1, user_id: 7, email: 'recipient@example.test', code: codes[1].code, amount: '1', created_at: '2027-01-01T00:00:00Z' }], total: 1, page: 1 })
+  api.claims.mockResolvedValue({ items: [{ id: 1, user_id: 7, username: codes[1].used_by_username, email: 'recipient@example.test', code: codes[1].code, amount: '1', created_at: '2027-01-01T00:00:00Z' }], total: 1, page: 1 })
   api.status.mockImplementation(async (_id, status) => ({ ...batch, status }))
   api.export.mockResolvedValue(codes[0].code)
 })
 afterEach(() => view?.unmount())
 describe('WelfareView administration', () => {
+  it('shows recipient ID, account name and email in both tables, with safe text and unused placeholders', async () => {
+    await render(); await button('welfare.manage').trigger('click'); await flushPromises()
+    const rows = view!.findAll('[data-testid=code-row]')
+    expect(rows[0].findAll('td').map(cell => cell.text())).toEqual([codes[0].code, '—', '—', '—', 'welfare.unused'])
+    expect(rows[1].findAll('td').slice(0, 4).map(cell => cell.text())).toEqual([codes[1].code, '7', codes[1].used_by_username, 'recipient@example.test'])
+    expect(rows[1].find('img').exists()).toBe(false)
+    await button('welfare.claims').trigger('click'); await flushPromises()
+    const claimRow = view!.get('[data-testid=claim-row]')
+    expect(claimRow.findAll('td').slice(0, 3).map(cell => cell.text())).toEqual(['7', codes[1].used_by_username, 'recipient@example.test'])
+    expect(claimRow.find('img').exists()).toBe(false)
+  })
+  it('retains the email when an existing recipient has no account name', async () => {
+    api.codes.mockResolvedValue({ items: [{ ...codes[1], used_by_username: '' }], total: 1, page: 1 })
+    api.claims.mockResolvedValue({ items: [{ id: 1, user_id: 7, username: '', email: 'recipient@example.test', code: codes[1].code, amount: '1', created_at: '2027-01-01T00:00:00Z' }], total: 1, page: 1 })
+    await render(); await button('welfare.manage').trigger('click'); await flushPromises()
+    expect(view!.get('[data-testid=code-row]').findAll('td')[2].text()).toBe('—')
+    expect(view!.get('[data-testid=code-row]').text()).toContain('recipient@example.test')
+    await button('welfare.claims').trigger('click'); await flushPromises()
+    expect(view!.get('[data-testid=claim-row]').findAll('td')[1].text()).toBe('—')
+    expect(view!.get('[data-testid=claim-row]').text()).toContain('recipient@example.test')
+  })
   it('shows the saved email rule independently of a zero-hour account age', async () => {
     api.list.mockResolvedValue({ items: [{ ...batch, min_account_age_hours: 0 }], total: 1, page: 1 })
     await render(); await button('welfare.manage').trigger('click'); await flushPromises()

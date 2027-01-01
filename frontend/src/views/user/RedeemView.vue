@@ -51,19 +51,11 @@
               </p>
             </div>
 
-            <section v-if="preparation" class="space-y-3 rounded-lg bg-gray-50 p-4 text-sm dark:bg-dark-800">
-              <h3 class="font-semibold">{{ t('welfare.reward') }} · {{ preparation.amount }} coins</h3>
-              <p>{{ preparation.min_account_age_hours > 0 ? t('welfare.rules', { hours: preparation.min_account_age_hours }) : t('welfare.rulesNoAge') }}</p>
-              <p>{{ t('welfare.sharedIP') }}</p>
-              <p v-if="preparation.require_verified_email">{{ t('welfare.emailRule') }}</p>
-              <p v-if="preparation.device_limit">{{ t('welfare.deviceRule') }}</p>
-              <p>{{ t('welfare.expiresAt') }}: {{ formatDateTime(preparation.expires_at) }}</p>
-              <CaptchaChallenge v-if="captchaRequired && publicSettings" ref="captchaRef"
+            <CaptchaChallenge v-if="captchaRequired && publicSettings" ref="captchaRef"
                 :turnstile-enabled="turnstileEnabled" :turnstile-site-key="publicSettings.turnstile_site_key || ''"
                 :tencent-enabled="tencentCaptchaEnabled" :tencent-app-id="publicSettings.tencent_captcha_app_id || ''" :tencent-region="publicSettings.tencent_captcha_region || 'cn'"
                 :aliyun-enabled="aliyunCaptchaEnabled" :aliyun-scene-id="publicSettings.aliyun_captcha_scene_id || ''" :aliyun-prefix="publicSettings.aliyun_captcha_prefix || ''" :aliyun-region="publicSettings.aliyun_captcha_region || 'cn'"
                 @verify="captchaToken = $event" @expire="captchaToken = ''" @error="captchaToken = ''" />
-            </section>
 
             <button
               type="submit"
@@ -91,7 +83,7 @@
                 ></path>
               </svg>
               <Icon v-else name="checkCircle" size="md" class="mr-2" />
-              {{ submitting ? t('redeem.redeeming') : isWelfare && !preparation ? t('welfare.review') : t('redeem.redeemButton') }}
+              {{ submitting ? t('redeem.redeeming') : t('redeem.redeemButton') }}
             </button>
           </form>
         </div>
@@ -394,7 +386,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -534,7 +526,7 @@ const handleRedeem = async () => {
     if (isWelfare.value) {
       if (!preparation.value) {
         preparation.value = await redeemAPI.prepareWelfare(redeemCode.value.trim())
-        return
+        await nextTick()
       }
       proof = { claim_token: preparation.value.claim_token }
       if (preparation.value.require_captcha) {
@@ -543,7 +535,9 @@ const handleRedeem = async () => {
           const result = await captchaRef.value?.verifyAction()
           if (!result) return
           proof = { ...proof, ...(tencentCaptchaEnabled.value ? { tencent_captcha_ticket: result.token, tencent_captcha_randstr: result.randstr } : { turnstile_token: result.token }) }
-        } else if (turnstileEnabled.value && captchaToken.value) {
+        } else if (turnstileEnabled.value) {
+          // Show the existing challenge without an extra "review rules" step.
+          if (!captchaToken.value) return
           proof.turnstile_token = captchaToken.value
         } else { appStore.showError(t('auth.completeVerification')); return }
       }

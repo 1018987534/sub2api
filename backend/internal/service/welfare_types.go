@@ -35,6 +35,7 @@ var (
 	ErrWelfareAccountTooNew   = infraerrors.Forbidden("WELFARE_ACCOUNT_TOO_NEW", "the account has not reached this activity's minimum registration age")
 	ErrWelfareAccountInactive = infraerrors.Forbidden("WELFARE_ACCOUNT_INACTIVE", "the account is unavailable; please contact the administrator")
 	ErrWelfareChallenge       = infraerrors.BadRequest("WELFARE_CHALLENGE_REQUIRED", "please refresh the welfare verification and try again")
+	ErrWelfareBrowserSession  = infraerrors.BadRequest("WELFARE_BROWSER_SESSION_REQUIRED", "the browser could not retain the redemption session; use HTTPS and allow this site's cookies")
 	ErrWelfareRateLimited     = infraerrors.TooManyRequests("WELFARE_RATE_LIMITED", "too many welfare attempts; please try again in a minute")
 	ErrWelfareRequestConflict = infraerrors.Conflict("WELFARE_REQUEST_CONFLICT", "this request ID was already used with different parameters")
 	welfareAmountPattern      = regexp.MustCompile(`^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$`)
@@ -89,10 +90,12 @@ type WelfareCreateInput struct {
 	DeviceLimit          *bool      `json:"device_limit"`
 }
 type WelfareCode struct {
-	ID     int64      `json:"id"`
-	Code   string     `json:"code"`
-	UsedBy *int64     `json:"used_by,omitempty"`
-	UsedAt *time.Time `json:"used_at,omitempty"`
+	ID             int64      `json:"id"`
+	Code           string     `json:"code"`
+	UsedBy         *int64     `json:"used_by,omitempty"`
+	UsedByUsername string     `json:"used_by_username,omitempty"`
+	UsedByEmail    string     `json:"used_by_email,omitempty"`
+	UsedAt         *time.Time `json:"used_at,omitempty"`
 }
 type WelfareGenerateResult struct {
 	Batch WelfareBatch  `json:"batch"`
@@ -109,6 +112,7 @@ type WelfareClaimResult struct {
 type WelfareClaim struct {
 	ID        int64     `json:"id"`
 	UserID    int64     `json:"user_id"`
+	Username  string    `json:"username"`
 	Email     string    `json:"email"`
 	Code      string    `json:"code"`
 	Amount    string    `json:"amount"`

@@ -26,7 +26,7 @@ func welfareLoadBatch(ctx context.Context, q welfareQueryer, id int64, lock bool
 	return scanWelfareBatch(q.QueryRowContext(ctx, query, id))
 }
 func welfareLoadCodes(ctx context.Context, q welfareQueryer, batchID, generationID int64, unused bool, offset, limit int) ([]WelfareCode, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,code,used_by,used_at FROM welfare_codes WHERE batch_id=$1 AND ($2::bigint=0 OR generation_id=$2) AND (NOT $3 OR used_by IS NULL) ORDER BY id OFFSET $4 LIMIT $5`, batchID, generationID, unused, offset, limit)
+	rows, err := q.QueryContext(ctx, `SELECT c.id,c.code,c.used_by,c.used_at,COALESCE(u.username,''),COALESCE(u.email,'') FROM welfare_codes c LEFT JOIN users u ON u.id=c.used_by WHERE c.batch_id=$1 AND ($2::bigint=0 OR c.generation_id=$2) AND (NOT $3 OR c.used_by IS NULL) ORDER BY c.id OFFSET $4 LIMIT $5`, batchID, generationID, unused, offset, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func welfareLoadCodes(ctx context.Context, q welfareQueryer, batchID, generation
 	codes := []WelfareCode{}
 	for rows.Next() {
 		var c WelfareCode
-		if err := rows.Scan(&c.ID, &c.Code, &c.UsedBy, &c.UsedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Code, &c.UsedBy, &c.UsedAt, &c.UsedByUsername, &c.UsedByEmail); err != nil {
 			return nil, err
 		}
 		codes = append(codes, c)
@@ -313,14 +313,14 @@ func (s *WelfareService) ListClaims(ctx context.Context, id int64, page, size in
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM welfare_claims WHERE batch_id=$1`, id).Scan(&result.Total); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT l.id,l.user_id,u.email,c.code,l.amount::text,l.created_at FROM welfare_claims l JOIN users u ON u.id=l.user_id JOIN welfare_codes c ON c.id=l.code_id WHERE l.batch_id=$1 ORDER BY l.id DESC OFFSET $2 LIMIT $3`, id, (page-1)*size, size)
+	rows, err := s.db.QueryContext(ctx, `SELECT l.id,l.user_id,COALESCE(u.username,''),COALESCE(u.email,''),c.code,l.amount::text,l.created_at FROM welfare_claims l LEFT JOIN users u ON u.id=l.user_id JOIN welfare_codes c ON c.id=l.code_id WHERE l.batch_id=$1 ORDER BY l.id DESC OFFSET $2 LIMIT $3`, id, (page-1)*size, size)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c WelfareClaim
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Email, &c.Code, &c.Amount, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Username, &c.Email, &c.Code, &c.Amount, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		result.Items = append(result.Items, c)

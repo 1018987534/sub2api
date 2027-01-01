@@ -47,8 +47,20 @@
         <form v-if="selected.status !== 'closed'" class="flex flex-wrap items-end gap-3" @submit.prevent="append"><label><span class="mb-1 block text-sm">{{ t('welfare.appendCount') }}</span><input v-model.number="appendCount" class="input w-28" type="number" min="1" max="1000" required :disabled="busy" /></label><button class="btn btn-primary" :disabled="busy || !appendBudget">{{ t('welfare.append') }}</button><p class="py-2 text-sm">{{ t('welfare.totalBudget') }}: {{ appendBudget ?? '—' }} coins</p></form>
         <div class="flex gap-3"><button class="btn btn-secondary btn-sm" :aria-pressed="tab === 'codes'" @click="tab = 'codes'; loadDetail(1)">{{ t('welfare.codes') }}</button><button class="btn btn-secondary btn-sm" :aria-pressed="tab === 'claims'" @click="tab = 'claims'; loadDetail(1)">{{ t('welfare.claims') }}</button></div>
         <p v-if="detailError" role="alert" class="text-sm text-red-600">{{ detailError }}</p>
-        <div class="overflow-x-auto"><table v-if="tab === 'codes'" class="w-full text-left text-sm"><thead><tr><th class="py-2">{{ t('welfare.code') }}</th><th>{{ t('welfare.usedBy') }}</th><th>{{ t('welfare.usedAt') }}</th></tr></thead><tbody><tr v-for="code in codes" :key="code.id" class="border-t dark:border-dark-700"><td class="py-3 font-mono text-xs">{{ code.code }}</td><td>{{ code.used_by ?? '—' }}</td><td>{{ code.used_at ? formatDateTime(code.used_at) : t('welfare.unused') }}</td></tr></tbody></table>
-        <table v-else class="w-full min-w-[650px] text-left text-sm"><thead><tr><th class="py-2">{{ t('welfare.recipient') }}</th><th>{{ t('welfare.code') }}</th><th>{{ t('welfare.amount') }}</th><th>{{ t('welfare.usedAt') }}</th></tr></thead><tbody><tr v-for="claim in claims" :key="claim.id" class="border-t dark:border-dark-700"><td class="py-3">#{{ claim.user_id }} {{ claim.email }}</td><td class="font-mono text-xs">{{ claim.code }}</td><td>{{ claim.amount }}</td><td>{{ formatDateTime(claim.created_at) }}</td></tr></tbody></table></div>
+        <div class="overflow-x-auto">
+          <table v-if="tab === 'codes'" class="w-full min-w-[960px] text-left text-sm">
+            <thead><tr><th class="py-2">{{ t('welfare.code') }}</th><th>{{ t('welfare.usedBy') }}</th><th>{{ t('welfare.username') }}</th><th>{{ t('welfare.email') }}</th><th>{{ t('welfare.usedAt') }}</th></tr></thead>
+            <tbody><tr v-for="code in codes" :key="code.id" data-testid="code-row" class="border-t dark:border-dark-700">
+              <td class="py-3 pr-4 font-mono text-xs">{{ code.code }}</td><td class="pr-4">{{ code.used_by ?? '—' }}</td><td class="max-w-48 break-words pr-4">{{ code.used_by_username || '—' }}</td><td class="max-w-64 break-all pr-4">{{ code.used_by_email || '—' }}</td><td class="whitespace-nowrap">{{ code.used_at ? formatDateTime(code.used_at) : t('welfare.unused') }}</td>
+            </tr></tbody>
+          </table>
+          <table v-else class="w-full min-w-[1040px] text-left text-sm">
+            <thead><tr><th class="py-2">{{ t('welfare.usedBy') }}</th><th>{{ t('welfare.username') }}</th><th>{{ t('welfare.email') }}</th><th>{{ t('welfare.code') }}</th><th>{{ t('welfare.amount') }}</th><th>{{ t('welfare.usedAt') }}</th></tr></thead>
+            <tbody><tr v-for="claim in claims" :key="claim.id" data-testid="claim-row" class="border-t dark:border-dark-700">
+              <td class="py-3 pr-4">{{ claim.user_id }}</td><td class="max-w-48 break-words pr-4">{{ claim.username || '—' }}</td><td class="max-w-64 break-all pr-4">{{ claim.email || '—' }}</td><td class="pr-4 font-mono text-xs">{{ claim.code }}</td><td class="pr-4">{{ claim.amount }}</td><td class="whitespace-nowrap">{{ formatDateTime(claim.created_at) }}</td>
+            </tr></tbody>
+          </table>
+        </div>
         <p v-if="!detailLoading && !(tab === 'codes' ? codes.length : claims.length)" class="text-sm text-gray-500">{{ t('common.noData') }}</p>
         <div class="flex items-center justify-end gap-3"><button class="btn btn-secondary btn-sm" :disabled="detailLoading || detailPage <= 1" @click="loadDetail(detailPage - 1)">{{ t('common.previousPage') }}</button><span>{{ detailPage }} / {{ Math.max(1, Math.ceil(detailTotal / 20)) }}</span><button class="btn btn-secondary btn-sm" :disabled="detailLoading || detailPage * 20 >= detailTotal" @click="loadDetail(detailPage + 1)">{{ t('common.next') }}</button></div>
       </section>

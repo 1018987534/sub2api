@@ -1,3 +1,4 @@
+import { secureRedeemURL } from '@/utils/secureRedeem'
 /**
  * Vue Router configuration for Sub2API frontend
  * Defines all application routes with lazy loading and navigation guards
@@ -964,6 +965,12 @@ function isBackendModePublicRouteAllowed(path: string, hasPendingAuthSession: bo
 }
 
 router.beforeEach(async (to, _from, next) => {
+  const secureURL = secureRedeemURL(window.location.href, to.fullPath || to.path)
+  if (secureURL) {
+    window.location.replace(secureURL)
+    next(false)
+    return
+  }
   // 开始导航加载状态
   navigationLoading.startNavigation()
 

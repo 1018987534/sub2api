@@ -42,6 +42,8 @@ export default {
     "claims": "领取记录",
     "code": "兑换码",
     "usedBy": "领取账号 ID",
+    "username": "账号名称",
+    "email": "邮箱",
     "usedAt": "领取时间",
     "unused": "未使用",
     "recipient": "领取人",
@@ -72,8 +74,9 @@ export default {
       "WELFARE_EMAIL_VERIFICATION_REQUIRED": "本批次要求验证当前账号邮箱，请先在个人资料中完成邮件验证。",
       "WELFARE_ACCOUNT_TOO_NEW": "账号尚未达到本批次要求的最低注册时长，请稍后再领。",
       "WELFARE_ACCOUNT_INACTIVE": "账号当前不可用，请联系管理员。",
-      "WELFARE_NOT_ELIGIBLE": "账号暂不符合本批次的领取条件，请查看活动规则。",
-      "WELFARE_CHALLENGE_REQUIRED": "验证已过期或网络发生变化，请重新查看规则并验证。",
+      "WELFARE_NOT_ELIGIBLE": "账号暂不符合本批次的领取条件，请联系管理员。",
+      "WELFARE_BROWSER_SESSION_REQUIRED": "浏览器未能保存兑换会话，请使用 HTTPS 地址并允许本站 Cookie 后重试。",
+      "WELFARE_CHALLENGE_REQUIRED": "兑换验证已过期或网络发生变化，请重新点击兑换。",
       "WELFARE_RATE_LIMITED": "尝试过于频繁，请一分钟后重试。",
       "WELFARE_REQUEST_CONFLICT": "该请求编号已用于不同参数，请核对原批次。"
     }

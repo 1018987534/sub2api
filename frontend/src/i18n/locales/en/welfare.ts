@@ -42,6 +42,8 @@ export default {
     "claims": "Claims",
     "code": "Code",
     "usedBy": "Claiming account ID",
+    "username": "Account name",
+    "email": "Email",
     "usedAt": "Claimed at",
     "unused": "Unused",
     "recipient": "Recipient",
@@ -72,8 +74,9 @@ export default {
       "WELFARE_EMAIL_VERIFICATION_REQUIRED": "This activity requires email verification. Verify the current account email in Profile first.",
       "WELFARE_ACCOUNT_TOO_NEW": "The account has not reached this activity’s minimum registration age. Try later.",
       "WELFARE_ACCOUNT_INACTIVE": "The account is unavailable. Contact the administrator.",
-      "WELFARE_NOT_ELIGIBLE": "The account does not meet this activity’s participation conditions. Check its rules.",
-      "WELFARE_CHALLENGE_REQUIRED": "Verification expired or your network changed. Review the rules and verify again.",
+      "WELFARE_NOT_ELIGIBLE": "The account does not meet this batch's participation conditions. Please contact the administrator.",
+      "WELFARE_BROWSER_SESSION_REQUIRED": "The browser could not retain the redemption session. Use HTTPS and allow this site's cookies, then retry.",
+      "WELFARE_CHALLENGE_REQUIRED": "Redemption verification expired or your network changed. Please click Redeem again.",
       "WELFARE_RATE_LIMITED": "Too many attempts. Try again in a minute.",
       "WELFARE_REQUEST_CONFLICT": "This request ID belongs to different parameters. Check the original batch."
     }
