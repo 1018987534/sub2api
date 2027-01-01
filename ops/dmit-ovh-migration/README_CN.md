@@ -69,6 +69,10 @@ node "$runner" finalize --execute --confirm finalize
 
 单主控部署的本机运行态探测使用已受限的 `127.0.0.1:18081/api/v1/gateway-routing/runtime` 和该应用的运行态 Token（见 `remote.py runtime`）。直接访问应用 8080 端口会被可信入口校验拒绝，不能用该拒绝判断正式配置读取失败。验证要覆盖配置挂起、失败、坏数据、冷启动及重启后恢复；业务请求应从 `snapshot_bootstrap`、`snapshot_persisted` 或 `snapshot` 立即转发，正文和重放保护沿用原合同。
 
+## 公网 HTTP 强制 HTTPS
+
+整站 Worker 在任何路由、鉴权、正文读取和配置请求前，将 xiaohondou.com 的所有 HTTP 路径返回 308 到同主机 HTTPS，保留完整路径和查询参数。308 让支持跳转的客户端保留原方法与正文；HTTPS 不再跳转，不信任转发头来决定目标。不新增 HSTS、不改变子域名或源站鉴权；API 客户端仍应直接配置 HTTPS，避免首个请求以明文发出。不需要重发源码未变化的应用或重启数据服务。
+
 ## 回退与后续
 
 - `rollback-origins --execute --confirm rollback-origins` 用于交接过程出错且 OVH 对外入口尚未恢复的阶段。先停掉新主控，再恢复原应用和 Nginx。OVH 开始接收业务后，应用目录可能产生新写入，使用当前应用继续恢复。

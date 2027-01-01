@@ -146,8 +146,15 @@ function logOriginFailure(request, origin, source, status, retrying, error) {
 
 export default {
   async fetch(request, env, context) {
-    if (new URL(request.url).hostname !== SITE) {
+    const url = new URL(request.url);
+    if (url.hostname !== SITE) {
       return new Response(null, { status: 421 });
+    }
+    // Redirect at the public edge before routing, authentication or body reads.
+    // 308 preserves the method and body when an API client follows the redirect.
+    if (url.protocol === "http:") {
+      url.protocol = "https:";
+      return Response.redirect(url.href, 308);
     }
     if (!/^[A-Za-z0-9_-]{32,128}$/.test(env.ORIGIN_AUTH_TOKEN ?? "")) {
       return unavailable("Routing configuration is unavailable");

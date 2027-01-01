@@ -41,6 +41,42 @@ async function setup(t, fetchOrigin, payload = nodes, warm = true) {
   return calls;
 }
 
+test("HTTP redirects every site path to the same HTTPS URL before any routing or body access", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => { throw new Error("HTTP must not reach configuration or origin"); };
+  const paths = ["/", "/login", "/register", "/redeem", "/admin/welfare", "/assets/index.js",
+    "/api/v1/settings/public", "/v1/models", "/v1/responses",
+    "/api/v1/payment/webhook/easypay?signature=fixture%2Bsig&x=1&x=2",
+    "/brand-new/%E5%85%91%E6%8D%A2%2Ffile?next=%2Fredeem%3Fcode%3Dx"];
+  for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+    for (const path of paths) {
+      const req = new Request("http://xiaohondou.com" + path, { method,
+        ...(!["GET", "HEAD"].includes(method) ? { body: "fixture-body" } : {}),
+        headers: { Authorization: "Bearer fixture-secret", Cookie: "session=fixture-secret",
+          Host: "other.example", "X-Forwarded-Host": "other.example", "X-Forwarded-Proto": "https" },
+      });
+      const result = await worker.fetch(req, {}, { waitUntil() { throw new Error("no background work"); } });
+      assert.equal(result.status, 308);
+      assert.equal(result.headers.get("location"), "https://xiaohondou.com" + path);
+      assert.equal(result.headers.get("set-cookie"), null);
+      assert.equal(result.headers.get("authorization"), null);
+      assert.equal(await result.text(), "");
+      assert.equal(req.bodyUsed, false);
+      if (req.body) assert.equal(await req.text(), "fixture-body");
+    }
+  }
+});
+
+test("HTTP redirects never accept another hostname and HTTPS does not loop on spoofed protocol headers", async (t) => {
+  assert.equal((await worker.fetch(new Request("http://other.example/redeem"), {})).status, 421);
+  const calls = await setup(t, () => new Response("ok"));
+  const response = await worker.fetch(request("/redeem", "US", { headers: { "X-Forwarded-Proto": "http" } }), env);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("location"), null);
+  assert.equal(calls.length, 1);
+});
+
 test("retired DMIT never receives a cold request from deployment or persisted snapshots", async (t) => {
   for (const persisted of [false, true]) {
     await t.test(`persisted=${persisted}`, async (sub) => {
