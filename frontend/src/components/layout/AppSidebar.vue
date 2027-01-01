@@ -198,6 +198,7 @@
 
 <script setup lang="ts">
 import { isUserMenuHidden } from "@/utils/userMenuVisibility"
+import { useUserMenuOptions } from "@/composables/useUserMenuOptions"
 import { computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -207,7 +208,6 @@ import Icon from '@/components/icons/Icon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
-import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import supportChatAPI from '@/api/supportChat'
 import lotteryAPI from '@/api/lottery'
@@ -256,7 +256,8 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
-const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
+const { refreshBatchImageAccess } = useBatchImageAccess()
+const selfMenuOptions = useUserMenuOptions()
 
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
@@ -864,31 +865,15 @@ const ChevronDownIcon = {
 // which handles the opt-in vs opt-out fallback when settings haven't loaded
 // yet. Admin-only flags (not in public settings) stay inline below.
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
-const flagPayment = makeSidebarFlag(FeatureFlags.payment)
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)
-
-// 购买入口文案随站点计费模式切换：仅充值 → 「充值」，仅订阅 → 「订阅」，否则「充值/订阅」。
-const purchaseNavLabel = computed(() => {
-  switch (resolveSiteBillingMode(appStore.cachedPublicSettings)) {
-    case 'recharge_only':
-      return t('nav.recharge')
-    case 'subscription_only':
-      return t('nav.subscribe')
-    default:
-      return t('nav.buySubscription')
-  }
-})
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
-const flagLottery = () => authStore.isAuthenticated
+
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
-const flagUserSubscriptionsMenu = () => flagSubscription() && appStore.cachedPublicSettings?.hide_user_subscriptions_menu !== true
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const flagMCP = makeSidebarFlag(FeatureFlags.mcp)
-const flagBalanceNotifications = makeSidebarFlag(FeatureFlags.balanceNotifications)
 const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
-const flagBatchImageAccess = () => canUseBatchImage.value
 
 // 简易模式不显示管理员的个人区，两种布局仍使用相同的渠道入口和开关。
 function channelNavItems(): NavItem[] {
@@ -904,34 +889,18 @@ function channelNavItems(): NavItem[] {
 // 条目顺序：密钥 → 用量 → 可用渠道 → 渠道状态 → 订阅/支付 → 兑换/资料。
 // 可用渠道紧挨渠道状态之上，让用户"先看自己能用什么、再看对应状态"。
 function buildSelfNavItems(withDashboard: boolean): NavItem[] {
-  const items: NavItem[] = []
-  if (withDashboard) {
-    items.push({ path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon })
+  const icons: Record<string, unknown> = {
+    keys: KeyIcon, 'batch-image': BatchImageIcon, usage: ChartIcon,
+    'available-channels': ChannelIcon, monitor: SignalIcon, subscriptions: CreditCardIcon,
+    purchase: RechargeSubscriptionIcon, orders: OrderListIcon, redeem: GiftIcon,
+    affiliate: UsersIcon, lottery: GiftIcon, profile: UserIcon,
+    'balance-notifications': BellIcon, feedback: FeedbackIcon, support: CustomerSupportIcon,
+    'image-studio': AIImageIcon, mcp: MCPIcon,
   }
-  items.push(
-    { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
-    { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
-    { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
-    ...channelNavItems(),
-    { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagUserSubscriptionsMenu },
-    { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
-    { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
-    { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
-    { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
-    { path: '/lottery', label: t('nav.lottery'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: flagLottery },
-    { path: '/profile', label: t('nav.profile'), icon: UserIcon },
-    { path: '/balance-notifications', label: t('profile.balanceNotify.title'), icon: BellIcon, featureFlag: flagBalanceNotifications },
-    { path: '/feedback', label: t('nav.feedback'), icon: FeedbackIcon },
-    { path: '/support', label: t('nav.support'), icon: CustomerSupportIcon },
-    { path: '/image-studio', label: t('nav.imageStudio'), icon: AIImageIcon },
-    { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
-    ...customMenuItemsForUser.value.map((item): NavItem => ({
-      path: `/custom/${item.id}`,
-      label: item.label,
-      icon: null,
-      iconSvg: item.icon_svg,
-    })),
-  )
+  const items: NavItem[] = selfMenuOptions.value.map(item => ({
+    path: item.path, label: item.label, icon: icons[item.id] ?? null, iconSvg: item.iconSvg,
+  }))
+  if (withDashboard) items.unshift({ path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon })
   return items.filter(item => !isUserMenuHidden(item.path, hiddenUserMenus.value))
 }
 
@@ -948,14 +917,7 @@ const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(tru
 // In simple mode the channel links move into the single admin menu.
 const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false)))
 
-// Custom menu items filtered by visibility
-const customMenuItemsForUser = computed(() => {
-  const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
-  return items
-    .filter((item) => item.visibility === 'user')
-    .sort((a, b) => a.sort_order - b.sort_order)
-})
-
+// Administrator-only custom menus remain separate from user navigation.
 const customMenuItemsForAdmin = computed(() => {
   return adminSettingsStore.customMenuItems
     .filter((item) => item.visibility === 'admin')

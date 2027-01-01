@@ -17,6 +17,14 @@ func TestHiddenUserMenuSettingsDefaultsAndValidation(t *testing.T) {
 	ids, err := NormalizeHiddenUserMenuItems([]string{"lottery", "feedback", "lottery"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"feedback", "lottery"}, ids)
+	ids, err = NormalizeHiddenUserMenuItems([]string{"custom:recharge_main", "custom:backup-1", "custom:recharge_main"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"custom:backup-1", "custom:recharge_main"}, ids)
+	for _, id := range []string{"custom:", "custom:../admin", "custom:/settings", "custom:invalid id", "custom:abc?", "custom:中文"} {
+		_, err := NormalizeHiddenUserMenuItems([]string{id})
+		require.Error(t, err, id)
+	}
+	require.Equal(t, []string{"custom:recharge_main", "lottery"}, ParseHiddenUserMenuItems("[\"lottery\",\"custom:recharge_main\"]"))
 	for _, id := range []string{"dashboard", "profile", "admin/welfare", "/lottery", "unknown", " lottery"} {
 		_, err := NormalizeHiddenUserMenuItems([]string{id})
 		require.Error(t, err, id)

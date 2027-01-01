@@ -8,6 +8,8 @@ const componentPath = resolve(dirname(fileURLToPath(import.meta.url)), '../AppSi
 const componentSource = readFileSync(componentPath, 'utf8')
 const stylePath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../style.css')
 const styleSource = readFileSync(stylePath, 'utf8')
+const menuSource = readFileSync(resolve(dirname(componentPath), '../../utils/userMenuVisibility.ts'), 'utf8')
+const menuComposableSource = readFileSync(resolve(dirname(componentPath), '../../composables/useUserMenuOptions.ts'), 'utf8')
 
 describe('AppSidebar custom SVG styles', () => {
   it('does not override uploaded SVG fill or stroke colors', () => {
@@ -78,9 +80,9 @@ describe('AppSidebar header styles', () => {
 
 describe('AppSidebar image studio access', () => {
   it('shows image studio below profile and before custom recharge menus', () => {
-    const profileIndex = componentSource.indexOf("{ path: '/profile', label: t('nav.profile'), icon: UserIcon }")
-    const imageStudioIndex = componentSource.indexOf("{ path: '/image-studio', label: t('nav.imageStudio'), icon: AIImageIcon }")
-    const customMenuIndex = componentSource.indexOf('...customMenuItemsForUser.value.map')
+    const profileIndex = menuSource.indexOf("id: 'profile'")
+    const imageStudioIndex = menuSource.indexOf("id: 'image-studio'")
+    const customMenuIndex = menuSource.indexOf('items.push(...custom.map')
 
     expect(profileIndex).toBeGreaterThan(-1)
     expect(imageStudioIndex).toBeGreaterThan(profileIndex)
@@ -93,7 +95,7 @@ describe('AppSidebar image studio access', () => {
     expect(componentSource).toContain('const AIImageIcon = {')
     expect(componentSource).toContain("stroke: '#2dd4bf'")
     expect(componentSource).toContain("stroke: '#34d399'")
-    expect(componentSource).toContain("{ path: '/image-studio', label: t('nav.imageStudio'), icon: AIImageIcon }")
+    expect(componentSource).toContain("'image-studio': AIImageIcon")
   })
 })
 
@@ -124,7 +126,7 @@ describe('AppSidebar lottery availability badge', () => {
 describe('AppSidebar customer support icon', () => {
   it('uses the customer service avatar for user support and the admin inbox', () => {
     expect(componentSource).toContain('const CustomerSupportIcon = {')
-    expect(componentSource).toContain("{ path: '/support', label: t('nav.support'), icon: CustomerSupportIcon }")
+    expect(componentSource).toContain("support: CustomerSupportIcon")
     expect(componentSource).toContain("{ path: '/admin/support', label: t('nav.supportInbox'), icon: CustomerSupportIcon }")
   })
 
@@ -136,8 +138,8 @@ describe('AppSidebar customer support icon', () => {
 describe('AppSidebar subscription feature flag', () => {
   it('gates the My Subscriptions entry behind the subscription public-settings flag', () => {
     expect(componentSource).toContain('const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)')
-    expect(componentSource).toContain('const flagUserSubscriptionsMenu = () => flagSubscription()')
-    expect(componentSource).toMatch(/path: '\/subscriptions'[^\n]*featureFlag: flagUserSubscriptionsMenu/)
+    expect(menuComposableSource).toContain('subscriptions: subscription() && settings?.hide_user_subscriptions_menu !== true')
+    expect(menuSource).toContain("subscriptions: 'subscriptions'")
   })
 
   it('also hides the admin Subscription Management entry on recharge-only sites', () => {
@@ -145,10 +147,10 @@ describe('AppSidebar subscription feature flag', () => {
   })
 
   it('derives the purchase entry label from the site billing mode', () => {
-    expect(componentSource).toContain("import { resolveSiteBillingMode } from '@/utils/siteBillingMode'")
-    expect(componentSource).toMatch(/case 'recharge_only':\s*return t\('nav\.recharge'\)/)
-    expect(componentSource).toMatch(/case 'subscription_only':\s*return t\('nav\.subscribe'\)/)
-    expect(componentSource).toMatch(/path: '\/purchase'[^\n]*label: purchaseNavLabel\.value/)
+    expect(menuComposableSource).toContain("import { resolveSiteBillingMode } from '@/utils/siteBillingMode'")
+    expect(menuComposableSource).toContain("mode === 'recharge_only' ? 'nav.recharge'")
+    expect(menuComposableSource).toContain("mode === 'subscription_only' ? 'nav.subscribe'")
+    expect(menuSource).toContain("item.id === 'purchase' ? input.purchaseLabel")
   })
 })
 
@@ -156,7 +158,8 @@ describe('AppSidebar MCP entry', () => {
   it('uses the MCP logo and shows the entry only when the deployment enables MCP', () => {
     expect(componentSource).toContain("render: () => h(Icon, { name: 'mcp' })")
     expect(componentSource).toContain('const flagMCP = makeSidebarFlag(FeatureFlags.mcp)')
-    expect(componentSource).toMatch(/path: '\/settings\/mcp'[^\n]*icon: MCPIcon, featureFlag: flagMCP/)
+    expect(menuSource).toContain("mcp: 'mcp'")
+    expect(menuComposableSource).toContain('mcp: mcp()')
     expect(componentSource).toMatch(/if \(flagMCP\(\)\) filtered\.push\(\{ path: '\/settings\/mcp'[^\n]*icon: MCPIcon/)
     expect(componentSource).not.toMatch(/path: '\/settings\/mcp'[^\n]*PluginIcon/)
   })

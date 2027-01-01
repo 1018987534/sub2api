@@ -73,9 +73,10 @@ export default {
   },
   "userMenu": {
     "title": "User menu visibility",
-    "hint": "Hide user navigation only, without disabling features or deleting history. Operational admin menus are unchanged.",
+    "hint": "Matches the sidebar names and order. Disabled or unavailable entries are not listed. Hiding navigation does not disable features or delete history.",
     "configure": "Configure visible menus",
-    "saveHint": "Checked means visible. Save Settings on this page to apply. Feature flags and simple mode still apply.",
+    "saveHint": "Checked means visible. Hidden entries stay here for restoring. Save Settings on this page to apply; Profile always remains available.",
+    "required": "Always shown",
     "restore": "Show all"
   }
 }
