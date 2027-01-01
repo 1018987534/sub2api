@@ -279,6 +279,15 @@ class PipelineIsolationTests(unittest.TestCase):
         self.assertFalse(self.recalled[8].is_set())
         self.assertFalse(self.bans)
 
+    def test_repeated_text_does_not_wait_for_a_blocked_model(self):
+        self.start()
+        self.service.ingest(self.event(1, 7, text='普通技术讨论'))
+        self.assertTrue(self.blocked.wait(1))
+        for number in (11, 12, 13):
+            self.service.ingest(self.event(number, 8, text='为什么中国人不会打麻将'))
+        self.assertTrue(self.recalled[8].wait(0.5), 'repeat moderation waited for the model')
+        self.assertFalse(self.release_model.is_set())
+
     def test_both_fresh_permission_reads_start_before_either_finishes(self):
         original = self.service.moderator.api
         barrier = threading.Barrier(2)
@@ -291,7 +300,7 @@ class PipelineIsolationTests(unittest.TestCase):
 
     def test_full_media_cache_does_not_block_preparation_of_later_ads(self):
         for number in range(1, 18):
-            event = self.event(number, 7, text='普通技术讨论')
+            event = self.event(number, 7, text='普通技术讨论' + str(number))
             self.service.store.put(event, 123, 99)
             queued = self.service.store.next_event()
             self.assertIsNone(self.service.process_event(queued, defer=True))

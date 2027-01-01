@@ -1,8 +1,10 @@
 """Persistent, scoped moderation. A model cannot call the QQ API."""
 import json
+import hashlib
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -11,6 +13,33 @@ from contextlib import closing
 
 PRIVILEGED = {"admin", "owner"}
 LONG_BAN_SECONDS = 30 * 24 * 3600
+REPEAT_SECONDS, REPEAT_COUNT, REPEAT_MIN_CHARS = 10, 3, 6
+
+
+def repetition_digest(event):
+    """Compare complete plain text, never a truncated prefix or media URL."""
+    segments = event.get('message')
+    if not isinstance(segments, list) or not segments:
+        return None
+    texts = []
+    for segment in segments:
+        if not isinstance(segment, dict) or segment.get('type') != 'text':
+            return None
+        data = segment.get('data')
+        if not isinstance(data, dict):
+            return None
+        text = data.get('text')
+        if not isinstance(text, str):
+            return None
+        texts.append(text)
+    text = ''.join(texts)
+    if len(text) > 8000:
+        return None
+    normalized = ''.join(c for c in unicodedata.normalize('NFKC', text).casefold()
+                         if not c.isspace() and unicodedata.category(c) != 'Cf')
+    if len(normalized) < REPEAT_MIN_CHARS:
+        return None
+    return hashlib.sha256(normalized.encode()).hexdigest()
 
 
 def requires_action(decision):
@@ -47,6 +76,11 @@ class Store:
           id INTEGER PRIMARY KEY AUTOINCREMENT,group_id INTEGER,user_id INTEGER,
           kind TEXT,at INTEGER,previous_until INTEGER,muted_until INTEGER,detail TEXT);
         CREATE INDEX IF NOT EXISTS ban_events_member ON ban_events(group_id,user_id,id);
+        CREATE TABLE IF NOT EXISTS repetition_index(
+          group_id INTEGER,message_id TEXT,user_id INTEGER,event_time INTEGER,digest TEXT,
+          matches INTEGER DEFAULT 0,first_at INTEGER DEFAULT 0,last_at INTEGER DEFAULT 0,
+          PRIMARY KEY(group_id,message_id));
+        CREATE INDEX IF NOT EXISTS repetition_member ON repetition_index(group_id,user_id,digest,event_time);
         """)
         with self.db:
             if 'received_at_ms' not in {row[1] for row in self.db.execute('PRAGMA table_info(inbox)')}:
@@ -58,7 +92,7 @@ class Store:
             self.db.execute("UPDATE recalls SET state='unknown' WHERE state='planned'")
         self.activated_at = int(self.db.execute("SELECT value FROM meta WHERE key='activated_at'").fetchone()[0])
 
-    def put(self, event, allowed_group, self_id, fast=False):
+    def put(self, event, allowed_group, self_id, fast=False, repetition_since=0):
         if (event.get('post_type') != 'message' or event.get('message_type') != 'group'
                 or event.get('group_id') != allowed_group or event.get('user_id') == self_id
                 or not event.get('message_id') or not event.get('user_id')
@@ -70,8 +104,38 @@ class Store:
                 (allowed_group, str(event['message_id']), event['user_id'], int(event['time']),
                  json.dumps(event, ensure_ascii=False), 'new_fast' if fast else 'new', received // 1000, received))
             if cursor.rowcount == 1:
+                now, when = received // 1000, int(event['time'])
+                # Retain queued decisions across a restart; completed fingerprints
+                # only need the same freshness horizon as moderation. No raw copy.
+                self.db.execute("""DELETE FROM repetition_index WHERE event_time<? AND NOT EXISTS(
+                    SELECT 1 FROM inbox i WHERE i.group_id=repetition_index.group_id
+                    AND i.message_id=repetition_index.message_id
+                    AND i.state IN ('new','new_fast','processing','processing_fast',
+                                    'model_pending','model_processing'))""", (now - 600,))
+                digest = repetition_digest(event) if when >= repetition_since and -5 <= now - when <= 600 else None
+                if digest:
+                    key = (allowed_group, event['user_id'], digest)
+                    self.db.execute('INSERT INTO repetition_index(group_id,message_id,user_id,event_time,digest) VALUES(?,?,?,?,?)',
+                                    (allowed_group, str(event['message_id']), event['user_id'], when, digest))
+                    latest = self.db.execute('SELECT MAX(event_time) FROM repetition_index WHERE group_id=? AND user_id=? AND digest=?', key).fetchone()[0]
+                    count, first = self.db.execute('SELECT COUNT(*),MIN(event_time) FROM repetition_index WHERE group_id=? AND user_id=? AND digest=? AND event_time BETWEEN ? AND ?',
+                                                  (*key, latest - REPEAT_SECONDS, latest)).fetchone()
+                    if when >= latest - REPEAT_SECONDS and count >= REPEAT_COUNT:
+                        self.db.execute('UPDATE repetition_index SET matches=?,first_at=?,last_at=? WHERE group_id=? AND message_id=?',
+                                        (count, first, latest, allowed_group, str(event['message_id'])))
+                        self.db.execute("UPDATE inbox SET state='new_fast' WHERE group_id=? AND message_id=?",
+                                        (allowed_group, str(event['message_id'])))
                 self.ready.notify_all()
             return cursor.rowcount == 1
+
+    def repetition_decision(self, event):
+        with self.lock:
+            row = self.db.execute('SELECT matches,first_at,last_at FROM repetition_index WHERE group_id=? AND message_id=? AND user_id=?',
+                                  (event.get('group_id'), str(event.get('message_id')), event.get('user_id'))).fetchone()
+            if row and row['matches'] >= REPEAT_COUNT:
+                return {'verdict': 'ad', 'reason': 'repeated_message_burst', 'modality': 'behavior',
+                        'repeat_count': row['matches'], 'first_at': row['first_at'], 'last_at': row['last_at'],
+                        'window_seconds': REPEAT_SECONDS, 'model_duration_ms': 0}
 
     def next_event(self, fast=False, model=False):
         with self.lock, self.db:
@@ -173,6 +237,7 @@ class Store:
     def suspend(self, group, user, reason='human_unmute', now=None):
         with self.lock, self.db:
             previous = self.member(group, user)
+            self.db.execute('DELETE FROM repetition_index WHERE group_id=? AND user_id=?', (group, user))
             self.db.execute("UPDATE strikes SET permanent=0 WHERE group_id=? AND user_id=?", (group, user))
             if previous and previous['permanent']:
                 self.ban_event(group, user, 'renewal_stopped', previous['muted_until'],

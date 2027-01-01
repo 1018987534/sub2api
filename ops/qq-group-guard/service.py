@@ -9,7 +9,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from collections import OrderedDict
-from core import Moderator, Store, PRIVILEGED
+from core import Moderator, Store, PRIVILEGED, REPEAT_SECONDS, REPEAT_COUNT, REPEAT_MIN_CHARS
 from cleanup import Cleanup
 from classifier import Detector, quick_decision, uncertain_decision
 from media import collect_segments
@@ -145,7 +145,8 @@ class Service:
         if event.get('post_type') == 'message' and event.get('message_type') == 'group':
             self.cleanup.index(event)
         fast = bool(quick_decision(self.text_media(event), self.config.get('self_domains', ())))
-        self.store.put(event, self.group, self.self_id, fast=fast)
+        self.store.put(event, self.group, self.self_id, fast=fast,
+                       repetition_since=int(self.config.get('policy_effective_at', 0)))
 
     def listen(self):
         delay = 1
@@ -182,7 +183,8 @@ class Service:
         started = time.monotonic()
         timing = {'queue_ms': max(0, time.time_ns() // 1_000_000 -
                                  event.get('_guard_received_ms', time.time_ns() // 1_000_000))}
-        immediate = quick_decision(self.text_media(event), self.config.get('self_domains', ()))
+        immediate = (self.store.repetition_decision(event)
+                     or quick_decision(self.text_media(event), self.config.get('self_domains', ())))
         if (immediate and self.config.get('mode') == 'enforce'
                 and int(event['time']) >= int(self.config.get('policy_effective_at', 0))
                 and int(event['time']) >= self.store.activated_at
@@ -206,7 +208,8 @@ class Service:
             return 'stale'
         if int(event['time']) < int(self.config.get('policy_effective_at', 0)):
             return 'before_policy_change'
-        decision = quick_decision(self.text_media(event, member), self.config.get('self_domains', ()))
+        decision = (self.store.repetition_decision(event)
+                    or quick_decision(self.text_media(event, member), self.config.get('self_domains', ())))
         if decision:
             return self.complete(event, decision, started, timing)
         media_started = time.monotonic()
@@ -356,7 +359,10 @@ class Service:
 
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
-                'policy': 'strict-recall-permanent-rejoin-v7',
+                'policy': 'strict-recall-permanent-repetition-v8',
+                'repeated_message_action': 'recall_and_permanent_mute_without_model',
+                'repetition': {'count': REPEAT_COUNT, 'window_seconds': REPEAT_SECONDS,
+                               'min_normalized_chars': REPEAT_MIN_CHARS, 'scope': 'same_member_plain_text'},
                 'external_share_action': 'recall_and_permanent_mute_without_model',
                 'external_share_types': sorted(SHARE_TYPES),
                 'member_name_audit': ['sender.card', 'sender.nickname', 'member.card', 'member.nickname'],
