@@ -980,22 +980,10 @@ def execute(args):
         atomic_json(price_output/'model-watch.json',watch)
         watch = autofill_plaza(diagnostic, watch, price_output, skills,
             enabled=config.get('model_watch', {}).get('plaza_autofill', False), offline=bool(args.bills_input))
-        quality_path=price_output/'output-quality-evidence.json'
-        quality=daily.load(quality_path) if quality_path.is_file() else {}
-        quality_window={key:current[key] for key in ('date','start','end')}
-        if quality.get('window') != quality_window:
-            quality={}
-        if getattr(args,'refresh_output_quality',False) or (not args.bills_input and quality.get('status') != 'collected'):
-            try:
-                origins={p['origin'] for p in (updated_bills or bills)['providers']}
-                scoped={**current,'accounts':[a for a in current['accounts'] if a.get('base_origin') in origins]}
-                quality=fullflow.collect_host(scoped,{'providers':[]},skills,args.ssh,quality_only=True)
-            except (RuntimeError,subprocess.TimeoutExpired,ValueError) as error:
-                quality={'window':quality_window,'status':'unavailable','reason':'bounded_telemetry_read_failed',
-                    'error_type':type(error).__name__,
-                    'safe_error':str(error) if isinstance(error,RuntimeError) else None}
-            atomic_json(quality_path,quality)
-        proof['output_quality']=quality
+        historical_window={key:current[key] for key in ('date','start','end')}
+        # System detection owns whitespace now. Ignore legacy cached evidence
+        # and --refresh-output-quality; neither may trigger another daily scan.
+        proof['output_quality']=brief.output_quality.managed_by_system(current)
         atomic_json(price_output/'followthrough-evidence.json',proof)
         pricing_brief=brief.build(diagnostic,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
         preference_path = price_output / 'general-preference-review.json'
@@ -1005,7 +993,7 @@ def execute(args):
             atomic_json(preference_path, preference)
         if preference_path.is_file():
             preference = daily.load(preference_path)
-            if preference.get('historical_window') == quality_window:
+            if preference.get('historical_window') == historical_window:
                 preference = brief.model_watch.reconcile_inherited_quotes(preference, watch, diagnostic, components)
                 atomic_json(preference_path, preference)
                 daily.csv_write(price_output / 'general-preference-review.csv', preference.get('review_rows', []))
@@ -1019,9 +1007,6 @@ def execute(args):
         atomic_json(dest/'account-capability-review.json',pricing_brief['account_capability_review'])
         atomic_json(dest/'general-price-watch.json',pricing_brief['general_price_watch'])
         daily.csv_write(dest/'general-price-watch.csv',pricing_brief['general_price_watch'].get('results', []))
-        atomic_json(dest/'output-quality.json',pricing_brief['output_quality'])
-        daily.csv_write(dest/'output-quality.csv',pricing_brief['output_quality']['rows'])
-        daily.csv_write(dest/'whitespace-accounts.csv',pricing_brief['output_quality']['account_issues'])
         atomic_json(dest/'account-review.json',pricing_brief['account_review'])
         daily.csv_write(dest/'account-review.csv',[{k:v for k,v in row.items() if k != 'models'} for row in pricing_brief['account_review']['accounts']])
         daily.csv_write(dest/'account-model-review.csv',pricing_brief['account_review']['account_models'])
@@ -1058,14 +1043,14 @@ def execute(args):
         candidate = dest / ".index-next.html"
         candidate.unlink(missing_ok=True)
         tool = skills / "html-report/scripts/report.py"
-        daily.run_command([sys.executable, str(tool), "render", "--title", "定价、费用、空格问题与模型目录", "--body", str(body), "--output", str(candidate), "--kind", "current"])
+        daily.run_command([sys.executable, str(tool), "render", "--title", "每日核账与账号能力判断", "--body", str(body), "--output", str(candidate), "--kind", "current"])
         candidate.replace(dest / "index.html")
         manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir() if p.is_file() and p.name != "manifest.json"}
         atomic_json(dest / "manifest.json", manifest)
         for name, digest in manifest.items():
             if hashlib.sha256((dest / name).read_bytes()).hexdigest() != digest:
                 raise ValueError("Published artifact integrity failure")
-        digest = {"status": "completed_with_coverage_gaps" if result["totals"]["provider_accounts_unverified"] or result["totals"]["matched_api_request_percent"] < 100 or pricing_brief['output_quality'].get('status') != 'collected' else "completed",
+        digest = {"status": "completed_with_coverage_gaps" if result["totals"]["provider_accounts_unverified"] or result["totals"]["matched_api_request_percent"] < 100 else "completed",
                   "report": str(dest / "index.html"), "window": result["window"], "totals": result["totals"], "inventory_issues": issues,
                   "brand_coverage": result["brand_coverage"], "conclusions": result["conclusions"],
                   "stability": {key: value for key, value in errors["stability"].items() if key != "causes"},
@@ -1097,7 +1082,7 @@ def main():
     parser.add_argument("--followthrough-input", help="Replay sanitized complete followthrough evidence without external reads")
     parser.add_argument("--metadata-input", help="Apply independently verified current supplier metadata to historical immutable usage")
     parser.add_argument('--model-watch-input', help='Replay a separately timestamped catalogue/plaza/probe snapshot; never charge in offline replay')
-    parser.add_argument('--refresh-output-quality', action='store_true', help='Read only fixed-window scalar first-flush telemetry during a cached replay; never call models or change accounts')
+    parser.add_argument('--refresh-output-quality', action='store_true', help='Deprecated no-op: whitespace detection is managed by the system, not the daily report')
     result = execute(parser.parse_args())
     # Detailed evidence stays in analysis.json, not a multi-megabyte terminal log.
     print(daily.dump({key: result[key] for key in ('status', 'report', 'window')}))

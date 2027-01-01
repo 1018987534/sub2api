@@ -273,8 +273,7 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         'general_price_watch': (watch or {}).get('general_price_watch', {'status': 'not_recorded', 'alerts': [], 'unverified': []}),
         'expected_pricing_differences': [r for r in output if r.get('policy')],
         'pricing_policy_authority': policies['authority'],
-        'output_quality': output_quality.build({**current, 'accounts': [a for a in current.get('accounts', [])
-            if a.get('base_origin') in supplier_for_origin]}, proof.get('output_quality')),
+        'output_quality': output_quality.managed_by_system(current),
         'model_catalogue': model_watch.compare(current, audit_scope.watch_view(watch or {}, supplier_for_origin), supplier_for_origin),
         'price_differences': [r for r in output if r['unit_difference'] and not r.get('policy')],
         'base_fee_differences': [r for r in output if r['base_fee_difference'] and not r.get('policy')], 'classification_risks': risk_rows,
@@ -398,18 +397,10 @@ def catalogue_html(catalogue):
 
 def render(report):
     w = report['window']
-    body = '<header class="masthead"><h1>定价、费用、空格问题与模型目录</h1></header><main class="report-content">'
+    body = '<header class="masthead"><h1>每日核账与账号能力判断</h1></header><main class="report-content">'
     period = '—'.join(stamp(w[k]).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M') for k in ('start', 'end'))
     body += '<p>' + escape(period) + '（北京时间）。只比较基础报价和费用，不乘倍率。含自用与测试。</p>'
     body += '<p>单价顺序：<strong>输入 / 输出 / 缓存读 / 缓存写</strong>，每百万Token；“—”表示没有非零用量证据，不代表免费。</p>'
-    quality = report.get('output_quality', {})
-    whitespace_accounts = quality.get('account_issues', [])
-    if whitespace_accounts:
-        body += '<p><strong>优先看空格：</strong><a href="#whitespace-accounts">' + escape('、'.join(r['account'] + ' ' + str(r['review_candidate_requests']) + '条' for r in whitespace_accounts)) + '</a>。按每账号/型号超过5条列出，≤5观察项不计入这些数。</p>'
-    elif quality.get('status') in ('collected', 'partial'):
-        body += '<p><strong>优先看空格：</strong><a href="#whitespace-accounts">待核账号：0个</a>（已取得样本中，每账号/精确型号均未超过5条）；≤5条只观察，不跨型号相加。遥测采样及缺口不代表全部请求正常。</p>'
-    else:
-        body += '<p><strong>优先看空格：</strong>空格专项遥测未完整取得，暂不能列出完整待核名单；缺数据不能判正常。</p>'
     body += '<section id="price"><h2>1. 哪些模型单价不同</h2>'
     general = report.get('general_price_watch', {})
     alerts = general.get('alerts', [])
@@ -459,36 +450,10 @@ def render(report):
     body += table(['供应商', '模型', '差异本站条数 / 上游对照条数', '代表用量：入 / 出 / 缓读 / 缓写',
                    '上游基础费', '本站基础费', '本站－上游', '关联程度'], rows) if rows else '<p>尚无足够证据判断基础费用是否一致。</p>' if incomplete else '<p>可对照样本未发现基础费用差异。</p>'
     body += '<p>数量已按两侧记录分别去重。多数只证明相同计量下报价不同，不能说已逐笔对应；上游积分与本站coins不自动换汇。</p></section>'
-    body += '<section id="routing"><h2>3. 空格问题专项</h2>'
-    quality = report.get('output_quality', {})
-    body += '<p><strong>本节统计窗口：</strong>' + escape(beijing_time(report['window']['start'])) + '（含）至' + escape(beijing_time(report['window']['end'])) + '（不含），均为北京时间；补读时间不是发生时间。</p>'
-    body += '<p><strong>空格/空白前缀专项：</strong>每账号/精确型号跨组合计≤5条仅观察，不列问题；超过5条才列待核特征。该门槛不影响实际终态失败、价格或费用检查。</p>'
-    if quality.get('status') in ('collected', 'partial'):
-        body += '<p>首刷遥测样本' + str(quality['sampled_requests']) + '个，单字节前缀候选' + str(quality['candidate_requests']) + '个，明确空白内容证据' + str(quality['confirmed_whitespace_requests']) + '个；后者为0不代表已证明没有空格。</p>'
-        if quality.get('checked_at'):
-            body += '<p>账号字段与遥测读取开始时间：' + escape(beijing_time(quality['checked_at'])) + '（北京时间）；schedulable字段不等于完整有效调度资格或已发生实际调度，不据此操作已停账号。</p>'
-        body += '<h3 id="whitespace-accounts">今天哪些账号有空格特征</h3>'
-        if whitespace_accounts:
-            body += table(['账号 / ID', '应单列的特征命中数', '精确型号及命中数（每型号>5）', '证据口径'],
-                [[r['account'] + ' #' + str(r['account_id']), r['review_candidate_requests'],
-                  '\n'.join(m['model'] + '：' + str(m['candidate_requests']) for m in r['models']),
-                  '已检测到空白前缀特征；不是逐条正文实锤。' +
-                  ('读取时不可调度，历史命中不证明停用后仍调度。' if (r.get('state_at_read') or {}).get('schedulable') is False else '')]
-                 for r in whitespace_accounts])
-            body += '<p>以上' + str(len(whitespace_accounts)) + '个账号合计' + str(sum(r['review_candidate_requests'] for r in whitespace_accounts)) + '条应单列特征命中；计数不含每账号/型号≤5的观察项，不按最终失败次数筛选，也不套20次门槛。</p>'
-        else:
-            body += '<p>已取得的遥测样本中，没有单账号/型号超过5条的空白前缀候选；不是全请求正常证明。</p>'
-        if quality.get('status') == 'partial':
-            body += '<p>首刷遥测有缺口或无法精确关联的行，不能称完整核查。</p>'
-    else:
-        body += '<p>该固定窗口的首刷遥测尚未取得或读取失败，不能称未发现空格问题。</p>'
-    body += '<p>首段1字节不自动等于空格；候选须同时命中首语义为输出项/内容部分且前置行数≥25。慢流日志分母不代表所有请求，不重复计入失败。<a href="output-quality.csv">已取得遥测的账号型号明细（含≤5观察，非全账号）</a> · <a href="output-quality.json">原始脱敏遥测证据</a> · <a href="expected-pricing.csv">政策差的基础费及数量附件</a></p>'
-    review = report.get('account_review', {})
-    summary = review.get('summary', {})
-    if review:
-        used = summary['used_accounts']; missing_quality = summary['used_accounts_without_quality_telemetry']
-        body += '<p><strong>空格检查覆盖：</strong>' + str(used) + '个有调用账号中，' + str(used - missing_quality) + '个取得可精确关联的首刷遥测，' + str(missing_quality) + '个没有本专项遥测；采样覆盖不等于检查了每条正文，缺数据不判正常。</p>'
-    body += '<p><a href="whitespace-accounts.csv">仅空格专项账号名单</a> · <a href="account-review.csv">后台完整性附件</a> · <a href="core-errors.csv">其他报错附件</a>。其他报错不在正文逐账号列出，不代替空格名单。</p>'
+    body += '<section id="routing"><h2>3. 系统检测与运行记录</h2>'
+    body += '<p>空格/空白前缀已由系统内置检测处理；每日任务不再重复采集、检测或生成空格账号名单。系统原有检测保持不变；本节不据此宣布无空格问题。</p>'
+    body += '<p>终态失败、重试恢复和原请求原因继续保留在后台附件，不在正文逐账号展开；账号任务表现与百分制评分继续见第五节。</p>'
+    body += '<p><a href="account-review.csv">账号运行记录</a> · <a href="core-errors.csv">请求错误记录</a> · <a href="expected-pricing.csv">已解释政策差</a></p>'
     missing = defaultdict(int)
     for row in report['unverified']:
         missing[(row['supplier'], row['model'])] += row['local_rows']

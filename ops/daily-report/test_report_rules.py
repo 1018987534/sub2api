@@ -188,12 +188,12 @@ class WhitespaceAccountSummaryTests(unittest.TestCase):
         rows=[dict(account_id=1,account='fixture',model=m,candidate_requests=5,samples=10,groups={}) for m in ['a','b']]
         self.assertFalse(output_quality.account_issues(rows))
 
-    def test_whitespace_is_visible_without_terminal_failure_or_twenty_threshold(self):
+    def test_daily_report_does_not_revive_legacy_whitespace_accounts(self):
         c,e=OutputQualityTests().fixture(6);c['accounts'][0].update(type='apikey',name='ht-fl-6a')
         c['errors']=[];c,b,p=(c,fixture()[1],fixture()[2]);p['output_quality']=e
         result=pricing_brief.build(c,b,p,{},{});text=pricing_brief.render(result)
-        self.assertIn('ht-fl-6a',text);self.assertIn('应单列的特征命中数',text)
-        self.assertIn('3. 空格问题专项',text);self.assertNotIn('<h3>全账号复核',text)
+        self.assertNotIn('ht-fl-6a',text);self.assertNotIn('应单列的特征命中数',text)
+        self.assertIn('3. 系统检测与运行记录',text);self.assertNotIn('<h3>全账号复核',text)
         self.assertNotIn('最终失败请求</th>',text)
 
     def test_unavailable_evidence_keeps_account_issue_array_empty_not_normal(self):

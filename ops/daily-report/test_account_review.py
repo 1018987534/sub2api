@@ -75,8 +75,26 @@ class AccountReviewTests(unittest.TestCase):
     def test_render_preserves_first_four_and_adds_capability_with_explicit_window(self):
         c,b,p=fixture();c['accounts'][0].update(type='apikey',name='fixture');c['errors']=[]
         r=pricing_brief.build(c,b,p,{},stability.analyze(c));s=pricing_brief.render(r)
-        self.assertEqual(s.count('<h2>'),5);self.assertIn('空格检查覆盖',s)
-        self.assertIn('补读时间不是发生时间',s);self.assertIn('没有本专项遥测',s)
+        self.assertEqual(s.count('<h2>'),5);self.assertIn('系统检测与运行记录',s)
+        self.assertNotIn('空格检查覆盖',s);self.assertNotIn('没有本专项遥测',s)
+
+    def test_retired_daily_quality_keeps_accounts_without_zero_or_missing_claims(self):
+        c,e=self.data()
+        q=output_quality.managed_by_system(c)
+        q['rows']=[{'malformed':'must not recheck old telemetry'}]
+        errors=stability.analyze(c)
+        r=account_review.build(c,{'https://vendor.test':'fixture'},q,errors,{})
+        self.assertEqual(r['summary']['accounts'],3)
+        self.assertIsNone(r['summary']['quality_review_accounts'])
+        self.assertIsNone(r['summary']['used_accounts_without_quality_telemetry'])
+        for row in r['accounts']:
+            self.assertEqual(row['quality_status'],'managed_by_system')
+            self.assertIsNone(row['quality_candidates'])
+            self.assertIsNone(row['confirmed_whitespace'])
+            self.assertNotIn('无本专项遥测',row['conclusion'])
+            for model in row['models']:
+                self.assertIsNone(model['quality_candidates'])
+        self.assertIn('不表示0个问题',r['note'])
 
 
 class RetiredScopeTests(unittest.TestCase):
