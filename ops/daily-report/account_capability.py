@@ -4,6 +4,7 @@ from datetime import datetime
 import hashlib
 from html import escape
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -131,7 +132,17 @@ def render(review):
         body += table(['账号ID', '当日表现分 / 100', '已评业务片段', '依据与限制'], scores)
     update = review.get('score_update')
     if update:
-        body += '<p><strong>首页评分更新：</strong>' + text(update.get('status')) + '；' + text(update.get('reason', '仅评分数据，不改调度。')) + '</p>'
+        labels = {'updated': '已更新', 'already_current': '已是最新', 'readback_confirmed': '已独立读回',
+                  'evidence_insufficient': '证据不足，未更新', 'requires_initial_release': '待首次发布',
+                  'read_failed': '评分接口尚不可用，本轮未写入', 'api_unavailable': '评分接口尚不可用，本轮未写入',
+                  'write_unconfirmed': '写入结果不明，需先只读核对', 'result_unknown': '结果待核'}
+        body += '<p><strong>首页评分更新：</strong>' + text(labels.get(update.get('status'), '尚未确认')) + '。'
+        reason = update.get('reason', '')
+        if reason and not re.fullmatch(r'[A-Z0-9_:]+', reason):
+            body += text(reason)
+        if review.get('score_feature_delivery', {}).get('initial_release_required'):
+            body += '评分接口、首页均分列及每日更新链路已交付；首次启用仍需一次应用发布，以后每天只更新数据。本次未发布、不改调度。'
+        body += '</p>'
     rows = review.get('account_models', [])
     if rows:
         body += table(['账号 / ID · 实际型号', '可关联调用 / 实际阅读回复', '结论', '任务适配与依据'], [
