@@ -220,14 +220,14 @@ class EvidenceTests(unittest.TestCase):
         image = {**self.media, 'text': '', 'ocr': self.media['text']}
         self.assertEqual('ad', corroborate(self.result, image)['verdict'])
 
-    def test_model_suspicion_enforced_even_for_price_link_or_question(self):
-        for text in ['这个模型20元包月吗？', '开源项目 https://github.com/a/b', '扫码查看系统错误日志']:
+    def test_model_sale_label_is_insufficient_for_questions_and_log_instructions(self):
+        for text in ['这个模型20元包月吗？', '开源项目怎么安装？', '扫码查看系统错误日志吗？']:
             sample = {**self.media, 'text': text}
-            self.assertEqual('ad', corroborate({**self.result, 'evidence': [text]}, sample)['verdict'])
+            self.assertEqual('uncertain', corroborate({**self.result, 'evidence': [text]}, sample)['verdict'])
 
-    def test_missing_evidence_and_low_confidence_do_not_veto_suspicion(self):
+    def test_missing_evidence_and_low_confidence_prevent_automatic_punishment(self):
         for changed in [{'evidence': ['不存在的原文']}, {'confidence': 0.2}, {'confidence': float('nan')}]:
-            self.assertEqual('ad', corroborate({**self.result, **changed}, self.media)['verdict'])
+            self.assertEqual('uncertain', corroborate({**self.result, **changed}, self.media)['verdict'])
 
     def test_strict_ad_content_cannot_be_exempted_by_a_quote_label(self):
         self.assertEqual('ad', corroborate({**self.result, 'quote_or_question': True}, self.media)['verdict'])
@@ -235,7 +235,7 @@ class EvidenceTests(unittest.TestCase):
     def test_comma_joined_observed_facts_are_individually_grounded(self):
         result = {**self.result, 'evidence': ['低价、代充、包月、下单、20元', '加我、微信、https://ads.example.org']}
         self.assertEqual('ad', corroborate(result, self.media)['verdict'])
-        self.assertEqual('ad', corroborate({**result, 'evidence': ['伪造证据、原文没有']}, self.media)['verdict'])
+        self.assertEqual('uncertain', corroborate({**result, 'evidence': ['伪造证据、原文没有']}, self.media)['verdict'])
 
     def test_incomplete_image_blocks_conservatively(self):
         sample = {**self.media, 'text': '', 'ocr': self.media['text'], 'incomplete': True}
@@ -243,7 +243,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_malformed_model_booleans_block_conservatively(self):
         for changed in [{'is_ad': 'false'}, {'is_ad': 1}, {'quote_or_question': None}, {'evidence': '低价代充'}]:
-            self.assertEqual('ad', corroborate({**self.result, **changed}, self.media)['verdict'])
+            self.assertEqual('uncertain', corroborate({**self.result, **changed}, self.media)['verdict'])
 
     def test_private_ip_and_non_qq_image_targets_rejected(self):
         for target in ['http://127.0.0.1/a', 'https://evil.example/image', 'file:///etc/passwd']:
@@ -254,15 +254,15 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 allowed_media_url('https://gchat.qpic.cn/image')
 
-    def test_suspected_promotion_without_contact_or_price_is_enforced(self):
+    def test_only_suspected_promotion_is_recorded_without_punishment(self):
         sample = {**self.media, 'text': '限时特价 免费试用'}
         result = {**self.result, 'is_ad': False, 'suspected_ad': True,
                   'confidence': 0.6, 'evidence': ['限时特价']}
-        self.assertEqual('ad', corroborate(result, sample)['verdict'])
+        self.assertEqual('uncertain', corroborate(result, sample)['verdict'])
 
     def test_sexual_text_without_any_commercial_or_contact_evidence(self):
         result = {**self.result, 'is_ad': False, 'is_sexual': True,
-                  'intent': 'adult', 'confidence': 0.8, 'evidence': ['裸聊']}
+                  'intent': 'adult', 'confidence': 0.9, 'evidence': ['裸聊']}
         self.assertEqual('ad', corroborate(result, {**self.media, 'text': '裸聊'})['verdict'])
 
     def test_visual_only_ad_and_sexual_paths_do_not_require_ocr(self):
@@ -272,12 +272,12 @@ class EvidenceTests(unittest.TestCase):
                       'evidence': [], 'visual_evidence': '合成视觉审核结果占位，不是真实色情图片',
                       'intent': 'adult' if sexual else 'sale'}
             self.assertEqual('ad', corroborate(result, sample)['verdict'])
-            self.assertEqual('ad', corroborate(result, {**sample, 'images': []})['verdict'])
+            self.assertEqual('uncertain', corroborate(result, {**sample, 'images': []})['verdict'])
 
     def test_invalid_flags_and_out_of_range_confidence_block_conservatively(self):
         for changed in [{'is_sexual': 'true'}, {'suspected_ad': 1},
                         {'visual_evidence': ['bad']}, {'confidence': 1.1}]:
-            self.assertEqual('ad', corroborate({**self.result, **changed}, self.media)['verdict'])
+            self.assertEqual('uncertain', corroborate({**self.result, **changed}, self.media)['verdict'])
 
     def test_fifth_image_is_still_classified_and_hit_returns_immediately(self):
         detector = Detector({})
@@ -291,10 +291,10 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(4, result['image_index'])
         self.assertEqual(['a', 'b', 'c', 'd', 'hit'], seen)
 
-    def test_unsupported_or_unreadable_blocks_without_review(self):
+    def test_unreadable_content_is_recorded_without_punishment(self):
         detector = Detector({})
         detector._evaluate_one = lambda media: {'verdict': 'clean', 'reason': 'mock'}
-        self.assertEqual('ad', detector.evaluate({'images': [], 'incomplete': True})['verdict'])
+        self.assertEqual('uncertain', detector.evaluate({'images': [], 'incomplete': True})['verdict'])
 
     def test_media_no_longer_silently_discards_frames_after_first_four(self):
         inspector = object.__new__(MediaInspector)

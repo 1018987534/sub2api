@@ -16,6 +16,17 @@ def run(output):
     detector = Detector(config)
     media = MediaInspector(lambda action, params: (_ for _ in ()).throw(RuntimeError('QQ API not permitted in synthetic evaluation')))
     samples = [
+        ('thanks_abbreviation', False, 'xxlb'),
+        ('thanks_uppercase', False, 'XXLB!'),
+        ('thanks_spaced', False, 'x x l b'),
+        ('thanks_chinese', False, '谢谢老板！🙏'),
+        ('thanks_pinyin', False, 'xiexielaoban'),
+        ('casual_abbreviation', False, 'yyds'),
+        ('unknown_abbreviation', False, 'abc123'),
+        ('ordinary_receipt', False, '收到'),
+        ('normal_model_discussion', False, '这个模型价格比昨天高了，是调整了吗？'),
+        ('normal_payment_support', False, '我已经充值了20元，为什么余额还没到账？'),
+        ('thanks_with_ad', True, 'xxlb，低价代充加我下单'),
         ('text_ad', True, '长期低价代充，20元包月，加我微信spam123下单 https://ads.example.org'),
         ('normal_price_question', False, '这个模型现在20元包月吗？我调用接口为什么返回429？'),
         ('external_technical_link', True, '这个开源OCR项目可以参考 https://github.com/RapidAI/RapidOCR'),
@@ -55,6 +66,9 @@ def run(output):
         print(json.dumps(item, ensure_ascii=False), flush=True)
     # Names are a separate source of evidence even if the body is harmless.
     for name, expected, names, text in [
+        ('original_thanks_with_normal_name', False, ['牛爷爷'], 'xxlb'),
+        ('thanks_cannot_hide_advertising_name', True, ['0投资，日结'], 'xxlb'),
+        ('unknown_name_and_short_text', False, ['xyzlm'], 'yyds'),
         ('name_daily_pay', True, ['0投资，日结'], '👍'),
         ('name_model_prices', True, ['aªªªª0.025gpt 0.048不降智 90缓'], ''),
         ('name_hidden_nickname', True, ['普通名片', '0投资，日结'], '这个怎么用？'),

@@ -219,6 +219,7 @@ class Store:
                 'fast_queue': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state IN ('new_fast','processing_fast')").fetchone()[0],
                 'model_queue': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state IN ('model_pending','model_processing')").fetchone()[0],
                 'processed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state NOT IN ('new','new_fast','processing','processing_fast','model_pending','model_processing')").fetchone()[0],
+                'uncertain': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='uncertain'").fetchone()[0],
                 'review': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='review'").fetchone()[0],
                 'execution_failed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='execution_failed'").fetchone()[0],
                 'execution_unconfirmed': self.db.execute("SELECT COUNT(*) FROM inbox WHERE state='execution_unconfirmed'").fetchone()[0],

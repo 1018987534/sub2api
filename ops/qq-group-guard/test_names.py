@@ -52,12 +52,12 @@ class NameEvidenceTests(unittest.TestCase):
         # is now covered by the owner's external-share hard rule.
         self.assertEqual('external_share_card', quick_decision(Service.text_media(event))['reason'])
 
-    def test_malformed_and_overlong_names_fail_closed_without_truncation(self):
+    def test_malformed_names_are_uncertain_without_automatic_punishment(self):
         for name in ('a' * 257, 123):
             media = Service.text_media({'user_id': 7, 'sender': {'card': name}})
             self.assertEqual('incomplete_member_names', Detector({}).evaluate(media)['reason'])
         for names in ('not-a-list', [None], ['a'] * 5):
-            self.assertEqual('ad', Detector({}).evaluate({'member_names': names})['verdict'])
+            self.assertEqual('uncertain', Detector({}).evaluate({'member_names': names})['verdict'])
 
     def test_emoji_only_message_still_enters_semantic_name_audit(self):
         detector = Detector({})
@@ -120,7 +120,7 @@ class NameEvidenceTests(unittest.TestCase):
         detector = Detector({})
         detector._evaluate_one = Mock(side_effect=TimeoutError())
         for _ in range(2):
-            self.assertEqual('ad', detector.evaluate_names(['普通昵称'])['verdict'])
+            self.assertEqual('uncertain', detector.evaluate_names(['普通昵称'])['verdict'])
         self.assertFalse(detector.name_cache)
         self.assertEqual(2, detector._evaluate_one.call_count)
 

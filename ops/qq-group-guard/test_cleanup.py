@@ -74,6 +74,22 @@ class CleanupTests(unittest.TestCase):
         self.qq.messages[number] = message
         return message
 
+    def test_reversed_false_positive_never_resumes_cleanup_after_restart_or_reindex(self):
+        self.punish()
+        self.qq.deleted.clear()
+        with self.store.db:
+            self.store.db.execute("UPDATE actions SET state='reversed_false_positive'")
+            self.store.db.execute("UPDATE strikes SET permanent=0,muted_until=0,count=0")
+            self.store.db.execute("UPDATE cleanup_jobs SET state='cancelled_false_positive'")
+            self.store.db.execute("UPDATE cleanup_cursors SET state='cancelled'")
+        self.wire()
+        self.cleanup.index(self.message(14, when=9999))
+        self.assertEqual('cancelled_false_positive', self.cleanup.job(7)['state'])
+        self.assertIsNone(self.cleanup.for_event(self.message(15, when=9999)))
+        self.assertIsNone(self.cleanup.tick())
+        self.assertFalse(self.qq.deleted)
+        self.assertEqual(1, len(self.qq.bans))
+
     def punish(self):
         self.store.put(self.trigger, 123, 99)
         return self.guard.apply(self.trigger, {'verdict': 'ad', 'reason': 'fixture'})

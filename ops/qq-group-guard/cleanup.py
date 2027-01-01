@@ -69,7 +69,7 @@ class Cleanup:
                 (self.group, str(event['message_id']), int(event['user_id']), int(event['time']))).rowcount
             if added:
                 self.db.execute("""UPDATE cleanup_jobs SET state='pending',next_run=0
-                    WHERE group_id=? AND user_id=? AND cutoff>=? AND state!='privileged'""",
+                    WHERE group_id=? AND user_id=? AND cutoff>=? AND state NOT IN ('privileged','cancelled_false_positive')""",
                     (self.group, int(event['user_id']), int(event['time'])))
             return bool(added)
 
@@ -105,7 +105,7 @@ class Cleanup:
         if not self.valid(event):
             return None
         job = self.job(event['user_id'])
-        if not job or job['state'] == 'privileged':
+        if not job or job['state'] in ('privileged', 'cancelled_false_positive'):
             return None
         target = member if member is not None else self.moderator.roles(event['user_id'])
         if target['role'] in PRIVILEGED:

@@ -11,7 +11,7 @@ from pathlib import Path
 from collections import defaultdict, OrderedDict
 from core import Moderator, Store, PRIVILEGED
 from cleanup import Cleanup
-from classifier import Detector, quick_decision, block_uncertain
+from classifier import Detector, quick_decision, uncertain_decision, AUTO_ACTION_CONFIDENCE
 from media import collect_segments
 from sharing import SHARE_TYPES, share_types
 
@@ -109,11 +109,10 @@ class Service:
             raise PermissionError('bot_not_group_admin')
         warm = self.analyse({'text': '今天接口返回正常，谢谢。', 'ocr': '', 'qr': [], 'images': [], 'incomplete': False})
         self.model_ready = warm['verdict'] == 'clean'
-        # A failed model check must not disable the owner's fail-closed policy.
-        # QQ identity and admin access remain mandatory; model failures block
-        # content conservatively and are exposed as degraded health.
+        # Identity and admin access stay mandatory. During a model outage only
+        # independent deterministic rules can punish; uncertainty is recorded.
         log('preflight', identity=True, admin=True, model=self.model_ready,
-            fail_closed=True, mode=self.config.get('mode', 'observe'))
+            fail_closed=False, mode=self.config.get('mode', 'observe'))
 
     def ingest(self, event):
         self.last_frame = int(time.time())
@@ -195,7 +194,7 @@ class Service:
         try:
             media = self.inspect_event(event, member)
         except Exception as error:
-            return self.complete(event, block_uncertain('media_analysis_failed',
+            return self.complete(event, uncertain_decision('media_analysis_failed',
                                  error_type=type(error).__name__), started, timing)
         timing['media_ms'] = round((time.monotonic() - media_started) * 1000)
         decision = media.pop('_quick_decision', None) or quick_decision(media, self.config.get('self_domains', ()))
@@ -220,11 +219,11 @@ class Service:
         try:
             return self.detector.evaluate(media)
         except Exception as error:
-            return block_uncertain('content_analysis_failed', error_type=type(error).__name__)
+            return uncertain_decision('content_analysis_failed', error_type=type(error).__name__)
 
     def complete(self, event, decision, started, timing):
-        if decision.get('verdict') not in ('ad', 'clean'):
-            decision = block_uncertain('uncertain_classification_result')
+        if decision.get('verdict') not in ('ad', 'clean', 'uncertain'):
+            decision = uncertain_decision('uncertain_classification_result')
         self.last_classification = {k: v for k, v in decision.items() if k not in ('evidence', 'visual_evidence')}
         moderation_started = time.monotonic()
         # Fast text and OCR can complete alongside the visual worker. Serialize
@@ -257,6 +256,8 @@ class Service:
             state = 'execution_unconfirmed'
         elif outcome == 'execution_failed' or outcome.endswith(('_failed', '_identity_mismatch')):
             state = 'execution_failed'
+        elif outcome == 'uncertain':
+            state = 'uncertain'
         else:
             state = 'done'
         self.store.finish(self.group, event['message_id'], state)
@@ -281,7 +282,7 @@ class Service:
                         member = self.moderator.roles(event['user_id'])
                         media = self.inspect_event(event, member)
                     except Exception as error:
-                        media = {'_quick_decision': block_uncertain('media_analysis_failed',
+                        media = {'_quick_decision': uncertain_decision('media_analysis_failed',
                                  error_type=type(error).__name__)}
                     timing['media_ms'] = round((time.monotonic() - started) * 1000)
                 timing['model_queue_ms'] = round((time.monotonic() - queued) * 1000)
@@ -337,11 +338,12 @@ class Service:
 
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
-                'policy': 'external-shares-names-content-recall-permanent-v5',
+                'policy': 'evidence-based-moderation-v6',
                 'external_share_action': 'recall_and_permanent_mute_without_model',
                 'external_share_types': sorted(SHARE_TYPES),
                 'member_name_audit': ['sender.card', 'sender.nickname', 'member.card', 'member.nickname'],
-                'uncertain_content_action': 'recall_and_permanent_mute',
+                'uncertain_content_action': 'record_without_punishment',
+                'auto_action_confidence': max(AUTO_ACTION_CONFIDENCE, self.config.get('confidence', 0.55)),
                 'confidence': self.config.get('confidence', 0.55),
                 'ban_records_command': 'python service.py --bans',
                 'pipeline': 'immediate-text-ocr-visual',
