@@ -9,6 +9,43 @@ import subprocess
 import sys
 
 VERDICTS = {'正常', '需观察', '有明确问题', '证据不足'}
+SCORE_WEIGHTS = {'understanding': 10, 'constraints': 15, 'reasoning': 15,
+                 'tools': 15, 'verification': 15, 'correction': 10,
+                 'continuity': 10, 'truthfulness': 10}
+
+
+def daily_score_rows(review):
+    """Display explicitly assessed episodes only; never convert verdicts to IQ."""
+    day = review.get('daily_scores')
+    if day is None:
+        return []
+    if day.get('rubric') != 't3-task-performance-v1':
+        raise ValueError('Unsupported performance scoring rubric')
+    same = {'start': day['window_start'], 'end': day['window_end']}
+    if not same_window(same, review['window']):
+        raise ValueError('Daily scores belong to a different evidence window')
+    result = []
+    for account in day['accounts']:
+        values = []
+        for sample in account['samples']:
+            dims = sample['dimensions']
+            if set(dims) != set(SCORE_WEIGHTS):
+                raise ValueError('All eight dimensions must be explicit')
+            earned = maximum = 0
+            for name, weight in SCORE_WEIGHTS.items():
+                value = dims[name]
+                if value is None:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= weight:
+                    raise ValueError('Invalid performance dimension')
+                earned += value
+                maximum += weight
+            if not maximum:
+                raise ValueError('No applicable performance evidence')
+            values.append(earned * 100 / maximum)
+        result.append([account['account_id'], f'{sum(values) / len(values):.1f}' if values else '未评分',
+                       len(values), account.get('assessment', '')])
+    return result
 
 
 def instant(value):
@@ -36,6 +73,7 @@ def validate(review, window):
         for side in ('left', 'right'):
             if len(comparison[side].get('quote') or '') > 240:
                 raise ValueError('Only short redacted quotations are allowed')
+    daily_score_rows(review)
     return review
 
 
@@ -87,6 +125,13 @@ def render(review):
     body += '<p><strong>' + text(review.get('overview', '当期证据不足，不能判断正常。')) + '</strong></p>'
     for note in review.get('coverage_notes', []):
         body += '<p>' + text(note) + '</p>'
+    scores = daily_score_rows(review)
+    if scores:
+        body += '<p>以下为100分制任务表现阶段分，不是真实IQ；未评分不计0分。首页按已评分日期等权平均，同日重算替换，不重复累计。覆盖截止仍为本节明确的时间窗。</p>'
+        body += table(['账号ID', '当日表现分 / 100', '已评业务片段', '依据与限制'], scores)
+    update = review.get('score_update')
+    if update:
+        body += '<p><strong>首页评分更新：</strong>' + text(update.get('status')) + '；' + text(update.get('reason', '仅评分数据，不改调度。')) + '</p>'
     rows = review.get('account_models', [])
     if rows:
         body += table(['账号 / ID · 实际型号', '可关联调用 / 实际阅读回复', '结论', '任务适配与依据'], [
@@ -136,7 +181,7 @@ def atomic(path, content):
     pending.replace(path)
 
 
-def merge_existing(report_dir, review_path, skills_root):
+def merge_existing(report_dir, review_path, skills_root, publish_scores=False):
     # No audit.execute, collection, tests, browser, network or model probes here.
     import run as daily
     import pricing_brief
@@ -149,6 +194,20 @@ def merge_existing(report_dir, review_path, skills_root):
     validate(review, brief['window'])
     analysis = daily.load(analysis_path)
     validate(review, analysis['window'])
+    if publish_scores:
+        if review.get('daily_scores') is None:
+            review['score_update'] = {'status': 'evidence_insufficient', 'reason': '未提供逐片段评分，不默认打分或调用写接口。'}
+        else:
+            try:
+                response = subprocess.run(['node', str(Path(__file__).with_name('capability_scores.mjs')),
+                    '--review', str(review_path), '--execute'], capture_output=True, text=True, timeout=180)
+                line = (response.stdout or response.stderr).strip().splitlines()[-1]
+                review['score_update'] = json.loads(line)
+                review['score_update']['exit_status'] = response.returncode
+            except (subprocess.TimeoutExpired, ValueError, IndexError):
+                review['score_update'] = {'status': 'result_unknown', 'reason': '评分写入结果不明，下一轮先GET核对，不自动重发。'}
+        review_raw = json.dumps(review, ensure_ascii=False, separators=(',', ':'))
+        atomic(review_path, review_raw)
     brief['account_capability_review'] = review
     body = report_dir / 'body.html'
     atomic(body, pricing_brief.render(brief))
@@ -172,6 +231,8 @@ def merge_existing(report_dir, review_path, skills_root):
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     for name in ('body.html', 'index.html', 'account-capability-review.json', 'pricing-brief.json', 'analysis.json'):
         manifest[name] = hashlib.sha256((report_dir / name).read_bytes()).hexdigest()
+    if (report_dir / 'account-score-update.json').is_file():
+        manifest['account-score-update.json'] = hashlib.sha256((report_dir / 'account-score-update.json').read_bytes()).hexdigest()
     atomic(manifest_path, json.dumps(manifest, ensure_ascii=False, separators=(',', ':')))
     return {'status': review.get('status', 'completed_with_coverage_gaps'),
             'report': str(report_dir / 'index.html'), 'account_capability': str(target)}
@@ -182,5 +243,6 @@ if __name__ == '__main__':
     parser.add_argument('--report-dir', required=True)
     parser.add_argument('--review-json', required=True)
     parser.add_argument('--skills-root', required=True)
+    parser.add_argument('--publish-scores', action='store_true', help='Publish only explicit evidence-backed daily scores through the administrator API; never runs billing or probes')
     args = parser.parse_args()
-    print(json.dumps(merge_existing(args.report_dir, args.review_json, args.skills_root), ensure_ascii=False))
+    print(json.dumps(merge_existing(args.report_dir, args.review_json, args.skills_root, args.publish_scores), ensure_ascii=False))

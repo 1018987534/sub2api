@@ -438,11 +438,15 @@
                       <dt class="text-gray-400">{{ t('admin.dashboard.firstTokenSamples') }}</dt>
                       <dd class="mt-0.5 text-gray-700 dark:text-gray-300">{{ metric.sample_count }} / {{ metric.window_hours || 6 }}h</dd>
                     </div>
+                    <div class="col-span-2">
+                      <dt class="text-gray-400">{{ t('admin.dashboard.capabilityScore') }}</dt>
+                      <dd class="mt-0.5"><AccountCapabilityScore :score="capabilityScores[metric.account_id]" :error="capabilityScoreError" /></dd>
+                    </div>
                   </dl>
                 </div>
               </div>
               <div class="hidden overflow-x-auto md:block">
-                <table class="min-w-[1250px] w-full table-fixed text-left text-sm">
+                <table class="min-w-[1400px] w-full table-fixed text-left text-sm">
                   <thead class="text-xs text-gray-500 dark:text-gray-400">
                     <tr>
                       <th class="w-[16%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenAccount') }}</th>
@@ -453,6 +457,7 @@
                       <th class="w-[8%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenCacheRate') }}</th>
                       <th class="w-[11%] px-3 py-2 font-medium" :title="t('admin.dashboard.firstTokenEffectiveInputRateHint')">{{ t('admin.dashboard.firstTokenEffectiveInputRate') }}</th>
                       <th class="w-[12%] px-3 py-2 font-medium" :title="t('admin.dashboard.accountStabilityHint')">{{ t('admin.dashboard.accountStability') }}</th>
+                      <th class="w-[12%] px-3 py-2 font-medium" :title="t('admin.dashboard.capabilityHint')">{{ t('admin.dashboard.capabilityScore') }}</th>
                       <th class="w-[9%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenSamples') }}</th>
                       <th class="w-[8%] px-3 py-2 font-medium">{{ t('admin.dashboard.firstTokenUpdated') }}</th>
                       <th class="w-[5%] px-3 py-2 text-center font-medium">{{ t('admin.dashboard.firstTokenActions') }}</th>
@@ -490,6 +495,7 @@
                         <span v-if="accountStabilityLowSamples(metric)" class="ml-1 text-xs text-amber-600">{{ t('admin.dashboard.accountStabilityLowSamples') }}</span>
                         <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ formatAccountStabilitySamples(metric, t) }}</div>
                       </td>
+                      <td class="px-3 py-2.5"><AccountCapabilityScore :score="capabilityScores[metric.account_id]" :error="capabilityScoreError" /></td>
                       <td class="px-3 py-2.5 text-gray-700 dark:text-gray-300">{{ metric.sample_count }} / {{ metric.window_hours || 6 }}h</td>
                       <td class="px-3 py-2.5 text-xs text-gray-500 dark:text-gray-400">{{ metric.has_prediction ? formatFirstTokenUpdatedAt(metric.updated_at) : '-' }}</td>
                       <td class="px-3 py-2.5 text-center">
@@ -659,7 +665,8 @@ import type {
   ModelStat,
   UserUsageTrendPoint,
   UserSpendingRankingItem,
-  AccountFirstTokenLatencyMetric
+  AccountFirstTokenLatencyMetric,
+  AccountCapabilityScoreSummary
 } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
@@ -671,6 +678,7 @@ import FastPoolPriorityControl from '@/components/admin/FastPoolPriorityControl.
 import FastPoolThresholdControl from '@/components/admin/FastPoolThresholdControl.vue'
 import DashboardServerCostControl from '@/components/admin/DashboardServerCostControl.vue'
 import DashboardOutputQuality from '@/components/admin/DashboardOutputQuality.vue'
+import AccountCapabilityScore from '@/components/admin/AccountCapabilityScore.vue'
 import type { FastPoolPrioritySettings } from '@/api/admin/settings'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -713,6 +721,26 @@ const rankingError = ref(false)
 const firstTokenLoading = ref(false)
 const firstTokenError = ref(false)
 const firstTokenMetrics = ref<AccountFirstTokenLatencyMetric[]>([])
+const capabilityScores = ref<Record<number, AccountCapabilityScoreSummary>>({})
+const capabilityScoreError = ref(false)
+let capabilityScoreLoadedAt = 0
+let capabilityScoreInFlight = false
+
+const loadCapabilityScores = async (force = false) => {
+  if (capabilityScoreInFlight || (!force && Date.now() - capabilityScoreLoadedAt < 60_000)) return
+  capabilityScoreInFlight = true
+  try {
+    const response = await adminAPI.accounts.getCapabilityScores()
+    capabilityScores.value = Object.fromEntries(response.items.map(row => [row.account_id, row]))
+    capabilityScoreError.value = false
+  } catch {
+    // Score telemetry cannot hide or delay the existing account dashboard.
+    capabilityScoreError.value = true
+  } finally {
+    capabilityScoreLoadedAt = Date.now()
+    capabilityScoreInFlight = false
+  }
+}
 const fastPoolPrioritySettings = ref<FastPoolPrioritySettings>({ mode: 'intelligence', below_threshold_mode: 'intelligence', cache_rate_threshold_percent: 80 })
 const firstTokenGroupFilter = ref<string | number>('all')
 const firstTokenManualProbeLoading = ref<Set<number>>(new Set())
@@ -1260,6 +1288,7 @@ const loadUserSpendingRanking = async () => {
 
 const loadFirstTokenLatencies = async (background = false) => {
   if (firstTokenRefreshInFlight) return
+  void loadCapabilityScores(!background)
   firstTokenRefreshInFlight = true
   if (!background) {
     firstTokenLoading.value = true

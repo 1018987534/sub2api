@@ -36,7 +36,7 @@ vi.mock('@/api/admin', () => ({
       getUserUsageTrend,
       getUserSpendingRanking
     },
-    accounts: { getFirstTokenLatencies, requestFirstTokenManualProbe },
+    accounts: { getFirstTokenLatencies, requestFirstTokenManualProbe, getCapabilityScores: vi.fn().mockResolvedValue({ items: [] }) },
     settings: { getTotalDurationCircuitBreakerSettings, getFastPoolPrioritySettings, updateFastPoolPrioritySettings, updateGroupCostEffectiveness, getDashboardProfitSettings, updateDashboardProfitSettings }
   }
 }))
