@@ -1,4 +1,4 @@
-"""Read-only capability evidence, and report-only merge. Never invokes a model."""
+"""Capability evidence and report merge, with optional admin score-data upload. Never invokes a model."""
 import argparse
 from datetime import datetime
 import hashlib
@@ -193,7 +193,8 @@ def atomic(path, content):
 
 
 def merge_existing(report_dir, review_path, skills_root, publish_scores=False):
-    # No audit.execute, collection, tests, browser, network or model probes here.
+    # Report-only by default. Optional uploads touch score data only, never
+    # audit.execute, collection, business tests, browser or model probes.
     import run as daily
     import pricing_brief
     report_dir = Path(report_dir).resolve()
