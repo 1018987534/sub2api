@@ -35,9 +35,14 @@ class EvidencePolicyTests(unittest.TestCase):
                 self.assertFalse(decision['auto_action'])
         self.assertEqual('ad', corroborate({**self.result, 'confidence': .85}, self.media)['verdict'])
 
+    def test_explicit_adult_service_offer_is_valid_even_without_sexual_image_flag(self):
+        result = {**self.result, 'intent': 'adult', 'is_sexual': False, 'evidence': ['裸聊看主页']}
+        self.assertEqual('ad', corroborate(result, {'text': '裸聊看主页', 'subject': 'member_names'})['verdict'])
+
     def test_original_zero_confidence_normal_result_is_not_a_violation(self):
         result = {**self.result, 'is_ad': False, 'intent': 'normal', 'confidence': 0, 'evidence': []}
-        self.assertEqual('uncertain', corroborate(result, {'text': 'xxlb'})['verdict'])
+        for text in ('xxlb', '就', '嗯'):
+            self.assertEqual('uncertain', corroborate(result, {'text': text})['verdict'])
 
     def test_uncertainty_and_invalid_results_never_become_an_offence(self):
         for result in (None, {}, {'is_ad': 'false'}, {**self.result, 'confidence': float('nan')},

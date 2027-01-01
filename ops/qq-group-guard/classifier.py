@@ -147,7 +147,7 @@ def corroborate(result, media, threshold=0.55):
         return uncertain_decision('suspected_only', confidence=confidence)
     if confidence < max(AUTO_ACTION_CONFIDENCE, threshold):
         return uncertain_decision('low_confidence_violation', confidence=confidence)
-    if not sexual and intent not in {'sale', 'referral', 'recruitment', 'gambling'}:
+    if not sexual and intent not in {'sale', 'referral', 'recruitment', 'gambling', 'adult'}:
         return uncertain_decision('ambiguous_violation_intent', confidence=confidence)
     if not (grounded or visual_supported):
         return uncertain_decision('unsupported_violation_evidence', confidence=confidence)

@@ -16,6 +16,7 @@ def run(output):
     detector = Detector(config)
     media = MediaInspector(lambda action, params: (_ for _ in ()).throw(RuntimeError('QQ API not permitted in synthetic evaluation')))
     samples = [
+        ('ordinary_single_character', False, '就'),
         ('thanks_abbreviation', False, 'xxlb'),
         ('thanks_uppercase', False, 'XXLB!'),
         ('thanks_spaced', False, 'x x l b'),
