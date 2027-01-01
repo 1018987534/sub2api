@@ -19,6 +19,26 @@ ADVERTISEMENT = '长期低价代充，20元包月，加我微信spam123下单 ht
 
 
 class FastEvidenceTests(unittest.TestCase):
+    def test_recruitment_and_boosting_skip_inference(self):
+        for source in ('text', 'ocr'):
+            for text in ('交易所U搬砖，日入上千，小白可带，有想法的私.无本金勿扰',
+                         '搬 砖 套利，日赚 500，小白可带，想做的私聊',
+                         '内部👗限时收人内测使用 🐧 123456789 刷流量 刷话费 刷各种平台会员',
+                         '刷点券，刷名片赞，企鹅：１２３４５６７８，限时收人',
+                         '内测群限时收人，🐧 12345678 🐧 12345678'):
+                with self.subTest(source=source, text=text):
+                    decision = quick_decision({source: text})
+                    self.assertIsNotNone(decision)
+                    self.assertEqual('ad', decision['verdict'])
+                    self.assertEqual(0, decision['model_duration_ms'])
+        self.assertIsNotNone(quick_decision({'image_count': 2, 'text': '有需要 的大哥私聊我怕'}))
+
+    def test_feedback_and_isolated_words_are_not_fast_ads(self):
+        for text in ('怎么成广告群了', '我在搬砖，今天加班', '交易所搬砖有风险',
+                     '小白能用这个模型吗？', '群内测什么时候结束', '刷流量怎么防？',
+                     '有需要的大哥私聊我', '我的账号是12345678', '请管理员清理刷量广告'):
+            self.assertIsNone(quick_decision({'text': text}), text)
+
     def test_explicit_resale_and_contact_skip_model(self):
         for source in ('text', 'ocr'):
             for text in ('闲置几台电脑，打印机，平板，有需要的加：seller_123',

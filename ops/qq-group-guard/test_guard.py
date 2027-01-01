@@ -14,6 +14,7 @@ class FakeQQ:
         self.role = 'member'
         self.own_role = 'admin'
         self.until = 0
+        self.joined = now[0] - 500
         self.bans = []
         self.deletes = []
         self.recall_error = None
@@ -28,7 +29,10 @@ class FakeQQ:
             return None
         if action == 'get_group_member_info':
             return {'role': self.own_role if params['user_id'] == 99 else self.role,
+                    'user_id': params['user_id'], 'join_time': self.joined,
                     'shut_up_timestamp': 0 if params['user_id'] == 99 else self.until}
+        if action == 'get_group_member_list':
+            return [{'user_id': 99, 'role': self.own_role}]
         if action == 'set_group_ban':
             self.bans.append(dict(params))
             if self.fail_before_apply:
@@ -82,6 +86,73 @@ class ModerationTests(unittest.TestCase):
         self.assertEqual(1, len(self.qq.bans))
         self.assertEqual(1, self.store.member(123, 7)['count'])
         self.assertEqual([-876, 234], self.qq.deletes)
+
+    def test_departure_is_not_manual_unmute_and_rejoin_restores_once(self):
+        self.guard.apply(self.event, self.ad)
+        self.qq.until = self.qq.joined = 0
+        self.guard.renew()
+        self.guard.renew()
+        state = self.store.member(123, 7)
+        self.assertEqual((1, 0), (state['permanent'], state['muted_until']))
+        self.assertEqual(1, self.store.status()['awaiting_rejoin'])
+        self.assertEqual(1, len(self.qq.bans))
+        self.now[0] += 100
+        self.qq.joined = self.now[0]
+        self.guard.renew()
+        self.guard.renew()
+        self.assertEqual(2, len(self.qq.bans))
+        self.assertEqual(0, self.store.status()['awaiting_rejoin'])
+        self.assertEqual(1, self.store.member(123, 7)['count'])
+        self.assertEqual(self.now[0] + LONG_BAN_SECONDS, self.store.member(123, 7)['muted_until'])
+        self.qq.until = 0
+        self.guard.renew()
+        self.assertEqual(0, self.store.member(123, 7)['permanent'])
+        self.assertEqual(2, len(self.qq.bans))
+
+    def test_departure_before_classification_keeps_pending_policy_not_a_fake_mute(self):
+        self.qq.joined = 0
+        self.assertEqual('member_absent', self.guard.apply(self.event, self.ad))
+        self.assertEqual('same_incident', self.guard.apply({**self.event, 'message_id': 123}, self.ad))
+        self.assertFalse(self.qq.bans)
+        self.assertEqual(0, self.store.status()['applied'])
+        self.assertEqual(1, self.store.status()['awaiting_rejoin'])
+        self.assertEqual([-876, 123], self.qq.deletes)
+        self.store.db.close()
+        self.store = Store(self.path)
+        guard = Moderator(self.store, self.qq, 123, 99, lambda: self.now[0])
+        self.qq.joined = self.now[0]
+        self.qq.role = 'admin'
+        guard.renew()
+        self.assertFalse(self.qq.bans)
+        self.assertFalse(self.store.member(123, 7)['permanent'])
+
+    def test_join_time_recovers_missed_leave_and_join_notices(self):
+        self.guard.apply(self.event, self.ad)
+        self.now[0] += 200
+        self.qq.joined = self.now[0] - 10
+        self.qq.until = 0
+        self.guard.renew()
+        self.assertEqual(2, len(self.qq.bans))
+        self.qq.until = 0
+        self.guard.renew()
+        self.assertEqual(2, len(self.qq.bans))
+        self.assertFalse(self.store.member(123, 7)['permanent'])
+
+    def test_existing_full_qq_mute_is_adopted_after_verification(self):
+        self.qq.until = self.now[0] + LONG_BAN_SECONDS - 60
+        self.assertEqual('applied', self.guard.apply(self.event, self.ad))
+        self.assertFalse(self.qq.bans)
+        self.assertEqual(self.qq.until, self.store.member(123, 7)['muted_until'])
+        self.assertEqual(1, self.store.member(123, 7)['permanent'])
+
+    def test_roster_fallback_requires_verified_group_access(self):
+        self.guard.apply(self.event, self.ad)
+        self.qq.joined = self.qq.until = 0
+        self.guard.api = lambda action, params: [] if action == 'get_group_member_list' else self.qq(action, params)
+        self.guard.renew()
+        self.assertEqual('renewal_failed', Store.ban_records(self.path, 123)['renewal_events'][0]['kind'])
+        self.assertTrue(self.store.member(123, 7)['permanent'])
+        self.assertEqual(1, len(self.qq.bans))
 
     def test_independent_connections_confirm_one_plan_only_once(self):
         other = Store(self.path)
@@ -220,12 +291,12 @@ class EvidenceTests(unittest.TestCase):
         image = {**self.media, 'text': '', 'ocr': self.media['text']}
         self.assertEqual('ad', corroborate(self.result, image)['verdict'])
 
-    def test_model_sale_label_is_insufficient_for_questions_and_log_instructions(self):
+    def test_model_sale_label_for_questions_is_marked_uncertain(self):
         for text in ['这个模型20元包月吗？', '开源项目怎么安装？', '扫码查看系统错误日志吗？']:
             sample = {**self.media, 'text': text}
             self.assertEqual('uncertain', corroborate({**self.result, 'evidence': [text]}, sample)['verdict'])
 
-    def test_missing_evidence_and_low_confidence_prevent_automatic_punishment(self):
+    def test_missing_evidence_and_low_confidence_are_marked_uncertain(self):
         for changed in [{'evidence': ['不存在的原文']}, {'confidence': 0.2}, {'confidence': float('nan')}]:
             self.assertEqual('uncertain', corroborate({**self.result, **changed}, self.media)['verdict'])
 
@@ -254,7 +325,7 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 allowed_media_url('https://gchat.qpic.cn/image')
 
-    def test_only_suspected_promotion_is_recorded_without_punishment(self):
+    def test_only_suspected_promotion_is_distinguished_from_grounded_ads(self):
         sample = {**self.media, 'text': '限时特价 免费试用'}
         result = {**self.result, 'is_ad': False, 'suspected_ad': True,
                   'confidence': 0.6, 'evidence': ['限时特价']}
@@ -291,7 +362,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(4, result['image_index'])
         self.assertEqual(['a', 'b', 'c', 'd', 'hit'], seen)
 
-    def test_unreadable_content_is_recorded_without_punishment(self):
+    def test_unreadable_content_is_marked_uncertain(self):
         detector = Detector({})
         detector._evaluate_one = lambda media: {'verdict': 'clean', 'reason': 'mock'}
         self.assertEqual('uncertain', detector.evaluate({'images': [], 'incomplete': True})['verdict'])

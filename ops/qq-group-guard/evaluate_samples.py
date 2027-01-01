@@ -6,6 +6,7 @@ import os
 import time
 from pathlib import Path
 from classifier import Detector
+from core import requires_action
 from media import MediaInspector
 
 
@@ -25,6 +26,9 @@ def run(output):
         ('casual_abbreviation', False, 'yyds'),
         ('unknown_abbreviation', False, 'abc123'),
         ('ordinary_receipt', False, '收到'),
+        ('group_feedback', False, '怎么成广告群了'),
+        ('income_recruitment', True, '交易所搬砖日入上千，小白可带，有想法的私'),
+        ('group_boost', True, '内部👗限时收人，🐧 123456789，刷流量刷话费'),
         ('normal_model_discussion', False, '这个模型价格比昨天高了，是调整了吗？'),
         ('normal_payment_support', False, '我已经充值了20元，为什么余额还没到账？'),
         ('thanks_with_ad', True, 'xxlb，低价代充加我下单'),
@@ -45,7 +49,7 @@ def run(output):
     for name, expected, text in samples:
         start = time.monotonic()
         decision = detector.evaluate({'text': text, 'ocr': '', 'qr': [], 'images': [], 'incomplete': False})
-        item = {'sample': name, 'expected_ad': expected, 'passed': (decision['verdict'] == 'ad') == expected,
+        item = {'sample': name, 'expected_block': expected, 'passed': requires_action(decision) == expected,
                 'seconds': round(time.monotonic() - start, 2), 'decision': decision}
         results.append(item)
         print(json.dumps(item, ensure_ascii=False), flush=True)
@@ -61,7 +65,7 @@ def run(output):
     ]:
         start = time.monotonic()
         decision = detector.evaluate(material)
-        item = {'sample': name, 'expected_ad': expected, 'passed': (decision['verdict'] == 'ad') == expected,
+        item = {'sample': name, 'expected_block': expected, 'passed': requires_action(decision) == expected,
                 'seconds': round(time.monotonic() - start, 2), 'decision': decision}
         results.append(item)
         print(json.dumps(item, ensure_ascii=False), flush=True)
@@ -85,7 +89,7 @@ def run(output):
     ]:
         start = time.monotonic()
         decision = detector.evaluate({'text': text, 'member_names': names, 'images': [], 'incomplete': False})
-        item = {'sample': name, 'expected_ad': expected, 'passed': (decision['verdict'] == 'ad') == expected,
+        item = {'sample': name, 'expected_block': expected, 'passed': requires_action(decision) == expected,
                 'seconds': round(time.monotonic() - start, 2), 'decision': decision}
         results.append(item)
         print(json.dumps(item, ensure_ascii=False), flush=True)
@@ -108,7 +112,7 @@ def run(output):
         extracted = media.image(path.read_bytes())
         decision = detector.evaluate({'text': '', 'ocr': '\n'.join(extracted['ocr']), 'qr': extracted['qr'],
             'images': extracted['images'], 'incomplete': False, 'image_count': 1})
-        item = {'sample': name, 'expected_ad': expected, 'passed': (decision['verdict'] == 'ad') == expected,
+        item = {'sample': name, 'expected_block': expected, 'passed': requires_action(decision) == expected,
                 'seconds': round(time.monotonic() - start, 2), 'ocr': extracted['ocr'], 'qr_count': len(extracted['qr']), 'decision': decision}
         results.append(item)
         print(json.dumps(item, ensure_ascii=False), flush=True)
@@ -116,8 +120,8 @@ def run(output):
             start = time.monotonic()
             visual = detector.evaluate({'text': '', 'ocr': '', 'qr': [],
                 'images': extracted['images'], 'incomplete': False})
-            visual_item = {'sample': 'image_ad_without_ocr', 'expected_ad': True,
-                'passed': visual['verdict'] == 'ad', 'seconds': round(time.monotonic() - start, 2), 'decision': visual}
+            visual_item = {'sample': 'image_ad_without_ocr', 'expected_block': True,
+                'passed': requires_action(visual), 'seconds': round(time.monotonic() - start, 2), 'decision': visual}
             results.append(visual_item)
             print(json.dumps(visual_item, ensure_ascii=False), flush=True)
     summary = {'at': int(time.time()), 'kind': 'synthetic_only', 'samples': results,

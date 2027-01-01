@@ -8,10 +8,10 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from collections import defaultdict, OrderedDict
+from collections import OrderedDict
 from core import Moderator, Store, PRIVILEGED
 from cleanup import Cleanup
-from classifier import Detector, quick_decision, uncertain_decision, AUTO_ACTION_CONFIDENCE
+from classifier import Detector, quick_decision, uncertain_decision
 from media import collect_segments
 from sharing import SHARE_TYPES, share_types
 
@@ -64,13 +64,11 @@ class Service:
         self.model_cache = OrderedDict()
         self.model_cache_lock = threading.Lock()
         self.media_lock = threading.Lock()
-        self.member_locks = defaultdict(threading.RLock)
-        self.member_locks_lock = threading.Lock()
         self.stopping = threading.Event()
 
     @staticmethod
     def text_media(event, member=None):
-        texts, _, _ = collect_segments(event.get('message', []))
+        texts, images, _ = collect_segments(event.get('message', []))
         names, incomplete = [], False
         # Read both the name visible when sending and the fresh member record.
         # Never treat the group's title or quoted/forwarded authors as sender.
@@ -90,7 +88,7 @@ class Service:
                 if name.strip() and name not in names:
                     names.append(name)
         return {'text': '\n'.join(texts)[:8000], 'member_names': names, 'incomplete_names': incomplete,
-                'share_types': share_types(event.get('message', []))}
+                'image_count': len(images), 'share_types': share_types(event.get('message', []))}
 
     def inspect_event(self, event, member):
         identity = self.text_media(event, member)
@@ -109,10 +107,9 @@ class Service:
             raise PermissionError('bot_not_group_admin')
         warm = self.analyse({'text': '今天接口返回正常，谢谢。', 'ocr': '', 'qr': [], 'images': [], 'incomplete': False})
         self.model_ready = warm['verdict'] == 'clean'
-        # Identity and admin access stay mandatory. During a model outage only
-        # independent deterministic rules can punish; uncertainty is recorded.
+        # Identity and admin access stay mandatory even in strict mode.
         log('preflight', identity=True, admin=True, model=self.model_ready,
-            fail_closed=False, mode=self.config.get('mode', 'observe'))
+            fail_closed=True, mode=self.config.get('mode', 'observe'))
 
     def ingest(self, event):
         self.last_frame = int(time.time())
@@ -121,11 +118,29 @@ class Service:
         if event.get('post_type') == 'notice' and event.get('notice_type') == 'group_recall':
             self.cleanup.notice(event)
             return
+        if event.get('post_type') == 'notice' and event.get('notice_type') in ('group_increase', 'group_decrease'):
+            user = int(event['user_id'])
+            if self.config.get('mode') != 'enforce' or user == self.self_id:
+                return
+            if event['notice_type'] == 'group_increase':
+                self.moderator.renew_member(user)
+            else:
+                with self.moderator.member_lock(user):
+                    self.store.await_rejoin(self.group, user, int(event.get('time', time.time())))
+            return
         if event.get('post_type') == 'notice' and event.get('notice_type') == 'group_ban' and event.get('duration') == 0:
+            if self.config.get('mode') != 'enforce':
+                return
             operator = self.api('get_group_member_info', {'group_id': self.group, 'user_id': event.get('operator_id'), 'no_cache': True})
             if operator.get('role') in PRIVILEGED:
-                self.store.suspend(self.group, int(event['user_id']))
-                log('human_unmute_respected')
+                user = int(event['user_id'])
+                with self.moderator.member_lock(user):
+                    target = self.moderator.roles(user)
+                    if target.get('absent'):
+                        self.store.await_rejoin(self.group, user)
+                    elif not target.get('shut_up_timestamp'):
+                        self.store.suspend(self.group, user)
+                        log('human_unmute_respected')
             return
         if event.get('post_type') == 'message' and event.get('message_type') == 'group':
             self.cleanup.index(event)
@@ -179,6 +194,10 @@ class Service:
         if member['role'] in PRIVILEGED:
             return 'privileged'
         if self.config.get('mode') == 'enforce':
+            state = self.store.member(self.group, event['user_id'])
+            if state and state['permanent'] and self.moderator.returned(state, member):
+                self.moderator.renew_member(event['user_id'])
+                member = self.moderator.roles(event['user_id'])
             cleanup = self.cleanup.for_event(event, member)
             if cleanup is not None:
                 log('member_cleanup', outcome=cleanup)
@@ -228,10 +247,8 @@ class Service:
         moderation_started = time.monotonic()
         # Fast text and OCR can complete alongside the visual worker. Serialize
         # each member's punishment so a burst still creates only one incident.
-        with self.member_locks_lock:
-            member_lock = self.member_locks[event['user_id']]
         operations = {}
-        with member_lock:
+        with self.moderator.member_lock(event['user_id']):
             outcome = (self.moderator.apply(event, decision, metrics=operations) if self.config.get('mode') == 'enforce' else decision['verdict'])
         finished_ms = time.time_ns() // 1_000_000
         received_ms = event.get('_guard_received_ms')
@@ -315,7 +332,8 @@ class Service:
             try:
                 if not fast and self.config.get('mode') == 'enforce':
                     for plan in self.store.pending():
-                        self.moderator.reconcile(plan, plan.get('event_time') or plan['created_at'])
+                        with self.moderator.member_lock(plan['user_id']):
+                            self.moderator.reconcile(plan, plan.get('event_time') or plan['created_at'])
                     if time.time() - last_renew >= 3600:
                         self.moderator.renew()
                         last_renew = time.time()
@@ -338,12 +356,12 @@ class Service:
 
     def status(self):
         return {'ok': self.connected and self.model_ready, 'service': 'qq-group-guard', 'mode': self.config.get('mode'),
-                'policy': 'evidence-based-moderation-v6',
+                'policy': 'strict-recall-permanent-rejoin-v7',
                 'external_share_action': 'recall_and_permanent_mute_without_model',
                 'external_share_types': sorted(SHARE_TYPES),
                 'member_name_audit': ['sender.card', 'sender.nickname', 'member.card', 'member.nickname'],
-                'uncertain_content_action': 'record_without_punishment',
-                'auto_action_confidence': max(AUTO_ACTION_CONFIDENCE, self.config.get('confidence', 0.55)),
+                'uncertain_content_action': 'recall_and_permanent_mute',
+                'auto_action_confidence': 0,
                 'confidence': self.config.get('confidence', 0.55),
                 'ban_records_command': 'python service.py --bans',
                 'pipeline': 'immediate-text-ocr-visual',

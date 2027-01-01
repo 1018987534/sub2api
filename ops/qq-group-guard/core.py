@@ -3,6 +3,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections import defaultdict
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +11,10 @@ from contextlib import closing
 
 PRIVILEGED = {"admin", "owner"}
 LONG_BAN_SECONDS = 30 * 24 * 3600
+
+
+def requires_action(decision):
+    return decision['verdict'] in ('ad', 'uncertain')
 
 
 class Store:
@@ -112,13 +117,18 @@ class Store:
             self.db.execute("INSERT INTO actions VALUES(?,?,?,?,?,?,?,?,?)", (group, message, user, 'planned', strike, duration, now + duration, now, json.dumps(detail, ensure_ascii=False)))
             return dict(self.db.execute("SELECT * FROM actions WHERE group_id=? AND message_id=?", (group, message)).fetchone()), True
 
-    def confirm(self, plan, event_time, actual_until, now):
+    def confirm(self, plan, event_time, actual_until, now, *, absent=False):
+        # A departed sender is enrolled for re-entry, without a live QQ mute.
+        if absent != (actual_until == 0):
+            raise ValueError('inconsistent_mute_readback')
+        state = 'member_absent' if absent else 'applied'
+        kind = 'member_absent' if absent else 'ban_confirmed'
         with self.lock, self.db:
             # The worker and an explicit owner-requested repair can reconcile
             # the same plan through separate connections. Claim it atomically
             # in SQLite, not only with this Store instance's Python lock.
-            claimed = self.db.execute("UPDATE actions SET state='applied' WHERE group_id=? AND message_id=? AND state='planned'",
-                                      (plan['group_id'], plan['message_id']))
+            claimed = self.db.execute("UPDATE actions SET state=? WHERE group_id=? AND message_id=? AND state='planned'",
+                                      (state, plan['group_id'], plan['message_id']))
             if claimed.rowcount != 1:
                 return False
             previous = self.member(plan['group_id'], plan['user_id'])
@@ -126,7 +136,7 @@ class Store:
                 (plan['group_id'], plan['user_id'], plan['strike'], now, event_time, actual_until,
                  int(plan['duration'] >= LONG_BAN_SECONDS)))
             self.db.execute('INSERT INTO ban_events(group_id,user_id,kind,at,previous_until,muted_until,detail) VALUES(?,?,?,?,?,?,?)',
-                (plan['group_id'], plan['user_id'], 'ban_confirmed', now, previous['muted_until'] if previous else 0,
+                (plan['group_id'], plan['user_id'], kind, now, previous['muted_until'] if previous else 0,
                  actual_until, 'action:' + str(plan['message_id'])))
             return True
 
@@ -149,7 +159,8 @@ class Store:
 
     def mark_action(self, plan, state):
         with self.lock, self.db:
-            self.db.execute("UPDATE actions SET state=? WHERE group_id=? AND message_id=?", (state, plan['group_id'], plan['message_id']))
+            self.db.execute("UPDATE actions SET state=? WHERE group_id=? AND message_id=? AND state='planned'",
+                            (state, plan['group_id'], plan['message_id']))
 
     def pending(self):
         with self.lock:
@@ -166,6 +177,16 @@ class Store:
             if previous and previous['permanent']:
                 self.ban_event(group, user, 'renewal_stopped', previous['muted_until'],
                                previous['muted_until'], reason, now)
+
+    def await_rejoin(self, group, user, now=None):
+        with self.lock, self.db:
+            previous = self.member(group, user)
+            if not previous or not previous['permanent'] or not previous['muted_until']:
+                return
+            if now and now < max(previous['last_at'], previous['muted_until'] - LONG_BAN_SECONDS):
+                return
+            self.db.execute('UPDATE strikes SET muted_until=0 WHERE group_id=? AND user_id=?', (group, user))
+            self.ban_event(group, user, 'member_absent', previous['muted_until'], 0, now=now)
 
     def renewed(self, group, user, until, now=None):
         with self.lock, self.db:
@@ -226,6 +247,7 @@ class Store:
                 'applied': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='applied'").fetchone()[0],
                 'unconfirmed': self.db.execute("SELECT COUNT(*) FROM actions WHERE state='planned'").fetchone()[0],
                 'permanent': self.db.execute("SELECT COUNT(*) FROM strikes WHERE permanent=1").fetchone()[0],
+                'awaiting_rejoin': self.db.execute("SELECT COUNT(*) FROM strikes WHERE permanent=1 AND muted_until=0").fetchone()[0],
                 'recalled': self.db.execute("SELECT COUNT(*) FROM recalls WHERE state='applied'").fetchone()[0],
                 'recall_failed': self.db.execute("SELECT COUNT(*) FROM recalls WHERE state='failed'").fetchone()[0],
                 'recall_unknown': self.db.execute("SELECT COUNT(*) FROM recalls WHERE state IN ('planned','unknown')").fetchone()[0],
@@ -237,6 +259,12 @@ class Moderator:
         self.store, self.api = store, api
         self.group_id, self.self_id, self.now = group_id, self_id, now
         self.cleanup = None
+        self.member_locks = defaultdict(threading.RLock)
+        self.member_locks_lock = threading.Lock()
+
+    def member_lock(self, user):
+        with self.member_locks_lock:
+            return self.member_locks[user]
 
     def roles(self, user):
         # Both identities are read afresh, in parallel. Each uncached QQ read
@@ -249,6 +277,22 @@ class Moderator:
             own, target = own_read.result(), target_read.result()
         if own.get('role') not in PRIVILEGED:
             raise PermissionError('bot_not_group_admin')
+        if int(target.get('user_id', user)) != user or int(target.get('group_id', self.group_id)) != self.group_id:
+            raise PermissionError('target_identity_mismatch')
+        if target.get('role') in PRIVILEGED:
+            return target
+        # OneBot also returns role=member and a zero timestamp for departed
+        # users. Check the roster before interpreting a blank record as an unmute.
+        if target.get('join_time') == 0 and not target.get('shut_up_timestamp'):
+            roster = self.api('get_group_member_list', {'group_id': self.group_id, 'no_cache': True})
+            members = {int(entry['user_id']): entry for entry in roster}
+            if members.get(self.self_id, {}).get('role') not in PRIVILEGED:
+                raise PermissionError('incomplete_group_roster')
+            if user not in members:
+                if target.get('role') != 'member':
+                    raise PermissionError('target_role_unknown')
+                return {**target, 'absent': True}
+            target = members[user]
         if target.get('role') not in {'member', 'admin', 'owner'}:
             raise PermissionError('target_role_unknown')
         return target
@@ -263,7 +307,7 @@ class Moderator:
         target = self.roles(event['user_id'])
         if target['role'] in PRIVILEGED:
             return 'privileged'
-        if decision.get('verdict') != 'ad':
+        if not requires_action(decision):
             return decision.get('verdict', 'execution_failed')
         # Recall each detected message, including a queued burst from a member
         # already muted. An uncertain recall is never blindly replayed.
@@ -280,8 +324,15 @@ class Moderator:
             except Exception as error:
                 self.store.finish_recall(event, 'unknown', type(error).__name__)
         state = self.store.member(self.group_id, event['user_id'])
-        if state and state['permanent'] and (int(event['time']) <= state['last_at'] + 2 or int(target.get('shut_up_timestamp', 0)) > now):
-            return 'same_incident'
+        if state and state['permanent']:
+            if target.get('absent'):
+                self.store.await_rejoin(self.group_id, event['user_id'], now)
+                return 'same_incident'
+            if self.returned(state, target):
+                self.renew_member(event['user_id'])
+                return 'same_incident'
+            if int(event['time']) <= state['last_at'] + 2 or int(target.get('shut_up_timestamp', 0)) > now:
+                return 'same_incident'
         duration = LONG_BAN_SECONDS
         target = self.roles(event['user_id'])
         if target['role'] in PRIVILEGED:
@@ -289,11 +340,13 @@ class Moderator:
         plan, created = self.store.plan(event, duration, decision, now)
         if not created:
             return plan['state']
-        # No retries of a mutation: uncertain writes are reconciled by readback.
-        try:
-            self.api('set_group_ban', {'group_id': self.group_id, 'user_id': event['user_id'], 'duration': duration})
-        except Exception:
-            pass
+        # A parallel QQ administrator may already have applied a full mute.
+        # Adopt only after another live read. Never send a ban to a non-member.
+        if not target.get('absent') and int(target.get('shut_up_timestamp', 0)) < plan['requested_until'] - 120:
+            try:
+                self.api('set_group_ban', {'group_id': self.group_id, 'user_id': event['user_id'], 'duration': duration})
+            except Exception:
+                pass
         outcome = self.reconcile(plan, int(event['time']))
         recalled = self.store.recall_state(event)
         return 'muted_recall_' + recalled if outcome == 'applied' and recalled != 'applied' else outcome
@@ -304,50 +357,80 @@ class Moderator:
             self.store.mark_action(plan, 'privileged')
             return 'privileged'
         until = int(target.get('shut_up_timestamp', 0))
-        if until >= plan['requested_until'] - 120:
-            self.store.confirm(plan, event_time, until, int(self.now()))
+        absent = target.get('absent', False)
+        if absent or until >= plan['requested_until'] - 120:
+            self.store.confirm(plan, event_time, until, int(self.now()), absent=absent)
             if self.cleanup:
                 self.cleanup.schedule(plan, int(self.now()))
-            return 'applied'
+            return 'member_absent' if absent else 'applied'
         if int(self.now()) - plan['created_at'] > 90:
             self.store.mark_action(plan, 'unconfirmed')
             return 'execution_unconfirmed'
         return 'unconfirmed'
 
+    @staticmethod
+    def returned(state, target):
+        # Reconnect can miss both notices. A new membership after the last
+        # confirmed mute also distinguishes a rejoin from an in-group unmute.
+        if target.get('absent'):
+            return False
+        last_mute = max(state['last_at'], state['muted_until'] - LONG_BAN_SECONDS)
+        return not state['muted_until'] or int(target.get('join_time', 0)) > last_mute
+
     def renew(self):
         for state in self.store.permanent():
-            if state['group_id'] != self.group_id:
-                continue
+            if state['group_id'] == self.group_id:
+                self.renew_member(state['user_id'])
+
+    def renew_member(self, user):
+        if user == self.self_id:
+            return
+        with self.member_lock(user):
+            state = self.store.member(self.group_id, user)
+            if not state or not state['permanent']:
+                return
             now = int(self.now())
             try:
-                target = self.roles(state['user_id'])
-                if target['role'] in PRIVILEGED:
-                    self.store.suspend(self.group_id, state['user_id'], reason='promoted_to_admin', now=now)
-                    continue
-                actual = int(target.get('shut_up_timestamp', 0))
-                if actual == 0 and state['muted_until'] > now:
-                    # A human lifted the ban early: respect the override.
-                    self.store.suspend(self.group_id, state['user_id'], now=now)
-                    continue
-                if actual - now > 86400:
-                    continue
-                request_error = ''
-                try:
-                    self.api('set_group_ban', {'group_id': self.group_id, 'user_id': state['user_id'], 'duration': LONG_BAN_SECONDS})
-                except Exception as error:
-                    request_error = type(error).__name__
-                # Even a timed-out renewal may have succeeded. Always read back
-                # before recording success; never blindly repeat a write.
-                checked = self.roles(state['user_id'])
-                if checked['role'] in PRIVILEGED:
-                    self.store.suspend(self.group_id, state['user_id'], reason='promoted_to_admin', now=now)
-                    continue
-                until = int(checked.get('shut_up_timestamp', 0))
-                if until >= now + LONG_BAN_SECONDS - 120:
-                    self.store.renewed(self.group_id, state['user_id'], until, now=now)
-                else:
-                    self.store.ban_event(self.group_id, state['user_id'], 'renewal_unconfirmed',
-                                         state['muted_until'], until, request_error, now)
+                self._renew(state, now)
             except Exception as error:
-                self.store.ban_event(self.group_id, state['user_id'], 'renewal_failed',
+                self.store.ban_event(self.group_id, user, 'renewal_failed',
                                      state['muted_until'], state['muted_until'], type(error).__name__, now)
+
+    def _renew(self, state, now):
+        user = state['user_id']
+        target = self.roles(user)
+        if target['role'] in PRIVILEGED:
+            self.store.suspend(self.group_id, user, reason='promoted_to_admin', now=now)
+            return
+        if target.get('absent'):
+            self.store.await_rejoin(self.group_id, user, now)
+            return
+        actual = int(target.get('shut_up_timestamp', 0))
+        rejoined = self.returned(state, target)
+        if actual == 0 and state['muted_until'] > now and not rejoined:
+            self.store.suspend(self.group_id, user, now=now)
+            return
+        if actual - now > 86400 and not rejoined:
+            return
+        if actual >= now + LONG_BAN_SECONDS - 120:
+            self.store.renewed(self.group_id, user, actual, now=now)
+            return
+        request_error = ''
+        try:
+            self.api('set_group_ban', {'group_id': self.group_id, 'user_id': user, 'duration': LONG_BAN_SECONDS})
+        except Exception as error:
+            request_error = type(error).__name__
+        # A timeout can still mean success. Only an uncached read confirms it.
+        checked = self.roles(user)
+        if checked['role'] in PRIVILEGED:
+            self.store.suspend(self.group_id, user, reason='promoted_to_admin', now=now)
+            return
+        if checked.get('absent'):
+            self.store.await_rejoin(self.group_id, user, now)
+            return
+        until = int(checked.get('shut_up_timestamp', 0))
+        if until >= now + LONG_BAN_SECONDS - 120:
+            self.store.renewed(self.group_id, user, until, now=now)
+        else:
+            self.store.ban_event(self.group_id, user, 'renewal_unconfirmed',
+                                 state['muted_until'], until, request_error, now)

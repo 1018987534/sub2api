@@ -52,7 +52,7 @@ class NameEvidenceTests(unittest.TestCase):
         # is now covered by the owner's external-share hard rule.
         self.assertEqual('external_share_card', quick_decision(Service.text_media(event))['reason'])
 
-    def test_malformed_names_are_uncertain_without_automatic_punishment(self):
+    def test_malformed_names_are_marked_uncertain(self):
         for name in ('a' * 257, 123):
             media = Service.text_media({'user_id': 7, 'sender': {'card': name}})
             self.assertEqual('incomplete_member_names', Detector({}).evaluate(media)['reason'])

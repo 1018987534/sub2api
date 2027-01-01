@@ -43,7 +43,8 @@ class Cleanup:
                 plans = [dict(r) for r in self.db.execute("""
                     SELECT a.*,MAX(a.created_at,COALESCE(s.last_at,a.created_at)) AS cutoff
                     FROM actions a LEFT JOIN strikes s USING(group_id,user_id)
-                    WHERE a.group_id=? AND a.state='applied'""", (self.group,))]
+                    WHERE a.group_id=? AND (a.state='applied'
+                        OR (a.state='member_absent' AND s.permanent=1))""", (self.group,))]
             for plan in plans:
                 self.schedule(plan, plan['cutoff'])
 
