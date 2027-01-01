@@ -59,6 +59,7 @@ func ProvideAdminHandlers(
 	accountHandler.SetAccountModelSyncService(accountModelSync)
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
 	accountHandler.SetCodexTicketSettings(settingService)
+	accountHandler.SetAccountCapabilityScoreSettings(settingService)
 	accountHandler.SetOpenCodeGoUsageService(opencodeGoUsage)
 	accountHandler.SetClaudeResetCreditService(claudeResetCredits)
 	return &AdminHandlers{

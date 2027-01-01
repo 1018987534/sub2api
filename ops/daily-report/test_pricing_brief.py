@@ -1,5 +1,6 @@
 import copy
 import unittest
+from unittest.mock import patch
 import pricing_brief as brief
 
 
@@ -117,27 +118,28 @@ class PricingBriefTests(unittest.TestCase):
         self.assertEqual(text.count('<h2>'),5)
         self.assertNotIn('>999<',text);self.assertNotIn('rate_multiplier',text);self.assertNotIn('折后',text)
 
-    def test_zero_whitespace_issue_summary_is_visible_before_first_section(self):
-        report=self.build()
-        report['output_quality']={'status':'partial','account_issues':[],
-            'sampled_requests':100,'candidate_requests':19,'confirmed_whitespace_requests':0}
-        text=brief.render(report)
-        first_screen=text.split('<section id="price">')[0]
-        self.assertIn('优先看空格',first_screen)
-        self.assertIn('待核账号：0个',first_screen)
-        self.assertIn('≤5条只观察',first_screen)
-        self.assertIn('不代表全部请求正常',first_screen)
-        self.assertEqual(text.count('<h2>'),5)
+    def test_daily_report_does_not_repeat_system_whitespace_detection(self):
+        for status in ('collected', 'partial', 'unavailable'):
+            with self.subTest(status=status):
+                report=self.build()
+                report['output_quality']={'status':status,'account_issues':[
+                    {'account':'legacy-whitespace-account','review_candidate_requests':99}]}
+                text=brief.render(report)
+                self.assertIn('3. 系统检测与运行记录',text)
+                self.assertIn('每日任务不再重复采集、检测',text)
+                for legacy in ('优先看空格','legacy-whitespace-account','空格检查覆盖',
+                               'whitespace-accounts.csv','output-quality.csv','待核账号：0个'):
+                    self.assertNotIn(legacy,text)
+                self.assertEqual(text.count('<h2>'),5)
 
-    def test_missing_whitespace_telemetry_does_not_report_zero_issues(self):
-        report=self.build()
-        report['output_quality']={'status':'unavailable','account_issues':[]}
-        text=brief.render(report)
-        first_screen=text.split('<section id="price">')[0]
-        self.assertIn('优先看空格',first_screen)
-        self.assertIn('空格专项遥测未完整取得',first_screen)
-        self.assertNotIn('待核账号：0个',first_screen)
-        self.assertIn('不能判正常',first_screen)
+    def test_daily_build_does_not_interpret_cached_whitespace_evidence(self):
+        current,bills,proof=fixture()
+        proof['output_quality']={'status':'collected','rows':[{'malformed':'old telemetry'}]}
+        with patch.object(brief.output_quality,'build',side_effect=AssertionError('daily scan retired')):
+            report=brief.build(current,bills,proof,{}, {})
+        self.assertEqual(report['output_quality']['status'],'managed_by_system')
+        self.assertFalse(report['output_quality']['daily_check_enabled'])
+        self.assertNotIn('sampled_requests',report['output_quality'])
 
     def test_general_watch_priority_is_separate_from_historical_bills_and_four_sections(self):
         current,bills,proof=fixture()

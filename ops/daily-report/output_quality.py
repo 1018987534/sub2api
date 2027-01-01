@@ -6,6 +6,13 @@ SEMANTIC_PREAMBLE = {'response.output_item.added', 'response.content_part.added'
 THRESHOLD = 5
 
 
+def managed_by_system(current):
+    """Daily checks are retired; keep an explicit non-measurement marker."""
+    return {'version': 1, 'window': {k: current[k] for k in ('date', 'start', 'end')},
+        'status': 'managed_by_system', 'daily_check_enabled': False,
+        'note': '2027-01-01起按用户要求取消每日空格/空白前缀专项，交由系统内置检测；不重复采集、判定或生成名单，不更改系统检测。'}
+
+
 def at(value):
     result = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if result.tzinfo is None:

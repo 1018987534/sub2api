@@ -8,6 +8,7 @@ import DashboardView from '../DashboardView.vue'
 import type { DashboardProfitSettingsUpdate } from '@/api/admin/settings'
 
 const { translate } = vi.hoisted(() => ({ translate: vi.fn((key: string) => key) }))
+const { getCapabilityScores } = vi.hoisted(() => ({ getCapabilityScores: vi.fn() }))
 
 const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, getFirstTokenLatencies, requestFirstTokenManualProbe, getTotalDurationCircuitBreakerSettings, getFastPoolPrioritySettings, updateFastPoolPrioritySettings, updateGroupCostEffectiveness, getDashboardProfitSettings, updateDashboardProfitSettings, showSuccess, showError } = vi.hoisted(() => ({
   getSnapshotV2: vi.fn(),
@@ -36,7 +37,7 @@ vi.mock('@/api/admin', () => ({
       getUserUsageTrend,
       getUserSpendingRanking
     },
-    accounts: { getFirstTokenLatencies, requestFirstTokenManualProbe },
+    accounts: { getFirstTokenLatencies, requestFirstTokenManualProbe, getCapabilityScores },
     settings: { getTotalDurationCircuitBreakerSettings, getFastPoolPrioritySettings, updateFastPoolPrioritySettings, updateGroupCostEffectiveness, getDashboardProfitSettings, updateDashboardProfitSettings }
   }
 }))
@@ -139,6 +140,28 @@ const createFirstTokenMetric = (
 })
 
 describe('admin DashboardView', () => {
+  it('joins live account rows to their evidence-backed score without scoring unreviewed accounts', async () => {
+    getCapabilityScores.mockResolvedValue({ items: [{ account_id: 42, average_score: 83.7, daily_score: 76, scored_days: 3, reviewed_samples: 9, latest_samples: 2, latest_date: '2027-01-01', window_end: '2027-01-01T12:00:00Z', coverage_complete: false, assessment: 'Only reviewed evidence is scored.' }] })
+    getFirstTokenLatencies.mockResolvedValue({ items: [createFirstTokenMetric(), createFirstTokenMetric({ account_id: 99 })], total: 2 })
+    const wrapper = mount(DashboardView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true, Icon: true, DateRangePicker: true, Select: true, ModelDistributionChart: true, TokenUsageTrend: true } } })
+    await flushPromises()
+    const rows = wrapper.findAll('[data-testid="first-token-latency-row"]')
+    expect(rows[0]?.get('[data-testid="capability-average"]').text()).toBe('83.7')
+    expect(rows[1]?.find('[data-testid="capability-average"]').exists()).toBe(false)
+    expect(getCapabilityScores).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps latency/account data usable when score telemetry fails', async () => {
+    getCapabilityScores.mockRejectedValue(new Error('score API not enabled'))
+    getFirstTokenLatencies.mockResolvedValue({ items: [createFirstTokenMetric()], total: 1 })
+    const wrapper = mount(DashboardView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true, Icon: true, DateRangePicker: true, Select: true, ModelDistributionChart: true, TokenUsageTrend: true } } })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="first-token-latency-row"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="first-token-latency-row"]').text()).toContain('admin.dashboard.capabilityReadFailed')
+    wrapper.unmount()
+  })
+
   it('saves stability mode, orders reliable fast accounts and displays excluded counts', async () => {
     getFastPoolPrioritySettings.mockResolvedValue({ mode: 'rate', below_threshold_mode: 'intelligence', cache_rate_threshold_percent: null })
     getFirstTokenLatencies.mockResolvedValue({ items: [
@@ -166,6 +189,8 @@ describe('admin DashboardView', () => {
 
   beforeEach(() => {
     translate.mockClear()
+    getCapabilityScores.mockReset()
+    getCapabilityScores.mockResolvedValue({ items: [] })
     setActivePinia(createPinia())
 
     getSnapshotV2.mockReset()

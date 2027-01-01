@@ -30,6 +30,7 @@ import type {
   OllamaCloudUsageState,
   AccountFirstTokenLatencyResponse,
   AccountFirstTokenManualProbeResponse,
+  AccountCapabilityScoresResponse,
   GrokMediaEligibilityMode,
   GrokMediaEligibilityState,
   GrokModelDiagnostics,
@@ -1126,6 +1127,11 @@ export async function getFirstTokenLatencies(): Promise<AccountFirstTokenLatency
   return data
 }
 
+export async function getCapabilityScores(): Promise<AccountCapabilityScoresResponse> {
+  const { data } = await apiClient.get<AccountCapabilityScoresResponse>('/admin/accounts/capability-scores')
+  return data
+}
+
 export async function requestFirstTokenManualProbe(id: number): Promise<AccountFirstTokenManualProbeResponse> {
   const { data } = await apiClient.post<AccountFirstTokenManualProbeResponse>(`/admin/accounts/${id}/first-token-probe`)
   return data
@@ -1229,6 +1235,7 @@ export const accountsAPI = {
   setOllamaCloudUsageAutoRefresh,
   refreshOllamaCloudUsage,
   getFirstTokenLatencies,
+  getCapabilityScores,
   requestFirstTokenManualProbe,
   getOpenCodeGoUsageSettings,
   updateOpenCodeGoUsageSettings,

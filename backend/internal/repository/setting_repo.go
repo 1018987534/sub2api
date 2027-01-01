@@ -171,7 +171,11 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 }
 
 func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, error) {
-	settings, err := r.client.Setting.Query().All(ctx)
+	// Historical T3 evaluations are internal data, not live system settings.
+	// Do not pull their growing evidence into normal settings/cache refreshes.
+	settings, err := r.client.Setting.Query().Where(
+		setting.Not(setting.KeyHasPrefix(service.CapabilityScoreSettingPrefix)),
+	).All(ctx)
 	if err != nil {
 		return nil, err
 	}

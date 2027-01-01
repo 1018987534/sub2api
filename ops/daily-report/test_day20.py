@@ -239,7 +239,7 @@ class Day20Tests(unittest.TestCase):
             root = Path(tmp)
             (root / "local.json").write_text(json.dumps(d)); (root / "bills.json").write_text(json.dumps(b))
             args = SimpleNamespace(project_root=tmp, date=d["date"], cutoff_hour=20, skills_root=None, ssh="HOST", refresh=False,
-                local_input=str(root / "local.json"), bills_input=str(root / "bills.json"), skip_business=True, retry_unverified=False, metadata_input=None)
+                local_input=str(root / "local.json"), bills_input=str(root / "bills.json"), skip_business=True, retry_unverified=False, metadata_input=None, refresh_output_quality=True)
             with patch.object(audit.daily, "collect_remote", side_effect=AssertionError("offline must not query production")):
                 result = audit.execute(args)
             self.assertEqual(result["window"]["hours"], 20)
@@ -251,8 +251,12 @@ class Day20Tests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((dest / name).read_bytes()).hexdigest(), sha)
             body = (dest / "index.html").read_text()
             self.assertIn("2026-12-10 20:00", body)
-            self.assertIn('3. 空格问题专项', body)
+            self.assertIn('3. 系统检测与运行记录', body)
             self.assertIn('4. 广场漏展示与新型号实测', body)
+            self.assertEqual(result['pricing_brief']['output_quality']['status'],'managed_by_system')
+            for name in ('output-quality-evidence.json','output-quality.json','output-quality.csv','whitespace-accounts.csv'):
+                self.assertFalse((dest/name).exists(),name)
+            self.assertTrue((dest/'account-review.csv').is_file())
 
 
 if __name__ == "__main__":

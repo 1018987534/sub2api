@@ -1024,6 +1024,25 @@ export interface AccountFirstTokenLatencyResponse {
   total: number
 }
 
+export interface AccountCapabilityScoreSummary {
+  account_id: number
+  average_score: number | null
+  daily_score: number | null
+  scored_days: number
+  reviewed_samples: number
+  latest_samples: number
+  latest_date: string
+  window_end: string
+  coverage_complete: boolean
+  assessment: string
+}
+
+export interface AccountCapabilityScoresResponse {
+  rubric: string
+  average_method: 'equal_weight_scored_days'
+  items: AccountCapabilityScoreSummary[]
+}
+
 export interface AccountFirstTokenManualProbeResponse {
   account_id: number
   queued: boolean
