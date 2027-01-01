@@ -147,6 +147,30 @@ func openAIWSIngressEndedByClient(err error) bool {
 }
 
 func openAIWSTurnBillingModel(result *service.OpenAIForwardResult, mapping service.ChannelMappingResult, requestedModel, upstreamModel string) string {
+	mediaUsage := result != nil && (result.ImageCount > 0 || result.ImageEndpoint || result.VideoCount > 0 || result.AudioUsage != nil ||
+		service.IsGPTImageGenerationModel(result.Model) || service.IsGPTImageGenerationModel(result.BillingModel))
+	if !mediaUsage {
+		// Preserve the final local text target even when a legacy channel source
+		// asks for the original or an intermediate model. Media keeps its SKU below.
+		if result != nil {
+			if actual := strings.TrimSpace(result.UpstreamModel); actual != "" {
+				return actual
+			}
+		}
+		if actual := strings.TrimSpace(upstreamModel); actual != "" && actual != strings.TrimSpace(requestedModel) {
+			return actual
+		}
+		if mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+			return strings.TrimSpace(mapping.MappedModel)
+		}
+		if result != nil && strings.TrimSpace(result.BillingModel) != "" {
+			return strings.TrimSpace(result.BillingModel)
+		}
+		if actual := strings.TrimSpace(upstreamModel); actual != "" {
+			return actual
+		}
+		return strings.TrimSpace(requestedModel)
+	}
 	billingModel := ""
 	if result != nil {
 		billingModel = strings.TrimSpace(result.BillingModel)

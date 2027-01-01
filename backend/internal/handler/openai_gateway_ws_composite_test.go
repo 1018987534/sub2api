@@ -130,8 +130,8 @@ func TestOpenAIResponsesWebSocket_CompositeChannelBilling(t *testing.T) {
 				require.Equal(t, "gpt-5.4", gjson.GetBytes(got.upstreamPayloads[i], "model").String())
 				require.Equal(t, "gpt-5.6-sol", log.RequestedModel)
 				require.Equal(t, "gpt-5.6-sol", log.Model)
-				require.InDelta(t, 40e-6, log.TotalCost, 1e-12,
-					"all baselines must preserve the higher original-model quote across composite and channel mapping")
+				require.InDelta(t, 20e-6, log.TotalCost, 1e-12,
+					"local composite and channel mappings must bill the final gpt-5.4 target")
 			}
 		})
 	}

@@ -355,7 +355,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, pricingAt)
 	videoMultiplier := resolveVideoRateMultiplier(apiKey, baseMultiplier)
 
-	billingModels := s.openAIUsageBillingModels(ctx, apiKey, account, result.Model, result.UpstreamModel, result.BillingModel, input.ChannelUsageFields)
+	nonTokenUsage := result.ImageCount > 0 || result.ImageEndpoint || result.VideoCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil || result.DeepSeekToolUsage != nil ||
+		hasDedicatedMediaBilling(result.Model) || hasDedicatedMediaBilling(result.UpstreamModel) || hasDedicatedMediaBilling(result.BillingModel)
+	billingModels := s.openAIUsageBillingModels(ctx, apiKey, account, result.Model, result.UpstreamModel, result.BillingModel, input.ChannelUsageFields, nonTokenUsage)
 	serviceTier := optionalStringValue(usageTier)
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
@@ -398,12 +400,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
 		cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
 	}
-	// The configured source chooses the starting quote. All actual models in the
-	// request/mapping/response chain participate in maximum token-cost billing.
+	// Local mappings use the final target price; only provider-side mappings
+	// compare it with the response quote. Never reintroduce pre-mapping aliases.
 	baselineBillingModel := firstUsageBillingModel(billingModels)
-	comparisonModels := maximumTokenBillingModels(input.ChannelUsageFields, baselineBillingModel,
-		result.Model, result.UpstreamModel, result.BillingModel, result.UpstreamResponseModel, result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil || result.DeepSeekToolUsage != nil)
+	comparisonModels := maximumTokenBillingModels(baselineBillingModel, result.UpstreamResponseModel, result.UpstreamResponseModelConflict, nonTokenUsage)
 	comparisonModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, comparisonModels)
 	comparisonModels = filterHostedModelBillingComparisons(account, apiKey, firstNonEmpty(result.UpstreamModel, result.BillingModel, result.Model), comparisonModels,
 		func(model string) *ResolvedPricing { return s.resolveOpenAIChannelPricing(ctx, model, apiKey) })
@@ -1284,7 +1284,12 @@ func dropUnpricedClaudeBillingCandidates(candidates []string, channelPriced func
 	return out
 }
 
-func (s *OpenAIGatewayService) openAIUsageBillingModels(ctx context.Context, apiKey *APIKey, account *Account, model, upstreamModel, billingModel string, fields ChannelUsageFields) []string {
+func (s *OpenAIGatewayService) openAIUsageBillingModels(ctx context.Context, apiKey *APIKey, account *Account, model, upstreamModel, billingModel string, fields ChannelUsageFields, nonTokenUsage bool) []string {
+	if !nonTokenUsage {
+		return s.filterCNProviderBillingModelCandidates(ctx, account, apiKey,
+			usageBillingModelCandidates(finalTokenBillingModel(model, upstreamModel, billingModel)))
+	}
+	// Dedicated media/tool billing retains its separate source-selection rules.
 	concrete := forwardResultBillingModel(model, upstreamModel)
 	if billingModel != "" {
 		concrete = strings.TrimSpace(billingModel)

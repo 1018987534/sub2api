@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Pricing-source selectors establish the baseline, not an exemption from
-// comparing the same usage across the actual request/mapping/response chain.
+// Local mappings select the final target, regardless of the legacy source
+// selector. Only a provider-side response mapping still compares full quotes.
 func TestMaximumModelBilling_AllSourcesAndMappingStages(t *testing.T) {
 	for _, gateway := range []string{"openai", "general"} {
 		for _, source := range []string{"", BillingModelSourceUpstream, BillingModelSourceResponse, BillingModelSourceRequested, BillingModelSourceChannelMapped} {
@@ -34,10 +34,12 @@ func TestMaximumModelBilling_AllSourcesAndMappingStages(t *testing.T) {
 						upstream, response = expensive, ""
 					case "account_mapping_downgrade":
 						original, mapped, model, upstream, response = expensive, expensive, expensive, cheap, ""
+						want = cheap
 					case "channel_mapping_upgrade":
 						mapped, model, upstream = expensive, expensive, expensive
 					case "channel_mapping_downgrade":
 						original, response = expensive, cheap
+						want = cheap
 					case "unknown_response":
 						response, want = "unknown-expensive-opus-model-v999", cheap
 					case "conflicting_response":
@@ -204,7 +206,7 @@ func TestMaximumModelBilling_ConfiguredPricesAndSeparateBilling(t *testing.T) {
 	}
 }
 
-func TestMaximumModelBilling_MultipleMappingStages(t *testing.T) {
+func TestMaximumModelBilling_MultipleLocalMappingsUseFinalTarget(t *testing.T) {
 	for _, stage := range []string{"original", "channel", "account", "response", "billing_override"} {
 		t.Run(stage, func(t *testing.T) {
 			logs, users := &openAIRecordUsageLogRepoStub{inserted: true}, &openAIRecordUsageUserRepoStub{}
@@ -224,7 +226,11 @@ func TestMaximumModelBilling_MultipleMappingStages(t *testing.T) {
 				override = maximum
 			}
 			tokens := UsageTokens{InputTokens: 100, OutputTokens: 50}
-			quote, err := svc.billingService.CalculateCost(maximum, tokens, 1.1)
+			want := sent
+			if stage == "response" {
+				want = response
+			}
+			quote, err := svc.billingService.CalculateCost(want, tokens, 1.1)
 			require.NoError(t, err)
 			err = svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
 				Result: &OpenAIForwardResult{RequestID: t.Name(), Model: mapped, UpstreamModel: sent, UpstreamResponseModel: response,
@@ -236,6 +242,158 @@ func TestMaximumModelBilling_MultipleMappingStages(t *testing.T) {
 			require.NotNil(t, logs.lastLog)
 			require.InDelta(t, quote.ActualCost, logs.lastLog.ActualCost, 1e-12)
 			require.InDelta(t, quote.ActualCost, users.lastAmount, 1e-12)
+		})
+	}
+}
+
+func TestOpenAIModelFallbackBilling_UsesFinalTarget(t *testing.T) {
+	for _, source := range []string{"", BillingModelSourceUpstream, BillingModelSourceResponse, BillingModelSourceRequested, BillingModelSourceChannelMapped} {
+		for _, response := range []string{"", DefaultOpenAIModelFallbackModel, "gpt-6-sol", "gpt-6.1-terra", "unpriced-response-model"} {
+			t.Run(source+"/"+response, func(t *testing.T) {
+				ctx := WithOpenAIModelRoutingCapability(context.Background(), OpenAIEndpointCapabilityResponses)
+				routing, _, groupID := newOpenAIModelFallbackTestService(t, nil)
+				account := &routing.accountRepo.(*countingModelAvailabilityRepo).accounts[0]
+				account.Type = AccountTypeAPIKey
+				account.Credentials["api_key"] = "fixture-only"
+				account.Credentials["base_url"] = "https://supplier.invalid"
+				account.Extra = map[string]any{UpstreamModelSyncEnabledKey: true}
+				seedScheduledModels(account, DefaultOpenAIModelFallbackModel)
+				const requested = "gpt-6.3-astra"
+				mapping, restricted := routing.ResolveOpenAITextModelMapping(ctx, &groupID, requested, PlatformOpenAI, false)
+				require.False(t, restricted)
+				require.True(t, mapping.Mapped)
+				require.Equal(t, DefaultOpenAIModelFallbackModel, mapping.MappedModel)
+				mapping.BillingModelSource = source
+
+				logs, users := &openAIRecordUsageLogRepoStub{inserted: true}, &openAIRecordUsageUserRepoStub{}
+				svc := newOpenAIRecordUsageServiceForTest(logs, users, &openAIRecordUsageSubRepoStub{}, nil)
+				tokens := UsageTokens{InputTokens: 100, OutputTokens: 50, CacheReadTokens: 200}
+				quote, err := svc.billingService.CalculateCost(mapping.MappedModel, tokens, 1.1)
+				require.NoError(t, err)
+				requestedQuote, err := svc.billingService.CalculateCost(requested, tokens, 1.1)
+				require.NoError(t, err)
+				require.Greater(t, requestedQuote.TotalCost, quote.TotalCost)
+				if response == "gpt-6-sol" {
+					responseQuote, err := svc.billingService.CalculateCost(response, tokens, 1.1)
+					require.NoError(t, err)
+					if responseQuote.TotalCost > quote.TotalCost {
+						quote = responseQuote
+					}
+				}
+				err = svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+					Result: &OpenAIForwardResult{RequestID: t.Name(), Model: mapping.MappedModel, BillingModel: mapping.MappedModel,
+						UpstreamResponseModel: response, Usage: OpenAIUsage{InputTokens: 300, OutputTokens: 50, CacheReadInputTokens: 200}},
+					APIKey: &APIKey{ID: 129}, User: &User{ID: 1}, Account: account,
+					ChannelUsageFields: mapping.ToUsageFields(requested, mapping.MappedModel),
+				})
+				require.NoError(t, err)
+				require.NotNil(t, logs.lastLog)
+				t.Logf("source=%q request=%s target=%s response=%s total=%.10f debit=%.10f want=%.10f", source, requested, mapping.MappedModel, response, logs.lastLog.TotalCost, users.lastAmount, quote.ActualCost)
+				require.InDelta(t, quote.TotalCost, logs.lastLog.TotalCost, 1e-12)
+				require.InDelta(t, quote.ActualCost, logs.lastLog.ActualCost, 1e-12)
+				require.InDelta(t, quote.ActualCost, users.lastAmount, 1e-12)
+				require.Equal(t, requested, logs.lastLog.RequestedModel)
+				require.Equal(t, mapping.MappedModel, logs.lastLog.Model)
+				require.Equal(t, requested+"→"+mapping.MappedModel, optionalStringValue(logs.lastLog.ModelMappingChain))
+			})
+		}
+	}
+}
+
+func TestLocalModelBilling_AtomicLedgerUsesFinalTarget(t *testing.T) {
+	for _, gateway := range []string{"openai", "general"} {
+		for _, subscription := range []bool{false, true} {
+			for _, response := range []string{"", "gpt-6-sol"} {
+				name := "balance"
+				if subscription {
+					name = "subscription"
+				}
+				t.Run(gateway+"/"+name+"/"+response, func(t *testing.T) {
+					logs, users := &openAIRecordUsageLogRepoStub{inserted: true}, &openAIRecordUsageUserRepoStub{}
+					ledger := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+					openai := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, ledger, users, &openAIRecordUsageSubRepoStub{}, nil)
+					general := newGatewayRecordUsageServiceWithBillingRepoForTest(logs, ledger, users, &openAIRecordUsageSubRepoStub{})
+					openai.resolver = NewModelPricingResolver(nil, openai.billingService)
+					general.resolver = NewModelPricingResolver(nil, general.billingService)
+					group := &Group{ID: 103, Platform: PlatformOpenAI, Hydrated: true, RateMultiplier: 0.25}
+					var sub *UserSubscription
+					if subscription {
+						group.SubscriptionType = SubscriptionTypeSubscription
+						sub = &UserSubscription{ID: 99}
+					}
+					apiKey := &APIKey{ID: 129, GroupID: &group.ID, Group: group, Quota: 100, RateLimit5h: 100}
+					accountRate := 2.0
+					account := &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, RateMultiplier: &accountRate, Extra: map[string]any{"quota_limit": 100.0}}
+					const original, target = "gpt-6.3-astra", "gpt-6.1-sol"
+					fields := ChannelUsageFields{OriginalModel: original, ChannelMappedModel: "gpt-6-astra", BillingModelSource: BillingModelSourceRequested}
+					tokens := UsageTokens{InputTokens: 100, OutputTokens: 50, CacheReadTokens: 200}
+					quote, err := openai.billingService.CalculateCost(target, tokens, group.RateMultiplier)
+					require.NoError(t, err)
+					if response != "" {
+						quote, err = openai.billingService.CalculateCost(response, tokens, group.RateMultiplier)
+						require.NoError(t, err)
+					}
+					if gateway == "openai" {
+						err = openai.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+							Result: &OpenAIForwardResult{RequestID: t.Name(), Model: original, UpstreamModel: target, BillingModel: original,
+								UpstreamResponseModel: response, Usage: OpenAIUsage{InputTokens: 300, OutputTokens: 50, CacheReadInputTokens: 200}},
+							APIKey: apiKey, User: &User{ID: 1}, Account: account, Subscription: sub, APIKeyService: &openAIRecordUsageAPIKeyQuotaStub{}, ChannelUsageFields: fields,
+						})
+					} else {
+						err = general.RecordUsage(context.Background(), &RecordUsageInput{
+							Result: &ForwardResult{RequestID: t.Name(), Model: original, UpstreamModel: target,
+								UpstreamResponseModel: response, Usage: ClaudeUsage{InputTokens: 100, OutputTokens: 50, CacheReadInputTokens: 200}},
+							APIKey: apiKey, User: &User{ID: 1}, Account: account, Subscription: sub, APIKeyService: &openAIRecordUsageAPIKeyQuotaStub{}, ChannelUsageFields: fields,
+						})
+					}
+					require.NoError(t, err)
+					require.Equal(t, 1, ledger.calls)
+					require.NotNil(t, ledger.lastCmd)
+					require.NotNil(t, logs.lastLog)
+					require.InDelta(t, quote.TotalCost, logs.lastLog.TotalCost, 1e-12)
+					require.InDelta(t, quote.ActualCost, logs.lastLog.ActualCost, 1e-12)
+					if subscription {
+						require.Zero(t, ledger.lastCmd.BalanceCost)
+						require.InDelta(t, quote.ActualCost, ledger.lastCmd.SubscriptionCost, 1e-10)
+					} else {
+						require.InDelta(t, quote.ActualCost, ledger.lastCmd.BalanceCost, 1e-10)
+						require.Zero(t, ledger.lastCmd.SubscriptionCost)
+					}
+					require.InDelta(t, quote.ActualCost, ledger.lastCmd.APIKeyQuotaCost, 1e-10)
+					require.InDelta(t, quote.ActualCost, ledger.lastCmd.APIKeyRateLimitCost, 1e-10)
+					require.InDelta(t, quote.TotalCost*accountRate, ledger.lastCmd.AccountQuotaCost, 1e-10)
+					require.Equal(t, original, logs.lastLog.RequestedModel)
+					require.Equal(t, target, optionalStringValue(logs.lastLog.UpstreamModel))
+				})
+			}
+		}
+	}
+}
+
+func TestLocalModelBilling_UnpricedTargetNeverFallsBackToOriginal(t *testing.T) {
+	for _, gateway := range []string{"openai", "general"} {
+		t.Run(gateway, func(t *testing.T) {
+			logs, users := &openAIRecordUsageLogRepoStub{inserted: true}, &openAIRecordUsageUserRepoStub{}
+			fields := ChannelUsageFields{OriginalModel: "gpt-6.3-astra", BillingModelSource: BillingModelSourceRequested}
+			var err error
+			if gateway == "openai" {
+				svc := newOpenAIRecordUsageServiceForTest(logs, users, &openAIRecordUsageSubRepoStub{}, nil)
+				err = svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+					Result: &OpenAIForwardResult{RequestID: t.Name(), Model: fields.OriginalModel, UpstreamModel: "zz-unpriced-final", Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 50}},
+					APIKey: &APIKey{ID: 129}, User: &User{ID: 1}, Account: &Account{ID: 3}, ChannelUsageFields: fields,
+				})
+			} else {
+				svc := newGatewayRecordUsageServiceForTest(logs, users, &openAIRecordUsageSubRepoStub{})
+				err = svc.RecordUsage(context.Background(), &RecordUsageInput{
+					Result: &ForwardResult{RequestID: t.Name(), Model: fields.OriginalModel, UpstreamModel: "zz-unpriced-final", Usage: ClaudeUsage{InputTokens: 100, OutputTokens: 50}},
+					APIKey: &APIKey{ID: 129}, User: &User{ID: 1}, Account: &Account{ID: 3}, ChannelUsageFields: fields,
+				})
+			}
+			require.NoError(t, err)
+			require.NotNil(t, logs.lastLog)
+			require.Zero(t, logs.lastLog.TotalCost)
+			require.Zero(t, logs.lastLog.ActualCost)
+			require.Zero(t, users.deductCalls)
 		})
 	}
 }

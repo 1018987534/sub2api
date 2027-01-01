@@ -1832,6 +1832,21 @@ func TestOpenAIWSTurnBillingModelPreservesImagePricingModel(t *testing.T) {
 			upstreamModel:    "gpt-5.6-sol",
 			wantBillingModel: "gpt-5.6-sol",
 		},
+		{
+			name:             "text requested source uses final local target",
+			resultModel:      "gpt-6.3-astra",
+			mapping:          service.ChannelMappingResult{BillingModelSource: service.BillingModelSourceRequested},
+			requestedModel:   "gpt-6.3-astra",
+			upstreamModel:    "gpt-6.1-sol",
+			wantBillingModel: "gpt-6.1-sol",
+		},
+		{
+			name:             "text channel source does not restore intermediate price",
+			mapping:          service.ChannelMappingResult{Mapped: true, MappedModel: "gpt-6-astra", BillingModelSource: service.BillingModelSourceChannelMapped},
+			requestedModel:   "gpt-6.3-astra",
+			upstreamModel:    "gpt-6.1-sol",
+			wantBillingModel: "gpt-6.1-sol",
+		},
 	}
 
 	for _, tt := range tests {

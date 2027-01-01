@@ -232,7 +232,7 @@ func TestGatewayServiceRecordUsage_GeminiFlashThinkingTierUsesCatalogPrice(t *te
 
 // composite 跨族池里 CN / Ollama Cloud 账号经 generic 链转发：请求名（claude-*）只是
 // 入站别名，计费须按实际转发的托管模型，且未显式定价的 claude-* 不得按 Claude 价计；
-// anthropic 账号仍按请求模型计费。
+// 本站实际映射后，各平台都按最终转发模型计费。
 func TestGatewayServiceRecordUsage_HostedModelAccountsBillByUpstreamModel(t *testing.T) {
 	pricing := map[string]*LiteLLMModelPricing{
 		"claude-sonnet-4-5": {InputCostPerToken: 3e-6, OutputCostPerToken: 15e-6},
@@ -247,7 +247,7 @@ func TestGatewayServiceRecordUsage_HostedModelAccountsBillByUpstreamModel(t *tes
 		{"ollama_cloud mapped", &Account{ID: 701, Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey}, "glm-5.3", 1000*1e-6 + 100*2e-6},
 		{"cn provider mapped", &Account{ID: 702, Platform: PlatformZhipu, Type: AccountTypeAPIKey}, "glm-5.3", 1000*1e-6 + 100*2e-6},
 		{"cn provider unmapped claude", &Account{ID: 703, Platform: PlatformKimi, Type: AccountTypeAPIKey}, "claude-sonnet-4-5", 0},
-		{"anthropic keeps requested model", &Account{ID: 704, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}, "glm-5.3", 1000*3e-6 + 100*15e-6},
+		{"anthropic uses local mapping target", &Account{ID: 704, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}, "glm-5.3", 1000*1e-6 + 100*2e-6},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -560,10 +560,7 @@ func TestGatewayServiceRecordUsage_DeepSeekAccountStatsUsesRequestPricingAtAndUp
 				require.Equal(t, model.name, *log.UpstreamModel)
 				require.WithinDuration(t, time.Now(), log.CreatedAt, time.Minute)
 				require.False(t, log.CreatedAt.Equal(slot.pricingAt), "request pricing time must differ from record creation")
-				customerTotal := 1000*inputPrice + 500*outputPrice + 1000*cachePrice
-				if upstreamTotal := model.offPeakCost * slot.multiplier; upstreamTotal > customerTotal {
-					customerTotal = upstreamTotal
-				}
+				customerTotal := model.offPeakCost * slot.multiplier
 				require.InDelta(t, customerTotal, log.TotalCost, 1e-12)
 				require.InDelta(t, customerTotal*0.8, log.ActualCost, 1e-12)
 				require.Equal(t, 1, userRepo.deductCalls)

@@ -822,16 +822,25 @@ func responseModelBillingDeclaration(_ string, responseModel string, conflict, m
 	return strings.TrimSpace(responseModel)
 }
 
-// maximumTokenBillingModels preserves the actual request/mapping/response chain.
-// Alias expansion is only for pricing lookup; callers must still admit each
-// candidate through identified pricing and platform-specific compatibility rules.
-func maximumTokenBillingModels(fields ChannelUsageFields, baseline, model, upstreamModel, billingModel, responseModel string, conflict, nonTokenUsage bool) []string {
+// finalTokenBillingModel selects the model after all local mappings, including
+// automatic fallbacks. Request/channel aliases remain audit data, not quotes.
+func finalTokenBillingModel(model, upstreamModel, billingModel string) string {
+	for _, candidate := range []string{upstreamModel, billingModel, model} {
+		if candidate = strings.TrimSpace(candidate); candidate != "" {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// Only provider-side mappings compare full token quotes: the final model sent
+// by this site versus the unambiguous model declared by the provider.
+func maximumTokenBillingModels(baseline, responseModel string, conflict, nonTokenUsage bool) []string {
 	if nonTokenUsage {
 		return nil
 	}
-	return usageBillingModelCandidates(baseline, fields.OriginalModel, fields.ChannelMappedModel,
-		model, upstreamModel, billingModel,
-		responseModelBillingDeclaration(fields.BillingModelSource, responseModel, conflict, false))
+	return usageBillingModelCandidates(baseline,
+		responseModelBillingDeclaration("", responseModel, conflict, false))
 }
 
 // Hosted accounts serve their concrete upstream models, not arbitrary inbound
@@ -957,11 +966,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	// 计算费用
 	cost := s.calculateRecordUsageCost(ctx, result, apiKey, billingModel, multiplier, imageMultiplier, pricingAt)
-	// Compare every identified model in the chain, including unmapped/no-channel
-	// traffic. Search surcharges remain additive and are quoted exactly once.
+	// Local mappings use the final target price. Only a provider-side response
+	// mapping can raise it; search surcharges are still added exactly once.
 	pricedModel := billingModel
-	comparisonModels := maximumTokenBillingModels(input.ChannelUsageFields, billingModel,
-		result.Model, result.UpstreamModel, "", result.UpstreamResponseModel, result.UpstreamResponseModelConflict,
+	comparisonModels := maximumTokenBillingModels(billingModel, result.UpstreamResponseModel, result.UpstreamResponseModelConflict,
 		result.ImageCount > 0 || result.AudioUsage != nil || result.CacheStorageTokenHours > 0)
 	comparisonModels = filterHostedModelBillingComparisons(account, apiKey, firstNonEmpty(result.UpstreamModel, result.Model), comparisonModels,
 		func(model string) *ResolvedPricing { return s.resolveChannelPricing(ctx, model, apiKey) })
@@ -1071,6 +1079,18 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 // account 用于识别托管模型上游（CN 供应商 / OpenCode Go / Ollama Cloud，见
 // accountServesHostedModels）：其请求名只是入站别名，计费须按实际转发的模型。
 func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *APIKey, account *Account, result *ForwardResult, fields ChannelUsageFields) string {
+	if result.ImageCount == 0 && !result.ImageEndpoint && result.AudioUsage == nil &&
+		!hasDedicatedMediaBilling(result.Model) && !hasDedicatedMediaBilling(result.UpstreamModel) {
+		model := finalTokenBillingModel(result.Model, result.UpstreamModel, "")
+		candidates := usageBillingModelCandidates(model)
+		if accountServesHostedModels(account) {
+			candidates = dropUnpricedClaudeBillingCandidates(candidates, func(model string) bool {
+				return hasExplicitChannelOrGroupRate(s.resolveChannelPricing(ctx, model, apiKey))
+			})
+		}
+		return s.billableModelWithFallback(ctx, apiKey, firstUsageBillingModel(candidates), candidates...)
+	}
+	// Dedicated media billing retains its separate source-selection rules.
 	isCompositeGroup := apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite
 	concreteBillingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
 	hostedModels := accountServesHostedModels(account)

@@ -233,7 +233,7 @@ func (s *adminServiceImpl) validatePublishedModelPrice(ctx context.Context, grou
 	fields := mapped.ToUsageFields(model, upstream)
 	if domain.UsesOpenAIGateway(platform) {
 		gateway := OpenAIGatewayService{resolver: resolver, billingService: resolver.billingService}
-		for _, candidate := range gateway.openAIUsageBillingModels(ctx, groupKey, account, routeModel, upstream, "", fields) {
+		for _, candidate := range gateway.openAIUsageBillingModels(ctx, groupKey, account, routeModel, upstream, "", fields, false) {
 			if resolver.hasUsablePrice(ctx, groupKey, account, candidate) {
 				return nil
 			}

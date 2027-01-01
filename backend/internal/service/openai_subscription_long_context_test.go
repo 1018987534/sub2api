@@ -233,11 +233,11 @@ func TestOpenAIGatewayServiceRecordUsage_GPT61SolExemptionSurvivesRepricing(t *t
 		ChannelUsageFields: ChannelUsageFields{BillingModelSource: BillingModelSourceResponse},
 	})
 	require.NoError(t, err)
-	// Keep maximum complete quote, free Fast at Standard, and the official OAuth exemption.
-	const maximumCustomerCost = 220000*2e-6 + 80000*.2e-6 + 2000*10e-6
-	require.InDelta(t, maximumCustomerCost, usageRepo.lastLog.TotalCost, 1e-12)
-	require.InDelta(t, maximumCustomerCost*1.1, usageRepo.lastLog.ActualCost, 1e-12)
-	require.InDelta(t, maximumCustomerCost*1.1, userRepo.lastAmount, 1e-12)
+	// Bill the final local Sol target, preserving free Fast and the OAuth exemption.
+	const mappedCustomerCost = 220000*2e-6 + 80000*.1e-6 + 2000*10e-6
+	require.InDelta(t, mappedCustomerCost, usageRepo.lastLog.TotalCost, 1e-12)
+	require.InDelta(t, mappedCustomerCost*1.1, usageRepo.lastLog.ActualCost, 1e-12)
+	require.InDelta(t, mappedCustomerCost*1.1, userRepo.lastAmount, 1e-12)
 	require.False(t, usageRepo.lastLog.LongContextBillingApplied)
 	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
 	require.InDelta(t, 220000*2e-6+80000*.1e-6+2000*10e-6, *usageRepo.lastLog.AccountStatsCost, 1e-12)

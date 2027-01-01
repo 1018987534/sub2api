@@ -140,7 +140,7 @@ func TestForwardSystemOneAppliesAccountModelMapping(t *testing.T) {
 	require.Equal(t, []byte(responseBody), result.Body)
 	apiKey := &APIKey{Group: &Group{Platform: PlatformTypeSafe}}
 	usageFields := ChannelUsageFields{OriginalModel: result.Model, BillingModelSource: BillingModelSourceUpstream}
-	require.Equal(t, typesafe.JevLatestModel, svc.recordUsageBillingModel(context.Background(), apiKey, account, &result.ForwardResult, usageFields))
+	require.Equal(t, "decision-model-preview", svc.recordUsageBillingModel(context.Background(), apiKey, account, &result.ForwardResult, usageFields))
 }
 
 func TestForwardSystemOneAppliesMappingForNonJevPublicModel(t *testing.T) {
