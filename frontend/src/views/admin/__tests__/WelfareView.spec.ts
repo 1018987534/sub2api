@@ -24,13 +24,20 @@ beforeEach(() => {
 })
 afterEach(() => view?.unmount())
 describe('WelfareView administration', () => {
-  it('creates a protected batch and copies only unused codes, never recipient or internal name', async () => {
+  it('shows the saved email rule independently of a zero-hour account age', async () => {
+    api.list.mockResolvedValue({ items: [{ ...batch, min_account_age_hours: 0 }], total: 1, page: 1 })
+    await render(); await button('welfare.manage').trigger('click'); await flushPromises()
+    expect(view!.get('[data-testid=batch-rules]').text()).toContain('welfare.rulesNoAge')
+    expect(view!.get('[data-testid=batch-rules]').text()).toContain('welfare.verifiedEmail')
+    expect(view!.get('[data-testid=batch-rules]').text()).not.toContain('welfare.emailNotRequired')
+  })
+  it('creates a giveaway without mandatory email or age while retaining account/IP, CAPTCHA and browser protection and copies only unused codes, never recipient or internal name', async () => {
     await render(); await button('welfare.create').trigger('click')
     const form = view!.get('form'); await form.findAll('input')[0].setValue('new internal batch')
-    expect((form.findAll('input[type=checkbox]')[0].element as HTMLInputElement).checked).toBe(true)
+    expect((form.findAll('input[type=checkbox]')[0].element as HTMLInputElement).checked).toBe(false)
     expect((form.findAll('input[type=checkbox]')[2].element as HTMLInputElement).checked).toBe(true)
     await form.trigger('submit'); await flushPromises()
-    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'new internal batch', min_account_age_hours: 24, require_verified_email: true, require_captcha: true, device_limit: true, request_id: expect.any(String) }))
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'new internal batch', min_account_age_hours: 0, require_verified_email: false, require_captcha: true, device_limit: true, request_id: expect.any(String) }))
     await button('welfare.copyGenerated').trigger('click'); await flushPromises()
     expect(copy).toHaveBeenCalledWith(codes[0].code)
     expect(copy.mock.calls[0][0]).not.toContain('internal')

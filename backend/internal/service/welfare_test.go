@@ -111,7 +111,8 @@ INSERT INTO auth_identities(user_id,provider_type,provider_key,provider_subject,
 func welfareBatchFixture(t *testing.T, s *WelfareService, count int) *WelfareGenerateResult {
 	t.Helper()
 	no := false
-	result, err := s.CreateBatch(context.Background(), 1, WelfareCreateInput{RequestID: fmt.Sprintf("fixture_%d", time.Now().UnixNano()), Name: "internal-only-name", Amount: "0.00000009", Count: count, ExpiresAt: s.now().Add(time.Hour), RequireCaptcha: &no})
+	yes, age := true, 24
+	result, err := s.CreateBatch(context.Background(), 1, WelfareCreateInput{RequestID: fmt.Sprintf("fixture_%d", time.Now().UnixNano()), Name: "internal-only-name", Amount: "0.00000009", Count: count, ExpiresAt: s.now().Add(time.Hour), RequireCaptcha: &no, MinAccountAgeHours: &age, RequireVerifiedEmail: &yes})
 	require.NoError(t, err)
 	require.Len(t, result.Codes, count)
 	require.True(t, result.Batch.RequireVerifiedEmail)
@@ -241,15 +242,57 @@ func TestWelfareRealPostgresIdentityAndEligibility(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.Claim(ctx, welfareInput(t, s, 5, result.Codes[2].Code, "203.0.113.5", ""))
 	require.ErrorIs(t, err, ErrWelfareClaimed)
-	for _, id := range []int64{6, 7, 8, 9} {
+	for id, expected := range map[int64]error{6: ErrWelfareEmailRequired, 7: ErrWelfareAccountTooNew, 8: ErrWelfareAccountInactive, 9: ErrWelfareEmailRequired} {
 		_, err = s.Claim(ctx, welfareInput(t, s, id, result.Codes[2].Code, fmt.Sprintf("203.0.113.%d", id), ""))
-		require.ErrorIs(t, err, ErrWelfareEligibility, fmt.Sprint(id))
+		require.ErrorIs(t, err, expected, fmt.Sprint(id))
 	}
 	_, err = s.db.Exec("UPDATE auth_identities SET metadata='{}',verified_at=NULL WHERE user_id=10; INSERT INTO auth_identities(user_id,provider_type,provider_key,provider_subject,metadata) VALUES(10,'google','google','oauth-email-proof','{\"email\":\"fixture-10@example.test\",\"email_verified\":true}')")
 	require.NoError(t, err)
 	_, err = s.Claim(ctx, welfareInput(t, s, 10, result.Codes[2].Code, "203.0.113.10", ""))
 	require.NoError(t, err, "actual verified OAuth mailbox accepted even without verified_at")
 }
+
+func TestWelfareRealPostgresGiveawayDefaultsAndIndependentEmailRule(t *testing.T) {
+	s := welfareFixture(t)
+	ctx := context.Background()
+	no := false
+	_, err := s.db.Exec("DELETE FROM auth_identities WHERE user_id IN (2,3); UPDATE users SET created_at=NOW() WHERE id IN (2,3)")
+	require.NoError(t, err)
+	result, err := s.CreateBatch(ctx, 1, WelfareCreateInput{RequestID: "giveaway_defaults", Name: "group gift", Amount: "5", Count: 4, ExpiresAt: s.now().Add(time.Hour), RequireCaptcha: &no})
+	require.NoError(t, err)
+	require.Zero(t, result.Batch.MinAccountAgeHours)
+	require.False(t, result.Batch.RequireVerifiedEmail)
+	require.True(t, result.Batch.DeviceLimit)
+	input := welfareInput(t, s, 2, result.Codes[0].Code, "203.0.113.2", "")
+	// Reproduce the reported batch: zero hours, but the independent email gate on.
+	_, err = s.db.Exec("UPDATE welfare_batches SET require_verified_email=true WHERE id=$1", result.Batch.ID)
+	require.NoError(t, err)
+	_, err = s.Claim(ctx, input)
+	require.ErrorIs(t, err, ErrWelfareEmailRequired)
+	var unused int
+	require.NoError(t, s.db.QueryRow("SELECT count(*) FROM welfare_codes WHERE batch_id=$1 AND used_by IS NULL", result.Batch.ID).Scan(&unused))
+	require.Equal(t, 4, unused, "the rejected attempt must not consume its code")
+	_, err = s.db.Exec("UPDATE welfare_batches SET require_verified_email=false WHERE id=$1", result.Batch.ID)
+	require.NoError(t, err)
+	receipt, err := s.Claim(ctx, input)
+	require.NoError(t, err, "the same issued code and challenge work immediately after the scoped batch change")
+	retry, err := s.Claim(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, receipt, retry)
+	_, err = s.Claim(ctx, welfareInput(t, s, 2, result.Codes[1].Code, "203.0.113.3", ""))
+	require.ErrorIs(t, err, ErrWelfareClaimed, "account limit remains mandatory without verified email")
+	_, err = s.Claim(ctx, welfareInput(t, s, 3, result.Codes[1].Code, "203.0.113.2", ""))
+	require.ErrorIs(t, err, ErrWelfareClaimed, "IP limit remains mandatory without verified email")
+	_, err = s.Claim(ctx, welfareInput(t, s, 3, result.Codes[1].Code, "203.0.113.3", ""))
+	require.NoError(t, err, "a different new account, IP and browser can claim without mailbox ownership records")
+	_, err = s.db.Exec("UPDATE welfare_batches SET min_account_age_hours=24 WHERE id=$1", result.Batch.ID)
+	require.NoError(t, err)
+	_, err = s.db.Exec("UPDATE users SET created_at=NOW() WHERE id=4")
+	require.NoError(t, err)
+	_, err = s.Claim(ctx, welfareInput(t, s, 4, result.Codes[2].Code, "203.0.113.4", ""))
+	require.ErrorIs(t, err, ErrWelfareAccountTooNew, "age failures never instruct the user to verify email")
+}
+
 func TestWelfareRealPostgresConcurrencyRollbackAndTokens(t *testing.T) {
 	s := welfareFixture(t)
 	ctx := context.Background()

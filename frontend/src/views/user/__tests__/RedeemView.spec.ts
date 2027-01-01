@@ -92,6 +92,18 @@ describe('RedeemView refresh after redemption', () => {
     view.unmount()
   })
 
+  it('does not show an email gate or an account age requirement when both are disabled', async () => {
+    prepareWelfare.mockResolvedValue({ claim_token: 'challenge', require_verified_email: false, min_account_age_hours: 0, require_captcha: false, expires_at: '2027-01-08T00:00:00Z' })
+    const view = mount(RedeemView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } } })
+    await flushPromises(); await view.get('input#code').setValue('WF-12345678901234567890123456789012')
+    await view.get('form').trigger('submit'); await flushPromises()
+    expect(view.text()).toContain('welfare.rulesNoAge')
+    expect(view.text()).not.toContain('welfare.emailRule')
+    await view.get('form').trigger('submit'); await flushPromises()
+    expect(redeem).toHaveBeenCalledWith('WF-12345678901234567890123456789012', { claim_token: 'challenge' })
+    view.unmount()
+  })
+
   it.each(['turnstile', 'tencent', 'aliyun'])('submits the configured %s welfare CAPTCHA proof', async provider => {
     getPublicSettings.mockResolvedValue({ turnstile_enabled: provider === 'turnstile', turnstile_site_key: 'site', tencent_captcha_enabled: provider === 'tencent', tencent_captcha_app_id: 'app', aliyun_captcha_enabled: provider === 'aliyun', aliyun_captcha_scene_id: 'scene', aliyun_captcha_prefix: 'prefix' })
     prepareWelfare.mockResolvedValue({ claim_token: 'challenge', require_captcha: true, expires_at: '2027-01-08T00:00:00Z' })

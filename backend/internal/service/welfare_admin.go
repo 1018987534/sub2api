@@ -51,7 +51,7 @@ func (s *WelfareService) CreateBatch(ctx context.Context, actor int64, input Wel
 		return nil, ErrWelfareInvalid
 	}
 	input.Amount = amount
-	age := 24
+	age := 0
 	if input.MinAccountAgeHours != nil {
 		age = *input.MinAccountAgeHours
 	}
@@ -59,7 +59,7 @@ func (s *WelfareService) CreateBatch(ctx context.Context, actor int64, input Wel
 		return nil, ErrWelfareInvalid
 	}
 	input.MinAccountAgeHours = &age
-	verified, captcha, device := true, true, true
+	verified, captcha, device := false, true, true
 	if input.RequireVerifiedEmail != nil {
 		verified = *input.RequireVerifiedEmail
 	}

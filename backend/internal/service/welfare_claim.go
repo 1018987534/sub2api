@@ -172,10 +172,13 @@ func (s *WelfareService) Claim(ctx context.Context, input WelfareClaimInput) (*W
 	var email, status string
 	var created time.Time
 	if err = tx.QueryRowContext(ctx, `SELECT email,status,created_at FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, input.UserID).Scan(&email, &status, &created); err != nil {
-		return nil, ErrWelfareEligibility
+		return nil, ErrWelfareAccountInactive
 	}
-	if status != StatusActive || s.now().Before(created.Add(time.Duration(batch.MinAccountAgeHours)*time.Hour)) {
-		return nil, ErrWelfareEligibility
+	if status != StatusActive {
+		return nil, ErrWelfareAccountInactive
+	}
+	if batch.MinAccountAgeHours > 0 && s.now().Before(created.Add(time.Duration(batch.MinAccountAgeHours)*time.Hour)) {
+		return nil, ErrWelfareAccountTooNew
 	}
 	var usedBy *int64
 	if err = tx.QueryRowContext(ctx, `SELECT used_by FROM welfare_codes WHERE id=$1 AND batch_id=$2 FOR UPDATE`, codeID, batchID).Scan(&usedBy); err != nil {
@@ -220,7 +223,7 @@ func (s *WelfareService) Claim(ctx context.Context, input WelfareClaimInput) (*W
 	}
 	rows.Close()
 	if batch.RequireVerifiedEmail && !verified {
-		return nil, ErrWelfareEligibility
+		return nil, ErrWelfareEmailRequired
 	}
 	if verified {
 		keys = append(keys, s.key(batch, "email", NormalizeEmailForAliasDedup(email)))

@@ -53,7 +53,7 @@
 
             <section v-if="preparation" class="space-y-3 rounded-lg bg-gray-50 p-4 text-sm dark:bg-dark-800">
               <h3 class="font-semibold">{{ t('welfare.reward') }} · {{ preparation.amount }} coins</h3>
-              <p>{{ t('welfare.rules', { hours: preparation.min_account_age_hours }) }}</p>
+              <p>{{ preparation.min_account_age_hours > 0 ? t('welfare.rules', { hours: preparation.min_account_age_hours }) : t('welfare.rulesNoAge') }}</p>
               <p>{{ t('welfare.sharedIP') }}</p>
               <p v-if="preparation.require_verified_email">{{ t('welfare.emailRule') }}</p>
               <p v-if="preparation.device_limit">{{ t('welfare.deviceRule') }}</p>

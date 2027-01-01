@@ -16,13 +16,15 @@
           <label class="space-y-1"><span>{{ t('welfare.expiresAt') }}</span><input v-model="expiryDraft" class="input" type="datetime-local" required :disabled="busy" /></label>
           <label class="space-y-1"><span>{{ t('welfare.minAge') }}</span><input v-model.number="form.min_account_age_hours" class="input" type="number" min="0" max="8760" required :disabled="busy" /></label>
         </div>
+        <p class="text-xs text-gray-500">{{ t('welfare.ageHint') }}</p>
         <div class="flex flex-wrap gap-5 text-sm">
           <label><input v-model="form.require_verified_email" type="checkbox" :disabled="busy" /> {{ t('welfare.verifiedEmail') }}</label>
           <label><input v-model="form.device_limit" type="checkbox" :disabled="busy" /> {{ t('welfare.deviceLimit') }}</label>
           <label><input v-model="form.require_captcha" type="checkbox" :disabled="busy" /> {{ t('welfare.captcha') }}</label>
         </div>
+        <p class="text-xs text-gray-500">{{ t('welfare.emailHint') }}</p>
         <p v-if="!capabilities?.captcha_available" class="text-sm text-amber-700 dark:text-amber-300">{{ t('welfare.captchaUnavailable') }}</p>
-        <p v-if="!form.require_captcha || !form.require_verified_email || !form.device_limit || form.min_account_age_hours < 24" class="text-sm text-amber-700 dark:text-amber-300">{{ t('welfare.relaxed') }}</p>
+        <p v-if="!form.require_captcha || !form.device_limit" class="text-sm text-amber-700 dark:text-amber-300">{{ t('welfare.relaxed') }}</p>
         <div class="flex flex-wrap items-center justify-between gap-3"><p>{{ t('welfare.budget') }}: <strong>{{ budget ?? '—' }} coins</strong></p><button class="btn btn-primary" type="submit" :disabled="busy || !budget || !capabilities || (form.require_captcha && !capabilities.captcha_available)">{{ busy ? t('common.saving') : t('welfare.generate') }}</button></div>
       </form>
       <section v-if="generated.length" class="card space-y-3 p-5">
@@ -41,7 +43,7 @@
       </section>
       <section v-if="selected" class="card space-y-4 p-5">
         <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-lg font-semibold">#{{ selected.id }} {{ selected.name }}</h2><div class="flex flex-wrap gap-2"><button class="btn btn-secondary btn-sm" :disabled="busy" @click="exportUnused(false)">{{ t('welfare.copyUnused') }}</button><button class="btn btn-secondary btn-sm" :disabled="busy" @click="exportUnused(true)">{{ t('welfare.export') }}</button><button v-if="selected.status !== 'closed'" class="btn btn-secondary btn-sm" :disabled="busy" @click="changeStatus(selected.status === 'open' ? 'paused' : 'open')">{{ t(selected.status === 'open' ? 'welfare.pause' : 'welfare.resume') }}</button><button v-if="selected.status !== 'closed'" class="btn btn-danger btn-sm" :disabled="busy" @click="confirmClose = true">{{ t('welfare.close') }}</button></div></div>
-        <p class="text-sm text-gray-500">{{ t('welfare.rules', { hours: selected.min_account_age_hours }) }} · {{ t('welfare.startsAt') }} {{ formatDateTime(selected.starts_at) }} · {{ batchStatus(selected) }}</p>
+        <p class="text-sm text-gray-500" data-testid="batch-rules">{{ selected.min_account_age_hours > 0 ? t('welfare.rules', { hours: selected.min_account_age_hours }) : t('welfare.rulesNoAge') }} · {{ t(selected.require_verified_email ? 'welfare.verifiedEmail' : 'welfare.emailNotRequired') }}<span v-if="selected.require_captcha"> · {{ t('welfare.captcha') }}</span><span v-if="selected.device_limit"> · {{ t('welfare.deviceLimit') }}</span> · {{ t('welfare.startsAt') }} {{ formatDateTime(selected.starts_at) }} · {{ batchStatus(selected) }}</p>
         <form v-if="selected.status !== 'closed'" class="flex flex-wrap items-end gap-3" @submit.prevent="append"><label><span class="mb-1 block text-sm">{{ t('welfare.appendCount') }}</span><input v-model.number="appendCount" class="input w-28" type="number" min="1" max="1000" required :disabled="busy" /></label><button class="btn btn-primary" :disabled="busy || !appendBudget">{{ t('welfare.append') }}</button><p class="py-2 text-sm">{{ t('welfare.totalBudget') }}: {{ appendBudget ?? '—' }} coins</p></form>
         <div class="flex gap-3"><button class="btn btn-secondary btn-sm" :aria-pressed="tab === 'codes'" @click="tab = 'codes'; loadDetail(1)">{{ t('welfare.codes') }}</button><button class="btn btn-secondary btn-sm" :aria-pressed="tab === 'claims'" @click="tab = 'claims'; loadDetail(1)">{{ t('welfare.claims') }}</button></div>
         <p v-if="detailError" role="alert" class="text-sm text-red-600">{{ detailError }}</p>
@@ -74,7 +76,7 @@ const generated = ref<WelfareCode[]>([]), codes = ref<WelfareCode[]>([]), claims
 const page = ref(1), total = ref(0), appendCount = ref(100)
 const detailPage = ref(1), detailTotal = ref(0), detailLoading = ref(false), tab = ref<'codes' | 'claims'>('codes')
 let listVersion = 0, detailVersion = 0
-const form = reactive<WelfareCreate>({ name: '', amount: '1', count: 100, expires_at: '', min_account_age_hours: 24, require_verified_email: true, require_captcha: true, device_limit: true })
+const form = reactive<WelfareCreate>({ name: '', amount: '1', count: 100, expires_at: '', min_account_age_hours: 0, require_verified_email: false, require_captcha: true, device_limit: true })
 function localInput(date: Date) { return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) }
 const startDraft = ref(''), expiryDraft = ref(localInput(new Date(Date.now() + 7 * 86400000)))
 const budget = computed(() => welfareBudget(form.amount, form.count))
