@@ -2,9 +2,19 @@ import copy
 import unittest
 import audit_scope
 import audit
+import report_layout
 
 
 class RoutableScopeTests(unittest.TestCase):
+    def test_no_routable_account_is_skipped_instead_of_a_price_gap(self):
+        results = report_layout.task_states({'detection_scope': {'eligible_accounts': [], 'usage_in_scope': 0}}, {})
+        self.assertTrue(all(r['status'] == '无可检测账号，跳过' for r in results[1:]))
+
+    def test_enabled_but_unused_account_does_not_create_missing_price_alerts(self):
+        results = report_layout.task_states({'detection_scope': {'eligible_accounts': [1], 'usage_in_scope': 0}}, {})
+        self.assertEqual(results[1]['status'], '本期无实际账单，跳过')
+        self.assertEqual(results[2]['status'], '本期无实际账单，跳过')
+
     def fixture(self):
         accounts = [dict(id=i, type='apikey', status='active', schedulable=True,
                          group_ids=[10], base_origin='https://active.test', supplier_id=1) for i in range(1, 7)]

@@ -84,6 +84,13 @@ def task_states(report, review):
     results.append(state('已检查配置未发现低于通用价。' if general.get('status') == 'checked' and not alerts else '',
                          f'{len(alerts)}个配置组合低于通用价，优先提醒。' if alerts else '',
                          '配置、原生单位或精确报价仍有未核实项。' if pending else '', label='提醒'))
+    scope = report.get('detection_scope') or {}
+    if scope and not scope.get('eligible_accounts'):
+        for index in range(1, len(results)):
+            results[index] = {'normal': '', 'abnormal': '', 'pending': '', 'status': '无可检测账号，跳过'}
+    elif scope and not scope.get('usage_in_scope'):
+        for index in (1, 2):
+            results[index] = {'normal': '', 'abnormal': '', 'pending': '', 'status': '本期无实际账单，跳过'}
     return results
 
 
