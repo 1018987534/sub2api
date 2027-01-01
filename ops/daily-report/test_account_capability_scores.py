@@ -27,6 +27,35 @@ class PerformanceScoreTests(unittest.TestCase):
         for key in d: d[key] = 0
         self.assertEqual(cap.daily_score_rows(r)[0][1], '0.0')
 
+    def test_score_table_shows_exact_account_name_across_models(self):
+        r = self.review()
+        r['daily_scores']['accounts'][0]['account_id'] = 12457
+        r['account_models'] = [
+            {'account_id': 12457, 'account': 'xiaobai', 'actual_model': model,
+             'verdict': '需观察', 'assessment': '已查执行证据'}
+            for model in ('gpt-6.1-sol', 'gpt-6.3-astra')]
+        self.assertEqual(cap.daily_score_rows(r)[0][0], 'xiaobai（#12457）')
+        self.assertIn('<th>账号</th>', cap.render(r))
+        self.assertIn('<td>xiaobai（#12457）</td>', cap.render(r))
+        self.assertNotIn('account_name', r['daily_scores']['accounts'][0])
+
+    def test_missing_or_conflicting_names_are_not_invented(self):
+        for rows in ([], [{'account_id': 99, 'account': 'xiaobai'}],
+                     [{'account_id': 42, 'account': '  '}],
+                     [{'account_id': 42, 'account': 'xiaobai'},
+                      {'account_id': 42, 'account': 'other'}]):
+            with self.subTest(rows=rows):
+                r = self.review(); r['account_models'] = rows
+                self.assertEqual(cap.daily_score_rows(r)[0][0], '账号名待核（#42）')
+
+    def test_score_table_escapes_account_name(self):
+        r = self.review()
+        r['account_models'] = [{'account_id': 42, 'account': '<b>xiaobai</b>',
+            'actual_model': 'exact-model', 'verdict': '需观察', 'assessment': '证据'}]
+        rendered = cap.render(r)
+        self.assertIn('&lt;b&gt;xiaobai&lt;/b&gt;（#42）', rendered)
+        self.assertNotIn('<b>xiaobai</b>', rendered)
+
     def test_rejects_bad_dimensions_and_wrong_windows(self):
         for value in (True, math.nan, math.inf, -1, 11):
             r = self.review(); r['daily_scores']['accounts'][0]['samples'][0]['dimensions']['understanding'] = value

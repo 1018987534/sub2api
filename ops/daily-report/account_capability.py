@@ -25,6 +25,11 @@ def daily_score_rows(review):
     same = {'start': day['window_start'], 'end': day['window_end']}
     if not same_window(same, review['window']):
         raise ValueError('Daily scores belong to a different evidence window')
+    account_names = {}
+    for row in review.get('account_models', []):
+        name = row.get('account')
+        if row.get('account_id') is not None and isinstance(name, str) and name.strip():
+            account_names.setdefault(row['account_id'], set()).add(name.strip())
     result = []
     for account in day['accounts']:
         values = []
@@ -44,7 +49,10 @@ def daily_score_rows(review):
             if not maximum:
                 raise ValueError('No applicable performance evidence')
             values.append(earned * 100 / maximum)
-        result.append([account['account_id'], f'{sum(values) / len(values):.1f}' if values else '未评分',
+        names = account_names.get(account['account_id'], set())
+        name = next(iter(names)) if len(names) == 1 else '账号名待核'
+        label = f"{name}（#{account['account_id']}）"
+        result.append([label, f'{sum(values) / len(values):.1f}' if values else '未评分',
                        len(values), account.get('assessment', '')])
     return result
 
@@ -129,7 +137,7 @@ def render(review):
     scores = daily_score_rows(review)
     if scores:
         body += '<p>以下为100分制任务表现阶段分，不是真实IQ；未评分不计0分。首页按已评分日期等权平均，同日重算替换，不重复累计。覆盖截止仍为本节明确的时间窗。</p>'
-        body += table(['账号ID', '当日表现分 / 100', '已评业务片段', '依据与限制'], scores)
+        body += table(['账号', '当日表现分 / 100', '已评业务片段', '依据与限制'], scores)
     update = review.get('score_update')
     if update:
         labels = {'updated': '已更新', 'already_current': '已是最新', 'readback_confirmed': '已独立读回',
