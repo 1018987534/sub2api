@@ -383,6 +383,29 @@ describe('EmailVerifyView', () => {
     )
   })
 
+  it('localizes explicit alias rejection before a signup verification email is sent', async () => {
+    getPublicSettingsMock.mockResolvedValue({
+      turnstile_enabled: false,
+      turnstile_site_key: '',
+      site_name: 'Sub2API',
+      registration_email_suffix_whitelist: [],
+    })
+    sendVerifyCodeMock.mockRejectedValueOnce({ reason: 'EMAIL_ALIAS_NOT_ALLOWED', message: 'raw backend message' })
+    sessionStorage.setItem('register_data', JSON.stringify({ email: 'user+gift@gmail.com', password: 'secret-123' }))
+    mount(EmailVerifyView, {
+      global: {
+        stubs: {
+          AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: true,
+          TurnstileWidget: true,
+          transition: false,
+        },
+      },
+    })
+    await flushPromises()
+    expect(showErrorMock).toHaveBeenLastCalledWith('auth.errors.EMAIL_ALIAS_NOT_ALLOWED')
+  })
+
   it('shows the localized domain quota message when verified registration is rejected', async () => {
     getPublicSettingsMock.mockResolvedValue({
       turnstile_enabled: false,

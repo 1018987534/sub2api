@@ -283,6 +283,19 @@ describe('RegisterView', () => {
     )
   })
 
+  it('shows the localized alias rejection instead of the raw registration response', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, turnstile_enabled: false })
+    registerMock.mockRejectedValueOnce({ reason: 'EMAIL_ALIAS_NOT_ALLOWED', message: 'raw backend message' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('user+gift@gmail.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(showErrorMock).toHaveBeenCalledWith('auth.errors.EMAIL_ALIAS_NOT_ALLOWED')
+  })
+
   // 域名限量注册开关默认关闭：恢复 PR5423 之前的客户端白名单预检，非白名单域名不发起注册请求。
   it('rejects a non-whitelist email domain locally when the domain quota switch is disabled', async () => {
     getPublicSettingsMock.mockResolvedValueOnce({
