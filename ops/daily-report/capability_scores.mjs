@@ -38,7 +38,7 @@ export async function publishScores(api,payload,checkpoint=()=>{}){
  const path='/admin/accounts/capability-scores/'+payload.date;
  let before;
  try{before=await api('GET',path);}catch(e){
-  const result={status:e.message==='HTTP_404'?'requires_initial_release':'read_failed',reason:e.message==='HTTP_404'?'CAPABILITY_API_NOT_DEPLOYED':'CAPABILITY_API_READ_FAILED',wrote:false};checkpoint(result);return result;
+  const result={status:e.message==='HTTP_404'?'requires_initial_release':'read_failed',reason:e.message==='HTTP_404'?'CAPABILITY_API_NOT_DEPLOYED':'CAPABILITY_API_READ_FAILED',diagnostic:e instanceof SafeError?e.message:undefined,wrote:false};checkpoint(result);return result;
  }
  if(sameDay(before.day,payload)){const result={status:'already_current',wrote:false,revision:before.revision};checkpoint(result);return result;}
  assert.ok(before.revision==='absent'||/^[a-f0-9]{64}$/.test(before.revision),'INVALID_SCORE_REVISION');
