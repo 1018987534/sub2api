@@ -27,14 +27,19 @@ def task_states(report, review):
                          '覆盖、待观察账号或首页评分更新仍待核；阶段分不代表完整日。' if pending else ''))
     price_coverage = report.get('coverage', {})
     comparable = price_coverage.get('local_rows_with_unambiguous_quote', 0)
-    gaps = (report.get('unverified') or price_coverage.get('local_token_rows_without_verified_scope')
-            or not comparable)
     for key in ('price_differences', 'base_fee_differences'):
         differences = len(report.get(key, []))
         risks = len(report.get('classification_risks', [])) if key == 'base_fee_differences' else 0
-        results.append(state('已核实的可对照样本未发现差异。' if comparable and not differences else '',
+        unit_only = report.get('unit_only_observations', [])
+        observed = comparable + (len(unit_only) if key == 'price_differences' else 0)
+        if key == 'price_differences':
+            differences += sum(bool(r.get('unit_difference')) for r in unit_only)
+        incomplete = report.get('unverified') or price_coverage.get('local_token_rows_without_verified_scope') or not observed
+        if key == 'base_fee_differences':
+            incomplete = incomplete or unit_only
+        results.append(state('已核实的可对照样本未发现差异。' if observed and not differences else '',
             f'{differences}组存在待解释数值差异；不等于已确认错计。' if differences else '',
-            '身份、同计量报价、费用分项或分类变化证据仍待核。' if gaps or risks else '', label='差异'))
+            '账单读取、同计量费用或分类证据未齐，具体原因见本项目。' if incomplete or risks else '', label='差异'))
     accounts = report.get('account_review', {}).get('accounts', [])
     observed = [r for r in accounts if r.get('activity') == 'observed']
     failures = sum(r.get('final_failure', 0) for r in report.get('routing', []))
@@ -108,9 +113,16 @@ def gap_html(report):
     count = coverage.get('local_token_rows_without_verified_scope', 0)
     body = ('<p>价格核验未完成：' + str(count) + '条本站记录缺已验证Key身份或可查账单范围；未知不当作正常。</p>') if count else ''
     rows = report.get('unverified', [])
+    blocked = sum(r.get('local_rows', 0) for r in rows if r.get('reason') == 'bill_access_blocked')
+    if blocked and blocked == count:
+        body = '<p>账单读取异常：' + str(blocked) + '条记录的Key归属已确认，但账单站明确返回403封禁，未取得当日真实账单。不能认定价格正常或填入历史单价。</p>'
     if rows:
+        reasons = {'bill_access_blocked': '账单站明确返回403封禁，真实账单未取得',
+                   'key_identity_unverified': 'Key身份未确认', 'bill_scope_unverified': '实际账单范围未取得',
+                   'no_same_metering_reference': '没有同计量真实账单参照', 'ambiguous_quote': '实际账单存在多个单价'}
         body += '<p>具体缺口：' + escape('；'.join(str(r.get('supplier', '归属待核')) + ' ' +
-            str(r.get('model', '未知型号')) + ' ' + str(r.get('local_rows', 0)) + '条' for r in rows[:6])) + '。完整记录留pricing-brief.json。</p>'
+            str(r.get('model', '未知型号')) + ' ' + str(r.get('local_rows', 0)) + '条：' +
+            reasons.get(r.get('reason'), str(r.get('reason') or '证据未齐')) for r in rows)) + '。未用旧账单或公开报价填补。</p>'
     return body
 
 
@@ -138,6 +150,18 @@ def price_html(report):
         body += b.table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], [
             [r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), b.price_text(r['supplier_units']),
              b.price_text(r['local_units']), str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']), r['reason']] for r in rows])
+    observations = report.get('unit_only_observations', [])
+    if observations:
+        body += '<h4>用量不同，已核明实际单价</h4><p>仅采用同Key、同型号、同服务档与长上下文标志的同窗真实账单；每个已发生费项只有一个实际单价时才作此结论。不据此配对请求或比较总费用。</p>'
+        body += b.table(['供应商 / 型号', '本站记录', '对方实际单价：入 / 出 / 缓读 / 缓写', '本站实际单价', '结论'], [
+            [r['supplier'] + ' / ' + r['model'], r['local_usage_id'],
+             ' / '.join(b.number(v) for v in r['supplier_units']), ' / '.join(b.number(v) for v in r['local_units']),
+             '单价不同，费用未作跨请求比较' if r['unit_difference'] else '已发生费项单价一致；未发生项不猜价'] for r in observations])
+    followup = report.get('billing_followup') or {}
+    if followup:
+        body += '<h4>本轮追查结果</h4><p>' + escape(followup.get('summary', '')) + '</p>'
+        for block in followup.get('blocked_sources', []):
+            body += '<p>' + escape(block['supplier'] + '：' + block['finding'] + ' 恢复条件：' + block['recovery']) + '</p>'
     for notice in report.get('notices', []):
         body += '<p>' + escape(notice) + '</p>'
     return body + '<p>已解释的政策差只留<a href="expected-pricing.csv">政策差附件</a>，不再作为异常重复列出。</p>'
@@ -160,6 +184,9 @@ def fee_html(report):
     if rows:
         body += b.table(['供应商', '模型', '差异本站条数 / 上游对照条数', '代表用量：入 / 出 / 缓读 / 缓写',
                          '上游基础费', '本站基础费', '本站－上游', '关联程度'], rows)
+    observations = report.get('unit_only_observations', [])
+    if observations:
+        body += '<p>' + str(len(observations)) + '条记录已核实各项实际单价，但两侧用量不同且无唯一跨站请求号；未将邻近时间的账单硬配，也未认定多扣或核平。</p>'
     return body + gap_html(report) + '<p>两侧记录分别去重，计量分类候选独立待核，不套数量容差；币种不同不自动换汇。</p>'
 
 

@@ -81,6 +81,37 @@ def same_units(left, right):
     return all(a is None or b is None or abs(a - b) <= Decimal('.0001') for a, b in zip(left, right))
 
 
+def actual_unit_reference(local, rows):
+    """Uniform actual tariffs can verify units, never an unmatched total fee.
+
+    Stay within one already-verified Key/window/model, one supplier group and
+    explicitly recorded context/tier. Every locally used component must have
+    one observed rate; no interpolation, catalogue price or request join.
+    """
+    context = local.get('long_context_billing_applied')
+    if not isinstance(context, bool):
+        return None
+    def tier(row):
+        value = row.get('service_tier')
+        return 'standard' if value in (None, '', 'default', 'standard') else value
+    model = local.get('upstream_model') or local.get('model')
+    candidates = [r for r in rows if r.get('model') == model and signature(r)
+                  and r.get('long_context_billing_applied') is context and tier(r) == tier(local)]
+    if (not candidates or len({r.get('group_id') for r in candidates}) != 1
+            or any(token_base(r) is None for r in candidates)):
+        return None
+    rates = []
+    for i, (_, token, _) in enumerate(PARTS):
+        if not local.get(token):
+            rates.append(None)
+            continue
+        observed = {units(r)[i] for r in candidates if r.get(token)}
+        if None in observed or len(observed) != 1:
+            return None
+        rates.append(next(iter(observed)))
+    return tuple(rates), candidates
+
+
 def unique(rows):
     grouped = defaultdict(dict)
     for row in rows:
@@ -103,12 +134,12 @@ def reason(local, upstream):
         return '存在型号映射：' + local['model_mapping_chain'] + '；本站报价与对方记录不同。'
     tier = upstream.get('service_tier')
     if tier not in (None, '', 'default', 'standard'):
-        return '服务档位不同：对方记录为' + str(tier) + '；是否符合免费加速约定仍待核实。'
+        return '对方实际账单档位为' + str(tier) + '；按实际分项列出单价差，不据此认定错计。'
     if str(local.get('model', '')).startswith('deepseek'):
         if local.get('model', '').endswith('-1214'):
             return '版本型号与同组主型号报价不同，需核对别名漏配与通用回退价。'
         return '两侧基础报价不同，需区分固定价和峰谷价口径。'
-    return '两侧保存的基础报价不同；更深配置原因未核实。'
+    return '两侧实际账单保存的基础单价不同；数值差不等于已确认错计。'
 
 
 def build(current, bills, proof, components, errors, metering=(), watch=None):
@@ -124,6 +155,7 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         sources[(provider['origin'], provider.get('account_ref'))].append(provider)
         supplier_for_origin[provider['origin']] = NAMES.get(provider.get('name'), provider.get('name'))
     findings, missing, ambiguous = {}, {}, Counter()
+    unit_only = []
     checked, comparable, scopes, upstream_checked = set(), set(), set(), set()
     for check in proof.get('count_checks', []):
         scope = (check['origin'], check.get('account_ref'), check.get('key_id'))
@@ -138,13 +170,17 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         if not accounts or not providers:
             continue
         name = supplier_for_origin[scope[0]]
-        start = max(stamp(current['start']), stamp(check.get('alignment_start', current['start'])))
-        end = min(stamp(current['end']), stamp(check.get('alignment_end', current['end'])))
+        # Count residuals use the retained-log overlap. Price evidence instead
+        # uses the actual bill window: the local ledger can be committed a few
+        # milliseconds after the supplier's final row without losing its quote.
+        start = max(stamp(current['start']), stamp(bills.get('start', current['start'])))
+        end = min(stamp(current['end']), stamp(bills.get('end', current['end'])))
         if start >= end:
             continue
         index = defaultdict(list)
-        for row in unique([u for provider in providers for u in provider.get('rows', [])
-                           if u.get('api_key_id') == scope[2] and start <= stamp(u['created_at']) < end]):
+        scope_rows = unique([u for provider in providers for u in provider.get('rows', [])
+                             if u.get('api_key_id') == scope[2] and start <= stamp(u['created_at']) < end])
+        for row in scope_rows:
             sig = signature(row)
             if sig:
                 upstream_checked.add((scope[0], scope[1], str(row['id'])))
@@ -163,6 +199,20 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
                 missing.setdefault(key, {'supplier': name, 'model': model, 'reason': key[2], 'local_ids': set()})['local_ids'].add(row['id'])
                 continue
             candidates = index.get(signature(row, True), [])
+            if not candidates:
+                reference = actual_unit_reference(row, scope_rows)
+                if reference:
+                    up, references = reference
+                    own = units(row)
+                    unit_only.append({'supplier': name, 'model': model, 'local_usage_id': row['id'],
+                        'origin': scope[0], 'account_ref': scope[1], 'key_id': scope[2],
+                        'local_units': [str(v) if v is not None else None for v in own],
+                        'supplier_units': [str(v) if v is not None else None for v in up],
+                        'unit_difference': not same_units(own, up),
+                        'supplier_reference_ids': sorted(r['id'] for r in references),
+                        'local': sample(row), 'base_fee_compared': False,
+                        'association': 'same_key_model_tier_actual_units_not_request_join'})
+                    continue
             linked = [u for u in candidates if str(u['id']) == exact.get(str(row['id']))]
             if linked:
                 candidates = linked
@@ -216,6 +266,12 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         if not stamp(current['start']) <= stamp(row['created_at']) < stamp(current['end']):
             continue
         code = 'key_identity_unverified' if row.get('account_id') not in verified_accounts else 'bill_scope_unverified'
+        verified_scopes = {(k['origin'], k.get('account_ref')) for entry in proof.get('identity', [])
+            if entry['account_id'] == row.get('account_id') and entry.get('match') in ('exact_origin_key', 'registered_gateway_key')
+            for k in entry.get('upstream', [])}
+        if any((p['origin'], p.get('account_ref')) in verified_scopes and
+               p.get('reason') == 'CLOUDFLARE_ACCESS_BLOCKED' for p in bills.get('providers', [])):
+            code = 'bill_access_blocked'
         name = supplier_for_origin[source]
         key = (name, row.get('model'), code)
         missing.setdefault(key, {'supplier': name, 'model': row.get('model'), 'reason': code, 'local_ids': set()})['local_ids'].add(row['id'])
@@ -276,17 +332,21 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
         row['causes'] = dict(row['causes'])
     report = {'version': 2, 'window': {k: current[k] for k in ('date', 'start', 'end')},
         'detection_scope': current.get('detection_scope', {}),
+        'billing_followup': proof.get('billing_followup', {}),
         'general_price_watch': (watch or {}).get('general_price_watch', {'status': 'not_recorded', 'alerts': [], 'unverified': []}),
         'expected_pricing_differences': [r for r in output if r.get('policy')],
         'pricing_policy_authority': policies['authority'],
         'output_quality': output_quality.managed_by_system(current),
         'model_catalogue': model_watch.compare(current, audit_scope.watch_view(watch or {}, supplier_for_origin), supplier_for_origin),
         'price_differences': [r for r in output if r['unit_difference'] and not r.get('policy')],
+        'unit_only_observations': unit_only,
         'base_fee_differences': [r for r in output if r['base_fee_difference'] and not r.get('policy')], 'classification_risks': risk_rows,
         'routing': ranked, 'routing_high': [r for r in ranked if r['final_failure'] >= 20 or r['recovered'] >= 20],
         'local_failures_not_attributed_to_supplier': dict(local_failure),
         'unverified': [{**{k: v for k, v in x.items() if k != 'local_ids'}, 'local_rows': len(x['local_ids'])} for x in missing.values()],
         'coverage': {'local_token_rows_checked': len(checked), 'local_rows_with_unambiguous_quote': len(comparable),
+            'local_rows_with_verified_unit_quote': len(comparable) + len(unit_only),
+            'unit_only_rows_without_same_metering_fee_reference': len(unit_only),
             'supplier_token_rows_in_verified_scopes': len(upstream_checked), 'unverified_counts': dict(ambiguous),
             'local_token_rows_without_verified_scope': unscoped},
         'scope_note': '覆盖全部已用型号，不依赖旧异常清单；只用已核实来源/Key和同窗口。对照条数不是精确请求配对或实际损失。'}

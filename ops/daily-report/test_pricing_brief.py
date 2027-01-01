@@ -1,4 +1,5 @@
 import copy
+from decimal import Decimal
 import unittest
 from unittest.mock import patch
 import pricing_brief as brief
@@ -94,6 +95,64 @@ class PricingBriefTests(unittest.TestCase):
         r=self.build();self.assertEqual(r['price_differences'][0]['local_units'][3],[])
         self.assertIn('—',brief.render(r))
 
+    def unit_only_fixture(self):
+        data=fixture()
+        local=data[0]['usage'][0]
+        local['long_context_billing_applied']=False
+        other={**local,'id':2}
+        for _, token, cost in brief.PARTS:
+            other[token]*=2
+            other[cost]=str(Decimal(other[cost])*2)
+        other['total_cost']=str(Decimal(other['total_cost'])*2)
+        data[1]['providers'][0]['rows']=[other]
+        return data
+
+    def test_uniform_actual_bill_units_do_not_need_equal_token_counts(self):
+        result=self.build(self.unit_only_fixture())
+        self.assertFalse(result['unverified'])
+        self.assertFalse(result['price_differences'])
+        self.assertFalse(result['base_fee_differences'])
+        self.assertEqual(result['coverage']['local_rows_with_unambiguous_quote'],0)
+        self.assertEqual(result['coverage']['local_rows_with_verified_unit_quote'],1)
+        row=result['unit_only_observations'][0]
+        self.assertFalse(row['unit_difference']);self.assertFalse(row['base_fee_compared'])
+        self.assertIsNone(row['supplier_units'][3])
+        self.assertEqual(row['supplier_reference_ids'],[2])
+
+    def test_actual_unit_fallback_requires_explicit_context_and_same_tier(self):
+        for change in ({'long_context_billing_applied':None},{'long_context_billing_applied':True},
+                       {'service_tier':'priority'}):
+            data=self.unit_only_fixture();data[1]['providers'][0]['rows'][0].update(change)
+            result=self.build(data)
+            self.assertFalse(result['unit_only_observations'])
+            self.assertEqual(result['unverified'][0]['reason'],'no_same_metering_reference')
+
+    def test_multiple_actual_rates_or_supplier_groups_are_not_selected(self):
+        for change in ({'input_cost':'.1','total_cost':'.1000123'},{'group_id':999}):
+            data=self.unit_only_fixture()
+            other={**data[1]['providers'][0]['rows'][0],'id':3,**change}
+            data[1]['providers'][0]['rows'].append(other)
+            result=self.build(data)
+            self.assertFalse(result['unit_only_observations'])
+            self.assertTrue(result['unverified'])
+
+    def test_uniform_actual_units_can_reveal_difference_without_fee_claim(self):
+        data=self.unit_only_fixture()
+        row=data[1]['providers'][0]['rows'][0]
+        row['input_cost']=str(Decimal(row['input_cost'])*2)
+        row['total_cost']=str(sum(Decimal(row[cost]) for _,_,cost in brief.PARTS))
+        result=self.build(data)
+        self.assertTrue(result['unit_only_observations'][0]['unit_difference'])
+        self.assertFalse(result['base_fee_differences'])
+        self.assertIn('单价不同，费用未作跨请求比较',brief.render(result))
+
+    def test_verified_key_and_explicit_bill_block_are_not_identity_unknown(self):
+        data=fixture();data[2]['count_checks']=[]
+        data[1]['providers'][0].update(status='unverified',reason='CLOUDFLARE_ACCESS_BLOCKED',rows=[])
+        result=self.build(data)
+        self.assertEqual(result['unverified'][0]['reason'],'bill_access_blocked')
+        self.assertIn('账单站明确返回403封禁',brief.render(result))
+
     def test_component_conflict_is_unverified_not_a_trusted_quote(self):
         data=fixture();data[0]['usage'][0]['total_cost']='5'
         r=self.build(data);self.assertFalse(r['price_differences'])
@@ -106,6 +165,33 @@ class PricingBriefTests(unittest.TestCase):
     def test_out_of_window_rows_are_excluded(self):
         data=fixture();data[0]['usage'][0]['created_at']='2026-12-18T20:00:00+08:00'
         self.assertFalse(self.build(data)['price_differences'])
+
+    def test_price_window_does_not_truncate_last_local_commit(self):
+        data=fixture()
+        data[0]['usage'][0]['created_at']='2026-12-18T02:00:00.090000+00:00'
+        data[1]['providers'][0]['rows'][0]['created_at']='2026-12-18T10:00:00.020000+08:00'
+        data[2]['count_checks'][0].update(
+            alignment_start='2026-12-18T10:00:00.020000+08:00',
+            alignment_end='2026-12-18T10:00:00.020001+08:00')
+        result=self.build(data)
+        self.assertEqual(result['coverage']['local_rows_with_unambiguous_quote'],1)
+        self.assertFalse(result['unverified'])
+        self.assertEqual(len(result['price_differences']),1)
+
+    def test_price_window_respects_explicit_bill_dataset_bounds(self):
+        data=fixture()
+        data[1].update(start='2026-12-18T11:00:00+08:00',end=data[0]['end'])
+        result=self.build(data)
+        self.assertEqual(result['coverage']['local_rows_with_unambiguous_quote'],0)
+        self.assertEqual(result['unverified'][0]['reason'],'bill_scope_unverified')
+
+    def test_price_window_cannot_pull_supplier_bill_after_cutoff(self):
+        data=fixture()
+        data[1]['providers'][0]['rows'][0]['created_at']=data[0]['end']
+        data[2]['count_checks'][0]['alignment_end']='2026-12-19T00:00:00+08:00'
+        result=self.build(data)
+        self.assertEqual(result['coverage']['local_rows_with_unambiguous_quote'],0)
+        self.assertEqual(result['unverified'][0]['reason'],'no_same_metering_reference')
 
     def test_routing_counts_final_and_recovered_separately_and_resolves_unlinked_origin(self):
         errors={'error_evidence':[{'outcome':kind,'account_id':9,'owner':'upstream','model':'gemini-case',

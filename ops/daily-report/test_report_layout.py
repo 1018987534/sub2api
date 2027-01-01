@@ -65,6 +65,15 @@ class TaskReportTests(unittest.TestCase):
         for result in self.states(report)[1:3]:
             self.assertEqual(result['status'], '待核'); self.assertFalse(result['normal'])
 
+    def test_actual_units_can_be_normal_while_fee_link_remains_incomplete(self):
+        report=self.report()
+        report.update(price_differences=[],base_fee_differences=[],unverified=[],
+                      unit_only_observations=[{'unit_difference':False}])
+        report['coverage']['local_rows_with_unambiguous_quote']=0
+        result=self.states(report)
+        self.assertEqual(result[1]['status'],'正常')
+        self.assertEqual(result[2]['status'],'待核')
+
     def test_difference_and_gap_can_coexist(self):
         report = self.report()
         report['unverified'] = [{'supplier': 'S', 'model': 'pending', 'local_rows': 1}]

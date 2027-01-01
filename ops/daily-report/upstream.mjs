@@ -56,6 +56,12 @@ export class SessionStore {
     return()=>rmSync(p,{recursive:true});
   }
 }
+export function nonJsonErrorCode(status,headers,body){
+  if(status!==403)return 'NOT_JSON_API';
+  if(/cloudflare/i.test(headers+' '+body)&&/sorry,?\s*you have been blocked/i.test(body))return 'CLOUDFLARE_ACCESS_BLOCKED';
+  if(/cf-mitigated:\s*challenge/i.test(headers))return 'HUMAN_AUTH_REQUIRED';
+  return 'HUMAN_AUTH_OR_FORBIDDEN';
+}
 export function http(origin,path,{method='GET',body,headers={}}={}){
   if(!path.startsWith('/')||path.startsWith('//'))throw new SafeError('INVALID_API_PATH');
   const config=['url = '+JSON.stringify(originOf(origin)+path),'silent','show-error','include','compressed',
@@ -73,7 +79,7 @@ export function http(origin,path,{method='GET',body,headers={}}={}){
     let sep=CR+NL+CR+NL,split=raw.indexOf(sep);if(split<0){sep=NL+NL;split=raw.indexOf(sep);}
     if(split<0)throw new SafeError('INVALID_HTTP_RESPONSE');head=raw.slice(0,split);raw=raw.slice(split+sep.length);
   }
-  let data;try{data=JSON.parse(raw,(key,value,context)=>typeof value==='number'&&/cost|multiplier|quota_per_unit|balance/.test(key)?context.source:value);}catch{throw new SafeError(status===403?'HUMAN_AUTH_OR_FORBIDDEN':'NOT_JSON_API');}
+  let data;try{data=JSON.parse(raw,(key,value,context)=>typeof value==='number'&&/cost|multiplier|quota_per_unit|balance/.test(key)?context.source:value);}catch{throw new SafeError(nonJsonErrorCode(status,head,raw));}
   const errorCode=String(data?.code??data?.error?.code??'');
   const authText=errorCode+' '+String(data?.message??data?.error?.message??'');
   if(/TURNSTILE|CAPTCHA|TOTP|2FA|TWO_FACTOR|验证码|人机/i.test(authText))throw new SafeError('HUMAN_AUTH_REQUIRED');

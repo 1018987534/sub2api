@@ -3,10 +3,26 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,writeFileSync,chmodSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {SessionStore,SafeError,getSession,readSub2,normalizeSub2,originOf,collectProviders} from './upstream.mjs';
+import {SessionStore,SafeError,getSession,readSub2,normalizeSub2,originOf,collectProviders,nonJsonErrorCode} from './upstream.mjs';
 import {createCipheriv,publicEncrypt,createPublicKey,randomBytes,constants} from 'node:crypto';
 import {createHandoff,importHandoff} from './session-handoff.mjs';
 const host='https://billing.example',account='owner@example.com';
+test('explicit Cloudflare refusal is distinct from a normal challenge or JSON parse failure',()=>{
+  assert.equal(nonJsonErrorCode(403,'server: cloudflare','Sorry, you have been blocked'),'CLOUDFLARE_ACCESS_BLOCKED');
+  assert.equal(nonJsonErrorCode(403,'cf-mitigated: challenge','Just a moment'),'HUMAN_AUTH_REQUIRED');
+  assert.equal(nonJsonErrorCode(403,'server: gateway','Forbidden'),'HUMAN_AUTH_OR_FORBIDDEN');
+  assert.equal(nonJsonErrorCode(200,'','<html>'),'NOT_JSON_API');
+});
+test('an explicit access block never triggers refresh or credential login',async()=>{
+ const f=fixture();let calls=0;
+ try {
+  f.store.write(f.store.identity(host,account,'sub2api'),{access_token:'old',refresh_token:'refresh'});
+  await assert.rejects(getSession({origin:host,account,adapter:'sub2api',store:f.store,
+   vault:{withWebsiteLogin(){throw Error('must not login');}},
+   httpCall(){calls++;throw new SafeError('CLOUDFLARE_ACCESS_BLOCKED');}}),/CLOUDFLARE_ACCESS_BLOCKED/);
+  assert.equal(calls,1);
+ }finally{f.close();}
+});
 function fixture(){const dir=mkdtempSync(join(tmpdir(),'upstream-session-'));return{store:new SessionStore(dir),close:()=>rmSync(dir,{recursive:true})};}
 test('encrypted sessions are isolated by origin, account and adapter; tampering fails closed',()=>{
   const f=fixture();try{

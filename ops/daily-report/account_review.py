@@ -24,6 +24,10 @@ def build(current, supplier_names, quality, errors, pricing):
         for row in pricing.get(key, []):
             for uid in row.get('local_record_ids', []): target[local_by_id.get(uid, {}).get('account_id')].add(uid)
     result, model_rows = [], []
+    for row in pricing.get('unit_only_observations', []):
+        if row.get('unit_difference'):
+            uid = row['local_usage_id']
+            price_ids[local_by_id.get(uid, {}).get('account_id')].add(uid)
     for aid, account in accounts.items():
         usage, error_rows, qrows, erows = uses[aid], raw_errors[aid], quality_rows[aid], outcomes[aid]
         counts = Counter(r['outcome'] for r in erows)
