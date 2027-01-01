@@ -72,10 +72,10 @@ class AccountReviewTests(unittest.TestCase):
         row=next(r for r in r['accounts'] if r['account_id']==9)
         self.assertEqual(row['unexplained_price_usage_rows'],1);self.assertEqual(row['expected_policy_usage_rows'],1)
 
-    def test_render_preserves_first_four_and_adds_capability_with_explicit_window(self):
+    def test_fixed_task_report_keeps_explicit_window_and_no_daily_whitespace(self):
         c,b,p=fixture();c['accounts'][0].update(type='apikey',name='fixture');c['errors']=[]
         r=pricing_brief.build(c,b,p,{},stability.analyze(c));s=pricing_brief.render(r)
-        self.assertEqual(s.count('<h2>'),5);self.assertIn('系统检测与运行记录',s)
+        self.assertEqual(s.count('<h2>'),9);self.assertIn('调度与调用异常巡检',s)
         self.assertNotIn('空格检查覆盖',s);self.assertNotIn('没有本专项遥测',s)
 
     def test_retired_daily_quality_keeps_accounts_without_zero_or_missing_claims(self):

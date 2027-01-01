@@ -1,4 +1,4 @@
-"""Three-part, multiplier-free pricing and routing comparison for every used model.
+"""Multiplier-free comparisons and a fixed task-oriented internal report.
 
 Verified origin/account/key scopes precede metering comparisons. Equal metering
 is a quote comparison, never a request join or a claim about actual money lost.
@@ -22,6 +22,11 @@ ZERO = Decimal(0)
 TOL = Decimal('0.00000002')
 NAMES = {'哈基米biu': '哈基米', '小白 API': '小白', 'TNTAPI': 'TNT',
          'CCCX 中转站': 'CCCX', '黄桃': '黄桃（HT）', '聪明 AI': '聪明AI'}
+REPORT_TITLE = '稳定性检测'
+TASKS = (('account-capability', '账号对话表现评分'), ('price', '模型基础单价检测'),
+         ('fee', '基础费用核对'), ('routing', '调度与调用异常巡检'),
+         ('catalogue', '新型号发现与验证'), ('plaza', '模型广场展示维护'),
+         ('preference', '冗余定制定价检查'), ('general-price', '低于通用价监测'))
 
 
 def dec(value):
@@ -309,10 +314,10 @@ def totals_text(rows):
             '个型号；本站差异' + str(len(local)) + '条，上游对照' + str(len(supplier)) + '条。')
 
 
-def catalogue_html(catalogue):
-    body = '<section id="catalogue"><h2>4. 广场漏展示与新型号实测</h2>'
+def plaza_html(catalogue):
+    body = ''
     if catalogue['status'] != 'checked':
-        return body + '<p>模型广场未完成实时读取，不能认定没有漏展示。原因：' + escape(catalogue.get('reason', '待核实')) + '。</p></section>'
+        return body + '<p>模型广场未完成实时读取，不能认定没有漏展示。原因：' + escape(catalogue.get('reason', '待核实')) + '。</p>'
     c = catalogue['counts']
     if catalogue.get('autofill'):
         filled = catalogue['autofill']
@@ -332,6 +337,20 @@ def catalogue_html(catalogue):
     body += table(['供应商', '未展示型号', '成功次数', '本站分组及次数', '展示差别'],
         [[r['supplier'], r['model'], r['successful_requests'], '、'.join(g + ' ' + str(n) for g, n in r['groups'].items()), reasons[r['reason']]]
          for r in catalogue['missing_successful_models']]) if catalogue['missing_successful_models'] else '<p>本次核查的成功调用型号均已展示，没有剩余漏项。</p>'
+    return body + '<p>广场仅为展示，不是计费凭证；保留手工价和显式隐藏，分组简介为空，来源信息仅留内部。</p>'
+
+
+def catalogue_html(catalogue):
+    body = ''
+    if catalogue['status'] != 'checked':
+        body += '<p>广场读取未完成；目录与已取得的实测结果仍独立列出，不因另一任务受阻而省略。不能认定型号均已核实。</p>'
+    results = catalogue.get('catalogue_results', [])
+    c = {'supplier_group_catalogue_models': len(results) if results else '未记录',
+         'probed_models': sum(bool(r.get('checks')) for r in catalogue.get('new_models', [])),
+         'catalogue_result_rows': len(results),
+         'exact_bill_verified_models': sum(r.get('status') == 'verified' for r in results),
+         'historical_billed_models': sum(r.get('status') == 'historical_billed' for r in results),
+         **catalogue.get('counts', {})}
     executed = catalogue.get('executed_requests')
     body += '<p>目录盘点共' + str(c['supplier_group_catalogue_models']) + '个供应商/分组/型号组合；累计' + str(c['probed_models']) + '个队列组合有实测记录，' + ('本期新增真实调用' + str(executed) + '次。' if executed is not None else '本期派发次数未记录。') + '首次发现不等于供应商今天刚上新。</p>'
     if c.get('catalogue_result_rows'):
@@ -392,76 +411,9 @@ def catalogue_html(catalogue):
         gap_names = '、'.join(sorted({g.get('supplier', '未知') for g in catalogue['directory_gaps']}))
         body += '<p>目录或本站取价还有' + str(len(catalogue['directory_gaps'])) + '项缺口，涉及' + escape(gap_names) + '。请求被拒或尚未核实，未算正常，也未绕过权限。</p>'
     body += '<p>新型号最多做有界小请求；超时、出图结果不明不自动重发。没有触发缓存的样本，其缓存价格仍是未知，不填0。广场只作展示检查，不替代本站真实计费配置。</p>'
-    return body + '<p><a href="new-models.csv">全部待验型号清单</a> · <a href="model-watch.json">目录与实测证据</a></p></section>'
+    return body + '<p><a href="new-models.csv">全部待验型号清单</a> · <a href="model-watch.json">目录与实测证据</a></p>'
 
 
 def render(report):
-    w = report['window']
-    body = '<header class="masthead"><h1>每日核账与账号能力判断</h1></header><main class="report-content">'
-    period = '—'.join(stamp(w[k]).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M') for k in ('start', 'end'))
-    body += '<p>' + escape(period) + '（北京时间）。只比较基础报价和费用，不乘倍率。含自用与测试。</p>'
-    body += '<p>单价顺序：<strong>输入 / 输出 / 缓存读 / 缓存写</strong>，每百万Token；“—”表示没有非零用量证据，不代表免费。</p>'
-    body += '<section id="price"><h2>1. 哪些模型单价不同</h2>'
-    general = report.get('general_price_watch', {})
-    alerts = general.get('alerts', [])
-    if alerts:
-        body += '<p><strong>高关注：本站配置价低于通用价，' + str(len(alerts)) + '个分组/型号组合。</strong>仅提醒，不自动改其他价格。</p>'
-        body += table(['精确型号 / 本站分组', '本站通用基础价', '本站当前配置基础价', '低价费项', '配置条数'], [
-            [r['model'] + '\n' + str(r.get('group') or r.get('group_id')), configured_price_text(r['general_rates']),
-             configured_price_text(r['local_rates']), ' / '.join({'input':'输入','output':'输出','cache_read':'缓存读','cache_write':'缓存写'}[d['component']] for d in r['differences']), str(r['config_rows'])] for r in alerts])
-    elif general.get('status') == 'checked':
-        body += '<p>本次' + str(general.get('total_configurations', 0)) + '个覆盖配置组合未发现低于通用价；不代表历史价费均已核实。</p>'
-    checked_at = general.get('checked_at')
-    if checked_at:
-        body += '<p>配置读取：' + escape(stamp(checked_at).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M:%S')) + '（北京时间）；通用价/配置价每百万Token，仅普通文本首档，不代表缓存实测、媒体工具原生价、历史实扣或已确认亏损。</p>'
-    if general.get('status') not in ('checked', 'checked_with_gaps') or general.get('unverified_count'):
-        body += '<p>通用价预警尚有未核实项：' + escape(str(general.get('unverified_count', general.get('reason') or general.get('status') or 'not_recorded'))) + '；缺数据不能判正常。</p>'
-    body += '<p><a href="general-price-watch.json">通用价预警全量结果与缺口</a> · <a href="general-price-watch.csv">配置逐项对照附件</a>。以下历史账单价差仍按原00—20窗口独立核查。</p>'
-    preference = report.get('general_preference_review')
-    if preference:
-        states = preference.get('counts', {})
-        body += '<p>通用优先全量复核：' + str(preference['groups_count']) + '组/' + str(preference['channels_count']) + '渠道，' + str(preference['cards_count']) + '张价卡；' + str(states.get('retained_cost_evidence_pending', 0)) + '卡仍缺当期精确成本证据，' + str(states.get('retained_partial_cost_evidence', 0)) + '卡仅部分型号续得证据，' + str(states.get('retained_no_comparable_native_general_price', 0)) + '个工具无同单位通用价。本轮价卡写入' + str(preference.get('writes', 0)) + '。<a href="general-preference-review.json">逐卡处置与证据</a> · <a href="general-preference-review.csv">全量复核CSV</a>。</p>'
-    body += '<p>' + totals_text(report['price_differences']) + '</p>'
-    rows = [[r['supplier'], r['model'] + '\n' + str(r.get('group') or ''), price_text(r['supplier_units']),
-             price_text(r['local_units']), str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']), r['reason']]
-            for r in report['price_differences']]
-    incomplete = report['coverage'].get('local_token_rows_without_verified_scope', 0)
-    gap_notice = '<p>价格核验未完成：' + str(incomplete) + '条本站记录缺已验证Key身份或可查账单范围；未知不当作正常。</p>' if incomplete else ''
-    if incomplete and report.get('unverified'):
-        gap_notice += '<p>具体缺口：' + escape('；'.join(str(r.get('supplier', '归属待核')) + ' ' + r['model'] + ' ' + str(r['local_rows']) + '条' for r in report['unverified'][:6])) + '。完整记录留pricing-brief.json。</p>'
-    body += gap_notice
-    body += table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], rows) if rows else '<p>尚无足够证据判断单价是否一致。</p>' if incomplete else '<p>可对照样本未发现单价差异。</p>'
-    for notice in report.get('notices', []):
-        body += '<p>' + escape(notice) + '</p>'
-    body += '</section><section id="fee"><h2>2. 哪些模型基础费用不同</h2>'
-    body += '<p>' + totals_text(report['base_fee_differences']) + '另有输入/缓存分类变化候选' + str(len(report['classification_risks'])) + '组，分开列出。</p>'
-    body += '<p>用输入、输出、缓存读写分别乘各自单价再加总，不乘倍率。仅比较相同用量的基础费用，不拿两站消费总额相减。</p>'
-    rows = []
-    for r in report['base_fee_differences'] + report['classification_risks']:
-        s = r['sample']; local = s['local']
-        counts = ' / '.join(str(local.get(token) if local.get(token) is not None else '—') for _, token, _ in PARTS)
-        if r in report['classification_risks']:
-            other_counts = ' / '.join(str(s['supplier'].get(token) if s['supplier'].get(token) is not None else '—') for _, token, _ in PARTS)
-            counts = '本站：' + counts + '\n上游：' + other_counts
-        note = '候选，输入/缓存分类不同' if r in report['classification_risks'] else '同计量，未精确关联' if not r['exact_request_rows'] else '含精确请求关联'
-        rows.append([r['supplier'], r['model'], str(r['local_rows']) + ' / ' + str(r['supplier_reference_rows']),
-            counts, number(s['supplier_base']), number(s['local_base']), number(s['base_numeric_difference']), note])
-    body += gap_notice
-    body += table(['供应商', '模型', '差异本站条数 / 上游对照条数', '代表用量：入 / 出 / 缓读 / 缓写',
-                   '上游基础费', '本站基础费', '本站－上游', '关联程度'], rows) if rows else '<p>尚无足够证据判断基础费用是否一致。</p>' if incomplete else '<p>可对照样本未发现基础费用差异。</p>'
-    body += '<p>数量已按两侧记录分别去重。多数只证明相同计量下报价不同，不能说已逐笔对应；上游积分与本站coins不自动换汇。</p></section>'
-    body += '<section id="routing"><h2>3. 系统检测与运行记录</h2>'
-    body += '<p>空格/空白前缀已由系统内置检测处理；每日任务不再重复采集、检测或生成空格账号名单。系统原有检测保持不变；本节不据此宣布无空格问题。</p>'
-    body += '<p>终态失败、重试恢复和原请求原因继续保留在后台附件，不在正文逐账号展开；账号任务表现与百分制评分继续见第五节。</p>'
-    body += '<p><a href="account-review.csv">账号运行记录</a> · <a href="core-errors.csv">请求错误记录</a> · <a href="expected-pricing.csv">已解释政策差</a></p>'
-    missing = defaultdict(int)
-    for row in report['unverified']:
-        missing[(row['supplier'], row['model'])] += row['local_rows']
-    body += '</section>' + catalogue_html(report['model_catalogue'])
-    body += account_capability.render(report.get('account_capability_review') or account_capability.load_current('', report['window']))
-    body += '<details data-report-evidence><summary>核对范围与未核实项目</summary><p>' + escape(report['scope_note']) + '</p>'
-    body += '<p>已检查本站Token记录' + str(report['coverage']['local_token_rows_checked']) + '条，可唯一确定对照报价' + str(report['coverage']['local_rows_with_unambiguous_quote']) + '条；其余没有同计量账单或存在多价候选，未算正常。</p>'
-    if missing:
-        body += table(['供应商', '未核实型号', '本站记录数'], [[s, m, n] for (s, m), n in sorted(missing.items())])
-    body += '<p><a href="pricing-brief.json">完整计算与代表记录</a></p></details></main>'
-    return body
+    from report_layout import render as render_tasks
+    return render_tasks(report)

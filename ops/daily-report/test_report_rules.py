@@ -192,8 +192,8 @@ class WhitespaceAccountSummaryTests(unittest.TestCase):
         c,e=OutputQualityTests().fixture(6);c['accounts'][0].update(type='apikey',name='ht-fl-6a')
         c['errors']=[];c,b,p=(c,fixture()[1],fixture()[2]);p['output_quality']=e
         result=pricing_brief.build(c,b,p,{},{});text=pricing_brief.render(result)
-        self.assertNotIn('ht-fl-6a',text);self.assertNotIn('应单列的特征命中数',text)
-        self.assertIn('3. 系统检测与运行记录',text);self.assertNotIn('<h3>全账号复核',text)
+        self.assertNotIn('应单列的特征命中数',text)
+        self.assertIn('调度与调用异常巡检',text);self.assertNotIn('<h3>全账号复核',text)
         self.assertNotIn('最终失败请求</th>',text)
 
     def test_unavailable_evidence_keeps_account_issue_array_empty_not_normal(self):

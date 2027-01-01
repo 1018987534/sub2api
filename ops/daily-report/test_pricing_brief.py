@@ -113,9 +113,9 @@ class PricingBriefTests(unittest.TestCase):
         r=self.build(errors=errors);row=r['routing_high'][0]
         self.assertEqual(row['supplier'],'黄桃（HT）');self.assertEqual(row['final_failure'],23);self.assertEqual(row['recovered'],4)
 
-    def test_only_four_visible_sections_and_no_effective_prices(self):
+    def test_fixed_task_sections_and_no_effective_prices(self):
         text=brief.render(self.build())
-        self.assertEqual(text.count('<h2>'),5)
+        self.assertEqual(text.count('<h2>'),9)
         self.assertNotIn('>999<',text);self.assertNotIn('rate_multiplier',text);self.assertNotIn('折后',text)
 
     def test_daily_report_does_not_repeat_system_whitespace_detection(self):
@@ -125,12 +125,12 @@ class PricingBriefTests(unittest.TestCase):
                 report['output_quality']={'status':status,'account_issues':[
                     {'account':'legacy-whitespace-account','review_candidate_requests':99}]}
                 text=brief.render(report)
-                self.assertIn('3. 系统检测与运行记录',text)
+                self.assertIn('调度与调用异常巡检',text)
                 self.assertIn('每日任务不再重复采集、检测',text)
                 for legacy in ('优先看空格','legacy-whitespace-account','空格检查覆盖',
                                'whitespace-accounts.csv','output-quality.csv','待核账号：0个'):
                     self.assertNotIn(legacy,text)
-                self.assertEqual(text.count('<h2>'),5)
+                self.assertEqual(text.count('<h2>'),9)
 
     def test_daily_build_does_not_interpret_cached_whitespace_evidence(self):
         current,bills,proof=fixture()
@@ -141,7 +141,7 @@ class PricingBriefTests(unittest.TestCase):
         self.assertFalse(report['output_quality']['daily_check_enabled'])
         self.assertNotIn('sampled_requests',report['output_quality'])
 
-    def test_general_watch_priority_is_separate_from_historical_bills_and_four_sections(self):
+    def test_general_watch_is_in_its_own_task_not_historical_price_section(self):
         current,bills,proof=fixture()
         rates={'input':'4','output':'20','cache_read':None,'cache_write':None}
         watch={'general_price_watch':{'status':'checked_with_gaps','checked_at':'2026-12-25T15:30:00Z','unverified_count':1,
@@ -154,8 +154,8 @@ class PricingBriefTests(unittest.TestCase):
         self.assertEqual(report['price_differences'],original['price_differences'])
         self.assertEqual(report['base_fee_differences'],original['base_fee_differences'])
         text=brief.render(report)
-        self.assertEqual(text.count('<h2>'),5)
-        self.assertLess(text.index('高关注'),text.index('差别原因'))
+        self.assertEqual(text.count('<h2>'),9)
+        self.assertIn('<h2>低于通用价监测</h2>',text)
         for expected in ('gemini-4-carbon','企业118','2026-12-25 23:30:00','不自动改其他价格','不代表缓存实测','general-price-watch.json','缺数据不能判正常'):
             self.assertIn(expected,text)
 
@@ -171,7 +171,7 @@ class PricingBriefTests(unittest.TestCase):
             'plaza_autofill':{'applied_count':75,'before_count':50,'after_count':119,'issues':[]}}
         text=brief.render(brief.build(current,bills,proof,{}, {}, {},watch))
         self.assertIn('75个展示项',text);self.assertIn('型号50→119',text)
-        self.assertIn('没有剩余漏项',text);self.assertEqual(text.count('<h2>'),5)
+        self.assertIn('没有剩余漏项',text);self.assertEqual(text.count('<h2>'),9)
 
 
 
@@ -184,7 +184,7 @@ class PricingBriefTests(unittest.TestCase):
         text=brief.render(brief.build(current,bills,proof,{}, {}, {},watch))
         self.assertIn('保留用户隐藏',text);self.assertIn('deepseek-v4-flash',text)
         self.assertIn('无明确展示价（显示—）',text);self.assertIn('new-unknown',text)
-        self.assertEqual(text.count('<h2>'),5)
+        self.assertEqual(text.count('<h2>'),9)
 
     def test_catalogue_body_keeps_current_calls_and_old_differences_out_of_long_ledger(self):
         current,bills,proof=fixture()

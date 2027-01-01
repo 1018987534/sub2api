@@ -52,7 +52,7 @@ class CapabilityTests(unittest.TestCase):
     def test_report_escapes_text(self):
         r = self.review(); r['overview'] = '<script>bad</script>'
         body = cap.render(r)
-        self.assertIn('5. 账号能力判断', body)
+        self.assertIn('账号对话表现评分', body)
         self.assertIn('&lt;script&gt;', body); self.assertNotIn('<script>', body)
 
     def test_only_native_thread_links(self):

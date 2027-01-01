@@ -65,10 +65,10 @@ class PerformanceScoreTests(unittest.TestCase):
         r = self.review(); r['daily_scores']['accounts'][0]['samples'][0]['dimensions']['extra'] = 1
         with self.assertRaises(ValueError): cap.daily_score_rows(r)
 
-    def test_only_fifth_section_renders_scores_and_pending_updates(self):
+    def test_account_section_renders_scores_and_pending_updates(self):
         r = self.review(); r['score_update'] = {'status': 'read_failed', 'reason': '接口未启用'}
         result = cap.render(r)
-        self.assertIn('5. 账号能力判断', result)
+        self.assertIn('账号对话表现评分', result)
         self.assertIn('100.0', result)
         self.assertIn('接口未启用', result)
         self.assertNotIn('<h2>6.', result)

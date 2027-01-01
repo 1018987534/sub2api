@@ -1043,7 +1043,7 @@ def execute(args):
         candidate = dest / ".index-next.html"
         candidate.unlink(missing_ok=True)
         tool = skills / "html-report/scripts/report.py"
-        daily.run_command([sys.executable, str(tool), "render", "--title", "每日核账与账号能力判断", "--body", str(body), "--output", str(candidate), "--kind", "current"])
+        daily.run_command([sys.executable, str(tool), "render", "--title", brief.REPORT_TITLE, "--body", str(body), "--output", str(candidate), "--kind", "current"])
         candidate.replace(dest / "index.html")
         manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir() if p.is_file() and p.name != "manifest.json"}
         atomic_json(dest / "manifest.json", manifest)

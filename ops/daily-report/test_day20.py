@@ -251,8 +251,8 @@ class Day20Tests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((dest / name).read_bytes()).hexdigest(), sha)
             body = (dest / "index.html").read_text()
             self.assertIn("2026-12-10 20:00", body)
-            self.assertIn('3. 系统检测与运行记录', body)
-            self.assertIn('4. 广场漏展示与新型号实测', body)
+            self.assertIn('调度与调用异常巡检', body)
+            self.assertIn('新型号发现与验证', body)
             self.assertEqual(result['pricing_brief']['output_quality']['status'],'managed_by_system')
             for name in ('output-quality-evidence.json','output-quality.json','output-quality.csv','whitespace-accounts.csv'):
                 self.assertFalse((dest/name).exists(),name)

@@ -129,8 +129,8 @@ def side_html(side):
     return result
 
 
-def render(review):
-    body = '<section id="account-capability"><h2>5. 账号能力判断</h2>'
+def render(review, *, embedded=False, account_rows=True):
+    body = '' if embedded else '<section id="account-capability"><h2>账号对话表现评分</h2>'
     body += '<p><strong>' + text(review.get('overview', '当期证据不足，不能判断正常。')) + '</strong></p>'
     for note in review.get('coverage_notes', []):
         body += '<p>' + text(note) + '</p>'
@@ -152,7 +152,7 @@ def render(review):
             body += '评分接口、首页均分列及每日更新链路已交付；首次启用仍需一次应用发布，以后每天只更新数据。本次未发布、不改调度。'
         body += '</p>'
     rows = review.get('account_models', [])
-    if rows:
+    if rows and account_rows:
         body += table(['账号 / ID · 实际型号', '可关联调用 / 实际阅读回复', '结论', '任务适配与依据'], [
             [r.get('account', '承接账号待关联') + ' #' + str(r.get('account_id') or '—') + ' · ' + r['actual_model'],
              str(r.get('calls', 0)) + ' / ' + str(r.get('reviewed_replies', 0)), r['verdict'], r['assessment']]
@@ -166,8 +166,8 @@ def render(review):
     if review.get('gaps'):
         body += '<p><strong>不能据此判正常：</strong>' + text('；'.join(review['gaps'])) + '</p>'
     body += ('<p>本节只读评价，不停号、恢复、降权或改变调度；用户可见结果缺陷不等于已查明供应方内部根因。'
-             '<a href="account-capability-review.json">当期覆盖、逐轮关联与脱敏对照</a></p></section>')
-    return body
+             '<a href="account-capability-review.json">当期覆盖、逐轮关联与脱敏对照</a></p>')
+    return body if embedded else body + '</section>'
 
 
 def upsert_json_field(raw, key, value):
@@ -234,7 +234,7 @@ def merge_existing(report_dir, review_path, skills_root, publish_scores=False):
     candidate = report_dir / '.index-capability-next.html'
     candidate.unlink(missing_ok=True)
     subprocess.run([sys.executable, str(Path(skills_root) / 'html-report/scripts/report.py'),
-                    'render', '--title', '每日核账与账号能力判断', '--body', str(body),
+                    'render', '--title', pricing_brief.REPORT_TITLE, '--body', str(body),
                     '--output', str(candidate), '--kind', 'current'], check=True)
     candidate.replace(report_dir / 'index.html')
     target = report_dir / 'account-capability-review.json'
@@ -245,7 +245,7 @@ def merge_existing(report_dir, review_path, skills_root, publish_scores=False):
     compact_raw = json.dumps(compact, ensure_ascii=False, separators=(',', ':'))
     for path in (brief_path, analysis_path):
         raw = path.read_text(encoding='utf-8')
-        # Analysis retains its original pricing_brief; add the fifth independently.
+        # Analysis retains its original pricing_brief; add the account section independently.
         atomic(path, upsert_json_field(raw, 'account_capability_review', compact_raw))
     manifest_path = report_dir / 'manifest.json'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
