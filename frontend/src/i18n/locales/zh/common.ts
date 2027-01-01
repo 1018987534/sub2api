@@ -339,6 +339,7 @@ export default {
     errors: {
       USER_NOT_ACTIVE: '账号已被禁用',
       EMAIL_BLOCKED: '该邮箱不允许注册，请更换其他邮箱。',
+      EMAIL_ALIAS_NOT_ALLOWED: '不支持使用邮箱分身、加号子地址或转发邮箱注册，请使用主邮箱。',
     },
     registrationFailed: '注册失败，请重试。',
     emailDomainRegistrationLimit:

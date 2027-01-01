@@ -58,3 +58,29 @@ func TestLoginOrRegisterVerifiedEmailOAuth_BlacklistedNewEmailRejected(t *testin
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
+
+func TestLoginOrRegisterVerifiedEmailOAuth_ExplicitAliasOnlyBlocksNewAccounts(t *testing.T) {
+	for _, email := range []string{"kept+gift@gmail.com", "kept@mozmail.com"} {
+		t.Run(email, func(t *testing.T) {
+			svc, repo, client := newAuthServiceForEmailBindWithRefreshCache(t, map[string]string{
+				service.SettingKeyRegistrationEnabled: "true",
+			}, nil, nil, newEmailBindRefreshTokenCacheStub())
+			ctx := context.Background()
+			input := service.EmailOAuthIdentityInput{
+				ProviderType: "google", ProviderSubject: "alias-user", Email: email, EmailVerified: true,
+			}
+			_, _, err := svc.LoginOrRegisterVerifiedEmailOAuth(ctx, input)
+			require.ErrorIs(t, err, service.ErrEmailAliasNotAllowed)
+			count, err := client.User.Query().Count(ctx)
+			require.NoError(t, err)
+			require.Zero(t, count)
+
+			existing := &service.User{Email: email, PasswordHash: "hash", Role: service.RoleUser, Status: service.StatusActive, Concurrency: 1}
+			require.NoError(t, repo.Create(ctx, existing))
+			tokens, user, err := svc.LoginOrRegisterVerifiedEmailOAuth(ctx, input)
+			require.NoError(t, err)
+			require.NotNil(t, tokens)
+			require.Equal(t, existing.ID, user.ID, "historical alias accounts must still be able to log in")
+		})
+	}
+}

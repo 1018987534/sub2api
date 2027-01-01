@@ -339,6 +339,7 @@ export default {
     errors: {
       USER_NOT_ACTIVE: 'Account has been disabled.',
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
+      EMAIL_ALIAS_NOT_ALLOWED: 'Email aliases, plus-tagged addresses and forwarding addresses are not supported. Please use your primary email address.',
     },
     registrationFailed: 'Registration failed. Please try again.',
     emailDomainRegistrationLimit:
