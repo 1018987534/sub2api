@@ -157,6 +157,9 @@ func RegisterUserRoutes(
 		{
 			redeem.POST("", h.Redeem.Redeem)
 			redeem.GET("/history", h.Redeem.GetHistory)
+			if h.Welfare != nil {
+				redeem.POST("/prepare", h.Welfare.Prepare)
+			}
 		}
 
 		// 用户订阅

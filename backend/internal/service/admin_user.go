@@ -733,8 +733,8 @@ func (s *adminServiceImpl) GetUserUsageStats(ctx context.Context, userID int64, 
 // GetUserBalanceHistory returns paginated balance/concurrency change records for a user.
 func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
-	if codeType == RedeemTypeLotteryReward {
-		codes, total, err := s.listLotteryBalanceHistory(ctx, userID, params.Offset(), params.Limit())
+	if codeType == RedeemTypeLotteryReward || codeType == RedeemTypeWelfareReward {
+		codes, total, err := s.listLotteryBalanceHistory(ctx, userID, params.Offset(), params.Limit(), codeType)
 		if err != nil {
 			return nil, 0, 0, err
 		}

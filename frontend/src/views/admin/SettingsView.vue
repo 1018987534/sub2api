@@ -7211,6 +7211,8 @@
             </div>
           </div>
 
+          <UserMenuVisibilitySettings v-model="form.hidden_user_menu_items" />
+
           <!-- Custom Menu Items -->
           <div class="card">
             <div
@@ -9443,6 +9445,7 @@
 </template>
 
 <script setup lang="ts">
+import UserMenuVisibilitySettings from "@/components/admin/UserMenuVisibilitySettings.vue";
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
@@ -10336,6 +10339,7 @@ const form = reactive<SettingsForm>({
   backend_mode_enabled: false,
   hide_ccs_import_button: false,
   hide_user_subscriptions_menu: false,
+  hidden_user_menu_items: [] as string[],
   payment_enabled: false,
   risk_control_enabled: false,
   cyber_policy_user_allowlist: "",
@@ -12165,6 +12169,7 @@ async function saveSettings() {
       backend_mode_enabled: form.backend_mode_enabled,
       hide_ccs_import_button: form.hide_ccs_import_button,
       hide_user_subscriptions_menu: form.hide_user_subscriptions_menu,
+      hidden_user_menu_items: [...form.hidden_user_menu_items],
       table_default_page_size: form.table_default_page_size,
       table_page_size_options: form.table_page_size_options,
       custom_menu_items: form.custom_menu_items,

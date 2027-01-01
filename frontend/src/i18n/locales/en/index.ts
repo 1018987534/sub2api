@@ -12,7 +12,10 @@ import feedback from './feedback'
 import customModelPlaza from './customModelPlaza'
 import upstreamSuppliers from './upstreamSuppliers'
 
+import welfare from './welfare'
+
 export default {
+  ...welfare,
   adminAccessKeys,
   mcp,
   ...landing,

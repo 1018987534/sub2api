@@ -123,8 +123,8 @@
                 <p class="mt-0.5 text-xs text-gray-400 dark:text-dark-500">
                   {{ formatDateTime(item.used_at || item.created_at) }}
                 </p>
-                <p v-if="item.type === 'lottery_reward' && item.balance_before != null && item.balance_after != null" class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
-                  {{ t('admin.users.rewardBalanceChange', { before: item.balance_before.toFixed(2), after: item.balance_after.toFixed(2) }) }}
+                <p v-if="(item.type === 'lottery_reward' || item.type === 'welfare_reward') && item.balance_before != null && item.balance_after != null" class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+                  {{ t('admin.users.rewardBalanceChange', { before: item.type === 'welfare_reward' ? formatWelfareAmount(item.balance_before) : item.balance_before.toFixed(2), after: item.type === 'welfare_reward' ? formatWelfareAmount(item.balance_after) : item.balance_after.toFixed(2) }) }}
                 </p>
               </div>
             </div>
@@ -185,6 +185,7 @@ import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI, type BalanceHistoryItem } from '@/api/admin'
 import { formatDateTime } from '@/utils/format'
+import { formatWelfareAmount } from '@/utils/welfare'
 import type { AdminUser } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -212,6 +213,7 @@ const typeOptions = computed(() => [
   { value: '', label: t('admin.users.allTypes') },
   { value: 'balance', label: t('admin.users.typeBalance') },
   { value: 'affiliate_balance', label: t('admin.users.typeAffiliateBalance') },
+  { value: 'welfare_reward', label: t('welfare.reward') },
   { value: 'lottery_reward', label: t('admin.users.typeLotteryReward') },
   { value: 'admin_balance', label: t('admin.users.typeAdminBalance') },
   { value: 'concurrency', label: t('admin.users.typeConcurrency') },
@@ -256,14 +258,14 @@ const loadHistory = async (page: number) => {
 const isAdminType = (type: string) => type === 'admin_balance' || type === 'admin_concurrency'
 
 // Helper: check if balance type (includes admin_balance)
-const isBalanceType = (type: string) => type === 'balance' || type === 'admin_balance' || type === 'affiliate_balance' || type === 'lottery_reward'
+const isBalanceType = (type: string) => type === 'balance' || type === 'admin_balance' || type === 'affiliate_balance' || type === 'lottery_reward' || type === 'welfare_reward'
 
 // Helper: check if subscription type
 const isSubscriptionType = (type: string) => type === 'subscription'
 
 // Icon name based on type
 const getIconName = (item: BalanceHistoryItem) => {
-  if (item.type === 'lottery_reward') return 'gift'
+  if (item.type === 'lottery_reward' || item.type === 'welfare_reward') return 'gift'
   if (isBalanceType(item.type)) return 'dollar'
   if (isSubscriptionType(item.type)) return 'badge'
   return 'bolt' // concurrency
@@ -315,6 +317,8 @@ const getItemTitle = (item: BalanceHistoryItem) => {
       return t('redeem.balanceAddedRedeem')
     case 'affiliate_balance':
       return t('redeem.balanceAddedAffiliate')
+    case 'welfare_reward':
+      return t('welfare.reward')
     case 'lottery_reward':
       return item.lottery_round_no ? t('admin.users.typeLotteryReward') : t('lottery.goodStudentReward')
     case 'admin_balance':
@@ -332,6 +336,7 @@ const getItemTitle = (item: BalanceHistoryItem) => {
 
 // Format display value
 const formatValue = (item: BalanceHistoryItem) => {
+  if (item.type === 'welfare_reward') return `+${formatWelfareAmount(item.value)} coins`
   if (isBalanceType(item.type)) {
     const sign = item.value >= 0 ? '+' : ''
     return `${sign}${item.value.toFixed(2)} coins`

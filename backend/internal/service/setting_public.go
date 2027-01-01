@@ -314,6 +314,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyCompactHomeEnabled,
 		SettingKeyHideCcsImportButton,
 		SettingKeyHideUserSubscriptionsMenu,
+		SettingKeyHiddenUserMenuItems,
 		SettingKeyPurchaseSubscriptionEnabled,
 		SettingKeyPurchaseSubscriptionURL,
 		SettingKeyTableDefaultPageSize,
@@ -459,6 +460,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",
 		HideCcsImportButton:                 settings[SettingKeyHideCcsImportButton] == "true",
 		HideUserSubscriptionsMenu:           settings[SettingKeyHideUserSubscriptionsMenu] == "true",
+		HiddenUserMenuItems:                 ParseHiddenUserMenuItems(settings[SettingKeyHiddenUserMenuItems]),
 		PurchaseSubscriptionEnabled:         settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:             strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
 		TableDefaultPageSize:                tableDefaultPageSize,
@@ -720,6 +722,7 @@ type PublicSettingsInjectionPayload struct {
 	HomeContent                         string                   `json:"home_content"`
 	CompactHomeEnabled                  bool                     `json:"compact_home_enabled"`
 	HideCcsImportButton                 bool                     `json:"hide_ccs_import_button"`
+	HiddenUserMenuItems                 []string                 `json:"hidden_user_menu_items"`
 	HideUserSubscriptionsMenu           bool                     `json:"hide_user_subscriptions_menu"`
 	PurchaseSubscriptionEnabled         bool                     `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL             string                   `json:"purchase_subscription_url"`
@@ -818,6 +821,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HideCcsImportButton:                 settings.HideCcsImportButton,
 		HideUserSubscriptionsMenu:           settings.HideUserSubscriptionsMenu,
+		HiddenUserMenuItems:                 settings.HiddenUserMenuItems,
 		PurchaseSubscriptionEnabled:         settings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:             settings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                settings.TableDefaultPageSize,

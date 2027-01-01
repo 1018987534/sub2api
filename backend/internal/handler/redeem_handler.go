@@ -15,6 +15,7 @@ import (
 // RedeemHandler handles redeem code-related requests
 type RedeemHandler struct {
 	redeemService *service.RedeemService
+	welfare       *WelfareHandler
 }
 
 // NewRedeemHandler creates a new RedeemHandler
@@ -26,7 +27,11 @@ func NewRedeemHandler(redeemService *service.RedeemService) *RedeemHandler {
 
 // RedeemRequest represents the redeem code request payload
 type RedeemRequest struct {
-	Code string `json:"code" binding:"required"`
+	Code                  string `json:"code" binding:"required"`
+	ClaimToken            string `json:"claim_token"`
+	TurnstileToken        string `json:"turnstile_token"`
+	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
+	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
 }
 
 // RedeemResponse represents the redeem response
@@ -53,6 +58,10 @@ func (h *RedeemHandler) Redeem(c *gin.Context) {
 		return
 	}
 
+	if service.IsWelfareCode(req.Code) && h.welfare != nil {
+		h.welfare.Redeem(c, req)
+		return
+	}
 	result, err := h.redeemService.Redeem(c.Request.Context(), subject.UserID, req.Code)
 	if err != nil {
 		response.ErrorFrom(c, err)

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"fmt"
 	"log/slog"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -346,6 +347,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.HideCcsImportButton != after.HideCcsImportButton {
 		changed = append(changed, "hide_ccs_import_button")
+	}
+	if fmt.Sprint(before.HiddenUserMenuItems) != fmt.Sprint(after.HiddenUserMenuItems) {
+		changed = append(changed, "hidden_user_menu_items")
 	}
 	if before.HideUserSubscriptionsMenu != after.HideUserSubscriptionsMenu {
 		changed = append(changed, "hide_user_subscriptions_menu")

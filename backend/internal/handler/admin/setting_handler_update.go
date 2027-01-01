@@ -163,6 +163,7 @@ type UpdateSettingsRequest struct {
 	HomeContent                 string                `json:"home_content"`
 	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
 	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
+	HiddenUserMenuItems         *[]string             `json:"hidden_user_menu_items"`
 	HideUserSubscriptionsMenu   bool                  `json:"hide_user_subscriptions_menu"`
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
@@ -1296,6 +1297,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		omitted[service.SettingKeyFrontendURLAllowlist] = struct{}{}
 	}
 
+	hiddenUserMenuItems := previousSettings.HiddenUserMenuItems
+	if req.HiddenUserMenuItems != nil {
+		var err error
+		hiddenUserMenuItems, err = service.NormalizeHiddenUserMenuItems(*req.HiddenUserMenuItems)
+		if err != nil {
+			response.BadRequest(c, "Invalid hidden user menu items")
+			return
+		}
+	} else {
+		omitted[service.SettingKeyHiddenUserMenuItems] = struct{}{}
+	}
+
 	// 自定义菜单项验证
 	const (
 		maxCustomMenuItems    = 20
@@ -1700,6 +1713,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
 		HideCcsImportButton:                    req.HideCcsImportButton,
 		HideUserSubscriptionsMenu:              req.HideUserSubscriptionsMenu,
+		HiddenUserMenuItems:                    hiddenUserMenuItems,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
@@ -2387,6 +2401,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
 		HideUserSubscriptionsMenu:                              updatedSettings.HideUserSubscriptionsMenu,
+		HiddenUserMenuItems:                                    updatedSettings.HiddenUserMenuItems,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,

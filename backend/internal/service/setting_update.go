@@ -358,6 +358,15 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyHomeContent] = settings.HomeContent
 	updates[SettingKeyCompactHomeEnabled] = strconv.FormatBool(settings.CompactHomeEnabled)
 	updates[SettingKeyHideCcsImportButton] = strconv.FormatBool(settings.HideCcsImportButton)
+	hiddenMenuItems, err := NormalizeHiddenUserMenuItems(settings.HiddenUserMenuItems)
+	if err != nil {
+		return nil, err
+	}
+	hiddenMenuJSON, err := json.Marshal(hiddenMenuItems)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyHiddenUserMenuItems] = string(hiddenMenuJSON)
 	updates[SettingKeyHideUserSubscriptionsMenu] = strconv.FormatBool(settings.HideUserSubscriptionsMenu)
 	updates[SettingKeyPurchaseSubscriptionEnabled] = strconv.FormatBool(settings.PurchaseSubscriptionEnabled)
 	updates[SettingKeyPurchaseSubscriptionURL] = strings.TrimSpace(settings.PurchaseSubscriptionURL)

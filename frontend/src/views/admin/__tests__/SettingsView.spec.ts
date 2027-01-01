@@ -945,6 +945,22 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(wrapper.text()).not.toContain("支付来源");
   });
 
+  it("saves and reloads hidden user menus without changing operational admin navigation", async () => {
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, hidden_user_menu_items: ["lottery"] });
+    const wrapper = mountView(); await flushPromises();
+    const vm = wrapper.vm as unknown as { form: { hidden_user_menu_items: string[] } };
+    expect(vm.form.hidden_user_menu_items).toEqual(["lottery"]);
+    vm.form.hidden_user_menu_items = ["feedback", "lottery"];
+    await wrapper.get("form").trigger("submit.prevent"); await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ hidden_user_menu_items: ["feedback", "lottery"] }));
+    expect(fetchPublicSettings).toHaveBeenCalled();
+    wrapper.unmount();
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, hidden_user_menu_items: ["feedback", "lottery"] });
+    const reloaded = mountView(); await flushPromises();
+    expect((reloaded.vm as unknown as { form: { hidden_user_menu_items: string[] } }).form.hidden_user_menu_items).toEqual(["feedback", "lottery"]);
+    reloaded.unmount();
+  });
+
   it("does not replay stale security switches when saving another tab", async () => {
     getSettings.mockResolvedValue({
       ...baseSettingsResponse,

@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from './client'
-import type { PaginatedResponse, RedeemCodeRequest } from '@/types'
+import type { PaginatedResponse } from '@/types'
 
 export interface RedeemHistoryItem {
   id: number
@@ -31,14 +31,28 @@ export interface RedeemHistoryItem {
  * @param code - Redeem code string
  * @returns Redemption result with updated balance or concurrency
  */
-export async function redeem(code: string): Promise<{
+export interface WelfareProof {
+  claim_token?: string
+  turnstile_token?: string
+  tencent_captcha_ticket?: string
+  tencent_captcha_randstr?: string
+}
+export interface WelfarePreparation {
+  claim_token: string; amount: string; expires_at: string; require_captcha: boolean
+  require_verified_email: boolean; min_account_age_hours: number; device_limit: boolean
+}
+export async function prepareWelfare(code: string): Promise<WelfarePreparation> {
+  return (await apiClient.post<WelfarePreparation>('/redeem/prepare', { code })).data
+}
+
+export async function redeem(code: string, proof?: WelfareProof): Promise<{
   message: string
   type: string
   value: number
   new_balance?: number
   new_concurrency?: number
 }> {
-  const payload: RedeemCodeRequest = { code }
+  const payload = { code, ...proof }
 
   const { data } = await apiClient.post<{
     message: string
@@ -64,6 +78,7 @@ export async function getHistory(page = 1, pageSize = 20): Promise<PaginatedResp
 
 export const redeemAPI = {
   redeem,
+  prepareWelfare,
   getHistory
 }
 

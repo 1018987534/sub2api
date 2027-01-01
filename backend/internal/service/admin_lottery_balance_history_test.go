@@ -39,16 +39,20 @@ func newLotteryHistoryTestService(t *testing.T) (*adminServiceImpl, sqlmock.Sqlm
 	return &adminServiceImpl{entClient: client, redeemCodeRepo: lotteryHistoryRedeemRepo{t: t}}, mock
 }
 
-func expectLotteryHistory(mock sqlmock.Sqlmock, total int64, offset, limit int) {
-	mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM lottery_balance_ledger WHERE user_id = \\$1").WithArgs(int64(7)).
+func expectLotteryHistory(mock sqlmock.Sqlmock, total int64, offset, limit int, source ...string) {
+	filter := ""
+	if len(source) > 0 {
+		filter = " AND welfare_claim_id IS NULL"
+	}
+	mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM lottery_balance_ledger WHERE user_id = \\$1" + filter).WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(total))
 	if total == 0 {
 		return
 	}
-	mock.ExpectQuery("FROM lottery_balance_ledger l LEFT JOIN lottery_rounds r ON r.id = l.round_id WHERE l.user_id = \\$1 ORDER BY l.created_at DESC, l.id DESC OFFSET \\$2 LIMIT \\$3").
+	mock.ExpectQuery("FROM lottery_balance_ledger l LEFT JOIN lottery_rounds r ON r.id = l.round_id WHERE l.user_id = \\$1"+filter+" ORDER BY l.created_at DESC, l.id DESC OFFSET \\$2 LIMIT \\$3").
 		WithArgs(int64(7), offset, limit).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "round_no", "amount", "before", "after", "created_at"}).
-			AddRow(19, 10, 5, 10.18850296, 15.18850296, time.Date(2026, 9, 9, 11, 0, 0, 0, time.UTC)))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "round_no", "welfare_claim_id", "amount", "before", "after", "created_at"}).
+			AddRow(19, 10, 0, 5, 10.18850296, 15.18850296, time.Date(2026, 9, 9, 11, 0, 0, 0, time.UTC)))
 }
 
 func TestUserBalanceHistoryIncludesLotteryWithoutInflatingRecharge(t *testing.T) {
@@ -86,7 +90,7 @@ func TestUserBalanceHistoryLotteryFilterAndEmptyUser(t *testing.T) {
 	for _, count := range []int64{0, 3} {
 		t.Run(map[int64]string{0: "no awards", 3: "historical award on page two"}[count], func(t *testing.T) {
 			svc, mock := newLotteryHistoryTestService(t)
-			expectLotteryHistory(mock, count, 2, 2)
+			expectLotteryHistory(mock, count, 2, 2, RedeemTypeLotteryReward)
 			items, total, recharged, err := svc.GetUserBalanceHistory(context.Background(), 7, 2, 2, RedeemTypeLotteryReward)
 			require.NoError(t, err)
 			require.Equal(t, count, total)

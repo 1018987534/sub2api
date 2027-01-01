@@ -710,6 +710,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, title: 'QQ 活动管理', titleKey: 'nav.qqActivityManagement' }
   },
   {
+    path: '/admin/welfare',
+    name: 'AdminWelfare',
+    component: () => import('@/views/admin/WelfareView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'welfare.title', descriptionKey: 'welfare.description' }
+  },
+  {
     path: '/admin/lottery',
     name: 'AdminLottery',
     component: () => import('@/views/admin/LotteryView.vue'),

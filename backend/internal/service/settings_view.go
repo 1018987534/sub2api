@@ -160,6 +160,7 @@ type SystemSettings struct {
 	CompactHomeEnabled          bool
 	HideCcsImportButton         bool
 	HideUserSubscriptionsMenu   bool
+	HiddenUserMenuItems         []string
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string
 	TableDefaultPageSize        int
@@ -372,6 +373,7 @@ type PublicSettings struct {
 	CompactHomeEnabled                  bool
 	HideCcsImportButton                 bool
 	HideUserSubscriptionsMenu           bool
+	HiddenUserMenuItems                 []string
 
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string

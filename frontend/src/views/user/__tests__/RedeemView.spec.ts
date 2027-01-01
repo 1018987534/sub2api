@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import RedeemView from '../RedeemView.vue'
 
-const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess } = vi.hoisted(() => ({
+const { redeem, prepareWelfare, getPublicSettings, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess } = vi.hoisted(() => ({
   redeem: vi.fn(),
+  prepareWelfare: vi.fn(),
+  getPublicSettings: vi.fn(),
   getHistory: vi.fn(),
   refreshUser: vi.fn(),
   fetchActiveSubscriptions: vi.fn(),
@@ -13,8 +15,8 @@ const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, sh
 }))
 
 vi.mock('@/api', () => ({
-  redeemAPI: { redeem, getHistory },
-  authAPI: { getPublicSettings: vi.fn().mockResolvedValue({}) },
+  redeemAPI: { redeem, prepareWelfare, getHistory },
+  authAPI: { getPublicSettings },
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ user: { balance: 10, concurrency: 2 }, refreshUser }),
@@ -44,6 +46,7 @@ async function submitCode() {
 describe('RedeemView refresh after redemption', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    getPublicSettings.mockResolvedValue({})
     redeem.mockResolvedValue({ type: 'balance', value: 20, message: 'Code applied' })
     getHistory.mockResolvedValue({ items: [], total: 0 })
     refreshUser.mockResolvedValue({ balance: 30, concurrency: 2 })
@@ -53,6 +56,59 @@ describe('RedeemView refresh after redemption', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('prepares welfare rules before claiming and renders a separate gift history', async () => {
+    prepareWelfare.mockResolvedValue({ claim_token: 'signed-challenge', amount: '2', expires_at: '2027-01-08T00:00:00Z', min_account_age_hours: 24, require_verified_email: true, device_limit: true, require_captcha: false })
+    redeem.mockResolvedValue({ type: 'welfare_reward', value: 2, new_balance: 12, message: 'Gift credited' })
+    getHistory.mockResolvedValue({ items: [{ id: -9, code: 'WF-CLAIM-9', type: 'welfare_reward', value: 2, used_at: '2027-01-01T00:00:00Z' }], total: 1 })
+    const view = mount(RedeemView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } } })
+    await flushPromises()
+    expect(view.text()).toContain('welfare.reward')
+    expect(view.text()).toContain('+2.00 coins')
+    expect(view.text()).not.toContain('WF-CLAIM')
+    await view.get('input#code').setValue('WF-12345678901234567890123456789012')
+    await view.get('form').trigger('submit'); await flushPromises()
+    expect(prepareWelfare).toHaveBeenCalledOnce(); expect(redeem).not.toHaveBeenCalled()
+    expect(view.text()).toContain('welfare.sharedIP'); expect(view.text()).toContain('welfare.emailRule')
+    await view.get('form').trigger('submit'); await flushPromises()
+    expect(redeem).toHaveBeenCalledWith('WF-12345678901234567890123456789012', { claim_token: 'signed-challenge' })
+    expect(view.text()).toContain('Gift credited')
+    view.unmount()
+  })
+
+  it('invalidates welfare preparation when the code changes and shows normalized API errors', async () => {
+    prepareWelfare.mockResolvedValue({ claim_token: 'challenge', require_captcha: false, expires_at: '2027-01-08T00:00:00Z' })
+    const view = mount(RedeemView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } } })
+    await flushPromises()
+    await view.get('input#code').setValue('WF-12345678901234567890123456789012')
+    await view.get('form').trigger('submit'); await flushPromises()
+    await view.get('input#code').setValue('WF-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
+    await view.get('form').trigger('submit'); await flushPromises()
+    expect(prepareWelfare).toHaveBeenCalledTimes(2); expect(redeem).not.toHaveBeenCalled()
+    redeem.mockRejectedValue({ reason: 'WELFARE_ALREADY_CLAIMED', message: 'Already claimed fixture' })
+    await view.get('form').trigger('submit'); await flushPromises()
+    expect(view.text()).toContain('Already claimed fixture')
+    view.unmount()
+  })
+
+  it.each(['turnstile', 'tencent', 'aliyun'])('submits the configured %s welfare CAPTCHA proof', async provider => {
+    getPublicSettings.mockResolvedValue({ turnstile_enabled: provider === 'turnstile', turnstile_site_key: 'site', tencent_captcha_enabled: provider === 'tencent', tencent_captcha_app_id: 'app', aliyun_captcha_enabled: provider === 'aliyun', aliyun_captcha_scene_id: 'scene', aliyun_captcha_prefix: 'prefix' })
+    prepareWelfare.mockResolvedValue({ claim_token: 'challenge', require_captcha: true, expires_at: '2027-01-08T00:00:00Z' })
+    const action = vi.fn().mockResolvedValue({ token: 'verified-proof', randstr: 'random' })
+    const view = mount(RedeemView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true, CaptchaChallenge: { name: 'CaptchaChallenge', template: '<div />', methods: { verifyAction: action, reset: vi.fn() } } } } })
+    await flushPromises()
+    await view.get('input#code').setValue('WF-12345678901234567890123456789012')
+    await view.get('form').trigger('submit'); await flushPromises()
+    const captcha = view.getComponent({ name: 'CaptchaChallenge' })
+    if (provider === 'turnstile') {
+      expect((view.get('button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
+      captcha.vm.$emit('verify', 'verified-proof'); await flushPromises()
+    }
+    await view.get('form').trigger('submit'); await flushPromises()
+    expect(redeem).toHaveBeenCalledWith('WF-12345678901234567890123456789012', provider === 'tencent' ? { claim_token: 'challenge', tencent_captcha_ticket: 'verified-proof', tencent_captcha_randstr: 'random' } : { claim_token: 'challenge', turnstile_token: 'verified-proof' })
+    if (provider !== 'turnstile') expect(action).toHaveBeenCalledOnce()
+    view.unmount()
   })
 
   it('shows lottery awards as credited balance with their round instead of a redeem code', async () => {

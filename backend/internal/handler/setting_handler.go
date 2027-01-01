@@ -78,6 +78,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HideCcsImportButton:                 settings.HideCcsImportButton,
 		HideUserSubscriptionsMenu:           settings.HideUserSubscriptionsMenu,
+		HiddenUserMenuItems:                 settings.HiddenUserMenuItems,
 		PurchaseSubscriptionEnabled:         settings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:             settings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                settings.TableDefaultPageSize,

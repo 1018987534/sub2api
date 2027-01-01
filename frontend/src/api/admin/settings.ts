@@ -516,6 +516,7 @@ export interface SystemSettings {
   compact_home_enabled: boolean;
   hide_ccs_import_button: boolean;
   hide_user_subscriptions_menu: boolean;
+  hidden_user_menu_items: string[];
   table_default_page_size: number;
   table_page_size_options: number[];
   backend_mode_enabled: boolean;
@@ -878,6 +879,7 @@ export interface UpdateSettingsRequest {
   compact_home_enabled?: boolean;
   hide_ccs_import_button?: boolean;
   hide_user_subscriptions_menu?: boolean;
+  hidden_user_menu_items?: string[];
   table_default_page_size?: number;
   table_page_size_options?: number[];
   backend_mode_enabled?: boolean;

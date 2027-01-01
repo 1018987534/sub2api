@@ -51,9 +51,23 @@
               </p>
             </div>
 
+            <section v-if="preparation" class="space-y-3 rounded-lg bg-gray-50 p-4 text-sm dark:bg-dark-800">
+              <h3 class="font-semibold">{{ t('welfare.reward') }} · {{ preparation.amount }} coins</h3>
+              <p>{{ t('welfare.rules', { hours: preparation.min_account_age_hours }) }}</p>
+              <p>{{ t('welfare.sharedIP') }}</p>
+              <p v-if="preparation.require_verified_email">{{ t('welfare.emailRule') }}</p>
+              <p v-if="preparation.device_limit">{{ t('welfare.deviceRule') }}</p>
+              <p>{{ t('welfare.expiresAt') }}: {{ formatDateTime(preparation.expires_at) }}</p>
+              <CaptchaChallenge v-if="captchaRequired && publicSettings" ref="captchaRef"
+                :turnstile-enabled="turnstileEnabled" :turnstile-site-key="publicSettings.turnstile_site_key || ''"
+                :tencent-enabled="tencentCaptchaEnabled" :tencent-app-id="publicSettings.tencent_captcha_app_id || ''" :tencent-region="publicSettings.tencent_captcha_region || 'cn'"
+                :aliyun-enabled="aliyunCaptchaEnabled" :aliyun-scene-id="publicSettings.aliyun_captcha_scene_id || ''" :aliyun-prefix="publicSettings.aliyun_captcha_prefix || ''" :aliyun-region="publicSettings.aliyun_captcha_region || 'cn'"
+                @verify="captchaToken = $event" @expire="captchaToken = ''" @error="captchaToken = ''" />
+            </section>
+
             <button
               type="submit"
-              :disabled="!redeemCode || submitting"
+              :disabled="!redeemCode || submitting || (captchaRequired && turnstileEnabled && !captchaToken)"
               class="btn btn-primary w-full py-3"
             >
               <svg
@@ -77,7 +91,7 @@
                 ></path>
               </svg>
               <Icon v-else name="checkCircle" size="md" class="mr-2" />
-              {{ submitting ? t('redeem.redeeming') : t('redeem.redeemButton') }}
+              {{ submitting ? t('redeem.redeeming') : isWelfare && !preparation ? t('welfare.review') : t('redeem.redeemButton') }}
             </button>
           </form>
         </div>
@@ -103,8 +117,8 @@
                 <div class="mt-2 text-sm text-emerald-700 dark:text-emerald-400">
                   <p>{{ redeemResult.message }}</p>
                   <div class="mt-3 space-y-1">
-                    <p v-if="redeemResult.type === 'balance'" class="font-medium">
-                      {{ t('redeem.added') }}: {{ redeemResult.value.toFixed(2) }} coins
+                    <p v-if="(redeemResult.type === 'balance' || redeemResult.type === 'welfare_reward')" class="font-medium">
+                      {{ t('redeem.added') }}: {{ redeemResult.type === 'welfare_reward' ? formatWelfareAmount(redeemResult.value) : redeemResult.value.toFixed(2) }} coins
                     </p>
                     <p v-else-if="redeemResult.type === 'concurrency'" class="font-medium">
                       {{ t('redeem.added') }}: {{ redeemResult.value }}
@@ -312,7 +326,7 @@
                   {{ formatHistoryValue(item) }}
                 </p>
                 <p
-                  v-if="item.type === 'lottery_reward'"
+                  v-if="item.type === 'lottery_reward' || item.type === 'welfare_reward'"
                   class="text-xs text-gray-400 dark:text-dark-500"
                 >
                   {{ t('lottery.rewardCredited') }}
@@ -380,15 +394,20 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
 import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
+import CaptchaChallenge from '@/components/CaptchaChallenge.vue'
+import type { PublicSettings } from '@/types'
+import type { WelfarePreparation, WelfareProof } from '@/api/redeem'
+import { extractI18nErrorMessage, extractApiErrorMessage } from '@/utils/apiError'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
+import { formatWelfareAmount } from '@/utils/welfare'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -399,6 +418,16 @@ const user = computed(() => authStore.user)
 
 const redeemCode = ref('')
 const submitting = ref(false)
+const preparation = ref<WelfarePreparation | null>(null)
+const publicSettings = ref<PublicSettings | null>(null)
+const captchaRef = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
+const captchaToken = ref('')
+const isWelfare = computed(() => /^WF-/i.test(redeemCode.value.trim()))
+const captchaRequired = computed(() => preparation.value?.require_captcha === true)
+const turnstileEnabled = computed(() => publicSettings.value?.turnstile_enabled === true)
+const tencentCaptchaEnabled = computed(() => publicSettings.value?.tencent_captcha_enabled === true)
+const aliyunCaptchaEnabled = computed(() => publicSettings.value?.aliyun_captcha_enabled === true)
+watch(redeemCode, () => { preparation.value = null; captchaToken.value = ''; captchaRef.value?.reset() })
 const redeemResult = ref<{
   message: string
   type: string
@@ -422,7 +451,7 @@ const contactInfo = ref('')
 
 // Helper functions for history display
 const isBalanceType = (type: string) => {
-  return type === 'balance' || type === 'admin_balance' || type === 'lottery_reward'
+  return type === 'balance' || type === 'admin_balance' || type === 'lottery_reward' || type === 'welfare_reward'
 }
 
 const isSubscriptionType = (type: string) => {
@@ -434,7 +463,9 @@ const isAdminAdjustment = (type: string) => {
 }
 
 const getHistoryItemTitle = (item: RedeemHistoryItem) => {
-  if (item.type === 'lottery_reward') {
+  if (item.type === 'welfare_reward') {
+    return t('welfare.reward')
+  } else if (item.type === 'lottery_reward') {
     return item.lottery_round_no ? t('redeem.balanceAddedLottery') : t('lottery.goodStudentReward')
   } else if (item.type === 'balance') {
     return t('redeem.balanceAddedRedeem')
@@ -453,7 +484,7 @@ const getHistoryItemTitle = (item: RedeemHistoryItem) => {
 const formatHistoryValue = (item: RedeemHistoryItem) => {
   if (isBalanceType(item.type)) {
     const sign = item.value >= 0 ? '+' : ''
-    return `${sign}${item.value.toFixed(2)} coins`
+    return `${sign}${item.type === 'welfare_reward' ? formatWelfareAmount(item.value) : item.value.toFixed(2)} coins`
   } else if (isSubscriptionType(item.type)) {
     // 订阅类型显示有效天数和分组名称
     const days = item.validity_days || Math.round(item.value)
@@ -488,6 +519,7 @@ const fetchHistory = async (page = 1) => {
 }
 
 const handleRedeem = async () => {
+  if (submitting.value) return
   if (!redeemCode.value.trim()) {
     appStore.showError(t('redeem.pleaseEnterCode'))
     return
@@ -498,7 +530,25 @@ const handleRedeem = async () => {
   redeemResult.value = null
 
   try {
-    const result = await redeemAPI.redeem(redeemCode.value.trim())
+    let proof: WelfareProof | undefined
+    if (isWelfare.value) {
+      if (!preparation.value) {
+        preparation.value = await redeemAPI.prepareWelfare(redeemCode.value.trim())
+        return
+      }
+      proof = { claim_token: preparation.value.claim_token }
+      if (preparation.value.require_captcha) {
+        if (!publicSettings.value) throw new Error(t('welfare.failed'))
+        if (tencentCaptchaEnabled.value || aliyunCaptchaEnabled.value) {
+          const result = await captchaRef.value?.verifyAction()
+          if (!result) return
+          proof = { ...proof, ...(tencentCaptchaEnabled.value ? { tencent_captcha_ticket: result.token, tencent_captcha_randstr: result.randstr } : { turnstile_token: result.token }) }
+        } else if (turnstileEnabled.value && captchaToken.value) {
+          proof.turnstile_token = captchaToken.value
+        } else { appStore.showError(t('auth.completeVerification')); return }
+      }
+    }
+    const result = proof ? await redeemAPI.redeem(redeemCode.value.trim(), proof) : await redeemAPI.redeem(redeemCode.value.trim())
 
     redeemResult.value = result
 
@@ -528,12 +578,15 @@ const handleRedeem = async () => {
 
     // Show success toast
     appStore.showSuccess(t('redeem.codeRedeemSuccess'))
-  } catch (error: any) {
-    errorMessage.value = error.response?.data?.detail || t('redeem.failedToRedeem')
+  } catch (error) {
+    errorMessage.value = isWelfare.value ? extractI18nErrorMessage(error, t, 'welfare.errors', t('redeem.failedToRedeem')) : extractApiErrorMessage(error, t('redeem.failedToRedeem'))
+    preparation.value = null
 
     appStore.showError(t('redeem.redeemFailed'))
   } finally {
     submitting.value = false
+    captchaToken.value = ''
+    captchaRef.value?.reset()
   }
 }
 
@@ -542,6 +595,7 @@ onMounted(async () => {
   try {
     const settings = await authAPI.getPublicSettings()
     contactInfo.value = settings.contact_info || ''
+    publicSettings.value = settings
   } catch (error) {
     console.error('Failed to load contact info:', error)
   }

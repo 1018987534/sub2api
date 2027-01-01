@@ -217,11 +217,13 @@ func ProvideHandlers(
 	supportChatHandler *SupportChatHandler,
 	feedbackHandler *FeedbackHandler,
 	lotteryHandler *LotteryHandler,
+	welfareHandler *WelfareHandler,
 	qqActivityHandler *QQActivityHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
+	redeemHandler.welfare = welfareHandler
 	return &Handlers{
 		Auth:             authHandler,
 		User:             userHandler,
@@ -250,6 +252,7 @@ func ProvideHandlers(
 		SupportChat:      supportChatHandler,
 		Feedback:         feedbackHandler,
 		Lottery:          lotteryHandler,
+		Welfare:          welfareHandler,
 		QQActivity:       qqActivityHandler,
 	}
 }
@@ -271,6 +274,7 @@ var ProviderSet = wire.NewSet(
 	NewSupportChatHandler,
 	NewFeedbackHandler,
 	NewLotteryHandler,
+	NewWelfareHandler,
 	NewQQActivityHandler,
 	ProvideGatewayHandler,
 	ProvideOpenAIGatewayHandler,

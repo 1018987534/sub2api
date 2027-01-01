@@ -197,6 +197,7 @@
 </template>
 
 <script setup lang="ts">
+import { isUserMenuHidden } from "@/utils/userMenuVisibility"
 import { computed, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -271,26 +272,32 @@ let supportUnreadRequest: Promise<void> | null = null
 let lotteryAvailabilityTimer: ReturnType<typeof setInterval> | undefined
 let lotteryAvailabilityRequest: Promise<void> | null = null
 let lotteryRequestGeneration = 0
+let supportRequestGeneration = 0
+const hiddenUserMenus = computed(() => appStore.cachedPublicSettings?.hidden_user_menu_items ?? [])
+const supportPollingEnabled = computed(() => isAdmin.value || !isUserMenuHidden("/support", hiddenUserMenus.value))
+const lotteryPollingEnabled = computed(() => !authStore.isSimpleMode && !isUserMenuHidden("/lottery", hiddenUserMenus.value))
 let sidebarPollingActive = false
 
 const homePath = computed(() => (isAdmin.value ? '/admin/dashboard' : '/dashboard'))
 
 async function refreshSupportUnread() {
-  if (!sidebarPollingActive) return
+  if (!sidebarPollingActive || !supportPollingEnabled.value) return
   if (!authStore.isAuthenticated) {
     supportUnreadCount.value = 0
     return
   }
   if (supportUnreadRequest) return supportUnreadRequest
+  const generation = supportRequestGeneration
   supportUnreadRequest = (async () => {
     try {
-      supportUnreadCount.value = isAdmin.value
+      const count = isAdmin.value
         ? await supportChatAPI.adminUnreadCount()
         : await supportChatAPI.unreadCount()
+      if (sidebarPollingActive && supportPollingEnabled.value && generation === supportRequestGeneration) supportUnreadCount.value = count
     } catch {
       // A sidebar badge must not interrupt navigation when support is unavailable.
     } finally {
-      supportUnreadRequest = null
+      if (generation === supportRequestGeneration) supportUnreadRequest = null
     }
   })()
   return supportUnreadRequest
@@ -306,7 +313,7 @@ function handleSupportChatRead() {
 }
 
 async function refreshLotteryAvailability() {
-  if (!sidebarPollingActive) return
+  if (!sidebarPollingActive || !lotteryPollingEnabled.value) return
   if (!authStore.isAuthenticated || !authStore.user?.id) {
     lotteryAvailable.value = false
     lotteryWon.value = false
@@ -354,12 +361,16 @@ function handleLotteryAvailabilityChanged() {
 }
 
 watch(
-  [isAdmin, () => authStore.isAuthenticated, () => authStore.user?.id],
+  [isAdmin, () => authStore.isAuthenticated, () => authStore.user?.id, supportPollingEnabled, lotteryPollingEnabled],
   () => {
+    supportRequestGeneration++
+    supportUnreadRequest = null
+    supportUnreadCount.value = 0
     lotteryRequestGeneration++
     lotteryAvailabilityRequest = null
     lotteryWon.value = false
     lotteryAvailable.value = false
+    syncSidebarPollingTimers()
     void refreshSupportUnread()
     void refreshLotteryAvailability()
   },
@@ -921,7 +932,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
       iconSvg: item.icon_svg,
     })),
   )
-  return items
+  return items.filter(item => !isUserMenuHidden(item.path, hiddenUserMenus.value))
 }
 
 // finalizeNav 合并三重过滤：featureFlag 过滤 + simple 模式过滤。
@@ -996,6 +1007,7 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: ShieldIcon },
       ],
     },
+    { path: '/admin/welfare', label: t('welfare.title'), icon: GiftIcon },
     { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: TicketIcon, hideInSimpleMode: true },
     { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: GiftIcon, hideInSimpleMode: true },
     {
@@ -1166,23 +1178,34 @@ function persistSidebarScrollPosition() {
   appStore.sidebarScrollTop = lastKnownSidebarScrollTop.value
 }
 
+function syncSidebarPollingTimers() {
+  if (supportUnreadTimer) clearInterval(supportUnreadTimer)
+  if (lotteryAvailabilityTimer) clearInterval(lotteryAvailabilityTimer)
+  supportUnreadTimer = undefined
+  lotteryAvailabilityTimer = undefined
+  if (!sidebarPollingActive) return
+  if (supportPollingEnabled.value) supportUnreadTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshSupportUnread()
+  }, 15000)
+  if (lotteryPollingEnabled.value) lotteryAvailabilityTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshLotteryAvailability()
+  }, 15000)
+}
+
 function startSidebarPolling() {
   if (sidebarPollingActive) return
   sidebarPollingActive = true
   void refreshSupportUnread()
-  supportUnreadTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') void refreshSupportUnread()
-  }, 15000)
   void refreshLotteryAvailability()
-  lotteryAvailabilityTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') void refreshLotteryAvailability()
-  }, 15000)
+  syncSidebarPollingTimers()
   window.addEventListener('support-chat-read', handleSupportChatRead)
   window.addEventListener('lottery-availability-changed', handleLotteryAvailabilityChanged)
 }
 
 function stopSidebarPolling() {
   sidebarPollingActive = false
+  supportRequestGeneration++
+  supportUnreadRequest = null
   lotteryRequestGeneration++
   lotteryAvailabilityRequest = null
   if (supportUnreadTimer) clearInterval(supportUnreadTimer)

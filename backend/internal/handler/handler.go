@@ -75,6 +75,7 @@ type Handlers struct {
 	SupportChat      *SupportChatHandler
 	Feedback         *FeedbackHandler
 	Lottery          *LotteryHandler
+	Welfare          *WelfareHandler
 	QQActivity       *QQActivityHandler
 }
 
