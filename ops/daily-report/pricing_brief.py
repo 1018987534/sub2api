@@ -275,6 +275,7 @@ def build(current, bills, proof, components, errors, metering=(), watch=None):
     for row in ranked:
         row['causes'] = dict(row['causes'])
     report = {'version': 2, 'window': {k: current[k] for k in ('date', 'start', 'end')},
+        'detection_scope': current.get('detection_scope', {}),
         'general_price_watch': (watch or {}).get('general_price_watch', {'status': 'not_recorded', 'alerts': [], 'unverified': []}),
         'expected_pricing_differences': [r for r in output if r.get('policy')],
         'pricing_policy_authority': policies['authority'],
@@ -342,6 +343,13 @@ def plaza_html(catalogue):
 
 def catalogue_html(catalogue):
     body = ''
+    if catalogue.get('pricing_evidence') == 'actual_bills_only':
+        rows = catalogue.get('catalogue_results', [])
+        body += '<p>本项只盘点当前可路由账号的型号目录；核价只使用真实业务账单，不为补价发起收费探测。未调用型号、未触发缓存和停用账号不列为价格异常。</p>'
+        body += '<p>保留' + str(len(rows)) + '个账号/供应商分组/型号目录组合；其中有历史实际账单证据' + str(sum(bool(r.get('historical_billed') or r.get('bill')) for r in rows)) + '个。目录并不证明当期已调用，当前报告的真实账单核价见“模型基础单价检测”和“基础费用核对”。</p>'
+        if catalogue.get('directory_gaps'):
+            body += '<p>只读目录读取仍有' + str(len(catalogue['directory_gaps'])) + '项具体缺口，不作为价格待核，也不绕过权限。</p>'
+        return body + '<p><a href="model-catalogue.csv">当前范围目录附件</a></p>'
     if catalogue['status'] != 'checked':
         body += '<p>广场读取未完成；目录与已取得的实测结果仍独立列出，不因另一任务受阻而省略。不能认定型号均已核实。</p>'
     results = catalogue.get('catalogue_results', [])

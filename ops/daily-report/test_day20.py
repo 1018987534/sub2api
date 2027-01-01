@@ -42,8 +42,8 @@ def snapshot(rows=None, errors=None):
             "start": "2026-12-10T00:00:00+08:00", "end": "2026-12-10T20:00:00+08:00",
             "collected_at": "2026-12-10T20:00:02+08:00", "core_errors_version": 2, "model_evidence_version": 1,
             "coverage": {"sql_read_only": "on"}, "db_snapshot": [{"usage_count": len(rows), "error_count": len(errors)}],
-            "usage": rows, "errors": errors, "groups": [{"id": 61, "name": "生图专用"}, {"id": 74, "name": "Gemini"}],
-            "accounts": [{"id": 5, "type": "apikey", "supplier_id": "1", "base_origin": "https://billing.example"}],
+            "usage": rows, "errors": errors, "groups": [{"id": 61, "name": "生图专用", "status": "active"}, {"id": 74, "name": "Gemini", "status": "active"}],
+            "accounts": [{"id": 5, "type": "apikey", "status": "active", "schedulable": True, "group_ids": [61], "supplier_id": "1", "base_origin": "https://billing.example"}],
             "suppliers": [{"id": 1, "name": "哈基米", "base_url": "https://billing.example"}]}
 
 

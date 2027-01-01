@@ -52,6 +52,8 @@ def origin(value):
 
 def provider_inventory(data, config=None):
     config = config or {}
+    if config.get('account_scope') == 'enabled_customer_routable':
+        data = audit_scope.view(data, config)
     allowed = set(map(str, config.get("active_supplier_ids", [])))
     excluded = set(config.get("excluded_origins", []))
     suppliers = {str(s["id"]): s for s in data.get("suppliers", [])}
@@ -98,6 +100,8 @@ def provider_inventory(data, config=None):
                            "origin": url, "registered_supplier_id": sid,
                            "gateway_supplier_id": result[url]["supplier_id"]})
         result[url]["local_account_ids"].append(a["id"])
+    if config.get('account_scope') == 'enabled_customer_routable':
+        result = {k: v for k, v in result.items() if v['local_account_ids']}
     return sorted(result.values(), key=lambda p: p["origin"]), issues
 
 
@@ -877,6 +881,23 @@ def execute(args):
             business_result = daily.execute(SimpleNamespace(date=day, refresh=False, input=None,
                 output_root=str(project / "验证产物/Sub2API-每日调度与扣费报告"), skills_root=str(skills), ssh=args.ssh))
             business = business_result["report"]
+        if config.get('account_scope') == 'enabled_customer_routable':
+            scope_input = getattr(args, 'account_scope_input', None)
+            if scope_input:
+                metadata = daily.load(scope_input)
+            elif args.local_input:
+                metadata = None
+                if any('group_ids' not in a for a in current.get('accounts', [])):
+                    raise ValueError('Offline replay needs --account-scope-input; never infer current routing from old bills')
+            else:
+                stage = subprocess.run(['node', str(HERE / 'account_scope.mjs')],
+                    capture_output=True, text=True, timeout=180, env={**os.environ, 'CODEX_SKILLS_ROOT': str(skills)})
+                if stage.returncode:
+                    raise RuntimeError('Current account scope read failed; ' + stage.stderr.strip()[:300])
+                metadata = json.loads(stage.stdout)
+            if metadata is not None:
+                current = audit_scope.apply_account_metadata(current, metadata)
+            current = audit_scope.view(current, config)
         providers, issues = provider_inventory(current, config)
         start, end = current["start"], current["end"]
         window_suffix = "-00-20" if window["hours"] == 20 else ""
@@ -945,6 +966,11 @@ def execute(args):
             fetch=(lambda:daily.collect_remote(SimpleNamespace(ssh=args.ssh),skills,day,
                 audit_only=True,cutoff_hour=window['hours'],audit_prices_only=True)) if not args.local_input else None)
         proof=daily.load(price_output/'followthrough-evidence.json')
+        if config.get('account_scope') == 'enabled_customer_routable':
+            selected_bills = audit_scope.bills_view(updated_bills or bills, current, proof)
+            updated_bills = selected_bills
+            result = reconcile([current], selected_bills, config)
+            result['followthrough'] = followthrough
         followthrough['metering_risks']=metering.build(current,updated_bills or bills,proof)
         result['conclusions']=billing_conclusions(result)
         atomic_json(price_output/'metering-risks.json',{'version':1,'window':window,'risks':followthrough['metering_risks']})
@@ -967,6 +993,8 @@ def execute(args):
         elif not args.bills_input and config.get('model_watch',{}).get('enabled'):
             watch_request={'providers':(updated_bills or bills)['providers'],'identity':proof['identity'],
                 'window':proof['window'],'skills':str(skills),'output':str(price_output/'model-watch.json'),
+                'actual_bills_only': config.get('pricing_evidence') == 'actual_bills_only',
+                'scope_account_ids': [a['id'] for a in current.get('accounts', [])],
                 'max_requests':config['model_watch'].get('max_requests_per_day',20)}
             stage=subprocess.run(['node',str(HERE/'model_watch.mjs'),'--execute'],input=daily.dump(watch_request),
                 text=True,capture_output=True,timeout=1800)
@@ -976,7 +1004,11 @@ def execute(args):
                 watch.setdefault('gaps',[]).append({'supplier':'目录检查','reason':'MODEL_WATCH_EXIT_'+str(stage.returncode)})
                 watch['status']='incomplete'
                 atomic_json(price_output/'model-watch.json',watch)
-        watch = audit_scope.watch_view(watch, active_origins)
+        watch = audit_scope.watch_view(watch, active_origins,
+            {a['id'] for a in current.get('accounts', [])} if config.get('account_scope') == 'enabled_customer_routable' else None,
+            {g['id'] for g in current.get('groups', [])} if config.get('account_scope') == 'enabled_customer_routable' else None)
+        if config.get('pricing_evidence') == 'actual_bills_only':
+            watch = audit_scope.bill_only_watch(watch)
         atomic_json(price_output/'model-watch.json',watch)
         watch = autofill_plaza(diagnostic, watch, price_output, skills,
             enabled=config.get('model_watch', {}).get('plaza_autofill', False), offline=bool(args.bills_input))
@@ -986,6 +1018,7 @@ def execute(args):
         proof['output_quality']=brief.output_quality.managed_by_system(current)
         atomic_json(price_output/'followthrough-evidence.json',proof)
         pricing_brief=brief.build(diagnostic,updated_bills or bills,proof,components,errors,followthrough['metering_risks'],watch)
+        pricing_brief['detection_scope'] = current.get('detection_scope', {})
         preference_path = price_output / 'general-preference-review.json'
         if watch.get('general_preference_inventory'):
             preference = general_preference.build(watch['general_preference_inventory'], diagnostic,
@@ -1077,6 +1110,7 @@ def main():
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--local-input", help="Use a sanitized complete single-day snapshot")
     parser.add_argument("--bills-input", help="Use a sanitized exact-window supplier bill snapshot")
+    parser.add_argument('--account-scope-input', help='Verified current production account/group metadata for offline replay')
     parser.add_argument("--skip-business", action="store_true", help="Only reconcile upstream; business report is separate")
     parser.add_argument("--retry-unverified", action="store_true", help="Reuse completed exact-window bills and retry only failed supplier accounts")
     parser.add_argument("--followthrough-input", help="Replay sanitized complete followthrough evidence without external reads")

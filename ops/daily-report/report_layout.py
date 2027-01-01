@@ -53,9 +53,13 @@ def task_states(report, review):
     pending = (cat.get('directory_gaps') or counts.get('pending_or_unverified_models') or not catalogue_rows or
                not verified or any(r.get('status') not in ('verified', 'historical_billed') for r in catalogue_rows) or
                any(q.get('unknown_components') for r in cat.get('new_models', []) for q in r.get('comparisons', [])))
-    results.append(state(f'{verified}个目录组合已精确验账，仅覆盖实际触发费项。' if verified else '',
-                         f'{len(bad_probes)}个队列组合调用失败或有报价差异。' if bad_probes else '',
-                         '仍有目录、协议、预算、账单或未触发费项待验。' if pending else ''))
+    if cat.get('pricing_evidence') == 'actual_bills_only':
+        results.append(state(f'已只读盘点{len(catalogue_rows)}个当前范围目录组合，不发补价探测。' if catalogue_rows else '', '',
+                             '当前可路由账号的目录仍有读取缺口。' if cat.get('directory_gaps') or not catalogue_rows else ''))
+    else:
+        results.append(state(f'{verified}个目录组合已精确验账，仅覆盖实际触发费项。' if verified else '',
+                             f'{len(bad_probes)}个队列组合调用失败或有报价差异。' if bad_probes else '',
+                             '仍有目录、协议、预算、账单或未触发费项待验。' if pending else ''))
     missing = counts.get('missing_models', 0)
     fill = cat.get('autofill') or {}
     display = fill.get('display_outcomes') or {}
@@ -120,6 +124,8 @@ def price_html(report):
     import pricing_brief as b
     rows = report.get('price_differences', [])
     body = '<p>单价顺序：输入 / 输出 / 缓存读 / 缓存写，每百万Token；“—”表示未观测，不代表免费。不乘倍率。</p>'
+    if report.get('detection_scope'):
+        body += '<p>核价依据仅为真实账单：各费项基础费用 ÷ 对应用量 × 1,000,000；先核对账号与Key归属，再对照同型号、同计量记录。当前报价、公开价目和模型目录不替代实扣。没产生账单或没触发的费项不猜价、不列缺价异常。</p>'
     body += '<p>' + b.totals_text(rows) + '</p>' + gap_html(report)
     if rows:
         body += b.table(['供应商', '模型 / 本站分组', '上游单价', '本站单价', '差异本站条数 / 上游对照条数', '差别原因'], [
@@ -209,6 +215,10 @@ def render(report):
     period = '—'.join(b.beijing_time(report['window'][k]) for k in ('start', 'end'))
     body = '<header class="masthead"><h1>' + b.REPORT_TITLE + '</h1><p>' + escape(period) + '（北京时间，截止不含）</p></header><main class="report-content">'
     body += '<div id="overview"><h2>检测总览</h2><p>一个每日20点任务，一份报告；按实际任务固定目录。正常只限已核实范围，异常、数值差异和证据不足分开，混合状态不算全部正常。</p>'
+    scope = report.get('detection_scope') or {}
+    if scope:
+        body += '<p><strong>当前检测范围：</strong>启用、允许调度且绑定启用分组的账号，共' + str(len(scope.get('eligible_accounts', []))) + '个；原' + str(scope.get('accounts_before', 0)) + '个报告账号中，其余停用、关闭调度或无启用分组的账号不参与检测，也不列待核。状态核对时间：' + escape(b.beijing_time(scope.get('observed_at'))) + '（北京时间）。</p>'
+        body += '<p>本报告仍使用上述固定窗口的真实业务账单，不把状态补读时间当成新的账单日期；未调用不等于异常，不为补价发付费请求。</p>'
     body += '<table><thead><tr><th>任务目录</th><th>结论</th><th>结果与限制</th></tr></thead><tbody>'
     for n, ((key, title), result) in enumerate(zip(b.TASKS, results), 1):
         body += '<tr><td><a href="#' + key + '">' + str(n) + '. ' + title + '</a></td><td>' + escape(result['status']) + '</td><td>' + escape(' '.join(filter(None, (result['abnormal'], result['pending'], result['normal'])))) + '</td></tr>'

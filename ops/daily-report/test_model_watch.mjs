@@ -192,3 +192,15 @@ test('delayed exact bill is rechecked read-only without repeating paid request',
 test('unexpected JSON scalar is not successful output',()=>{
  for(const kind of ['chat','responses','messages','gemini','images'])for(const value of [null,[],1,'OK'])assert.equal(parseResult(value,kind).valid,false);
 });
+
+test('actual-bills-only mode lists eligible directories but dispatches no paid price probes',async()=>{
+ const f=setup();try{f.input.actual_bills_only=true;f.input.scope_account_ids=[9];const r=await run(f.input,f.options);
+  assert.equal(f.calls(),0);assert.equal(r.executed_requests,0);assert.equal(r.pricing_evidence,'actual_bills_only');
+  assert.ok(r.catalogue_results.every(x=>!x.comparisons&&!x.local_quotes));
+ }finally{f.cleanup();}
+});
+test('current directory account bindings override stale checkpoint membership',()=>{
+ const id=catalogueID('https://fixture.invalid',1,'m');
+ const rows=catalogueResults([{origin:'https://fixture.invalid',group_id:1,local_accounts:[9],models:[{id:'m'}]}],[],{[id]:{id,local_accounts:[99]}});
+ assert.deepEqual(rows[0].local_accounts,[9]);
+});

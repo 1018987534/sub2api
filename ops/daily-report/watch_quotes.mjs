@@ -91,19 +91,25 @@ export function generalPreferenceInventory(groups,channels,getBase,identify=()=>
  return {version:1,checked_at:new Date().toISOString(),status:gaps.length?'collected_with_gaps':'collected',
   groups_count:groups.length,channels_count:channels.length,cards,gaps};
 }
-export async function context(vault,call=http){
+export async function context(vault,call=http,{accountIds=null}={}){
  const origin='https://xiaohondou.com';let secret;
  await vault.withVault(async json=>{const item=json('Read exact production administrator API credential',['get','item','a65d87d9-7377-4924-8412-6f7ac9cc1e2a']);
   if(item.name!=='小红豆 · 正式站管理 API'||item.login?.username!=='admin-api-key'||!item.login?.uris?.some(u=>new URL(u.uri).origin===origin))throw new SafeError('LOCAL_ADMIN_IDENTITY_MISMATCH');secret=item.login.password;
  },{scope:{kind:'login',origin}});
  const headers={'x-api-key':secret},read=p=>unwrap(call(origin,'/api/v1/admin'+p,{headers}));
- const groups=read('/groups/all');if(!Array.isArray(groups))throw new SafeError('LOCAL_GROUP_SCHEMA');
- const cs=read('/channels?page=1&page_size=100');const channels=Array.isArray(cs)?cs:cs.items;
+ let groups=read('/groups/all');if(!Array.isArray(groups))throw new SafeError('LOCAL_GROUP_SCHEMA');
+ const cs=read('/channels?page=1&page_size=100');let channels=Array.isArray(cs)?cs:cs.items;
  if(!Array.isArray(channels)||(!Array.isArray(cs)&&channels.length<cs.total))throw new SafeError('LOCAL_CHANNEL_PAGE_INCOMPLETE');
  const accounts=[];for(let page=1;page<=100;page++){
   const d=read('/accounts?page='+page+'&page_size=100');if(!Array.isArray(d.items))throw new SafeError('LOCAL_ACCOUNT_SCHEMA');
   accounts.push(...d.items.map(a=>({id:a.id,group_ids:a.group_ids??a.groups?.map(g=>g.id)??[]})));
   if(accounts.length>=d.total)break;if(!d.items.length||page===100)throw new SafeError('LOCAL_ACCOUNT_PAGE_INCOMPLETE');
+ }
+ if(accountIds!==null){
+  const allowed=new Set(accountIds),groupIds=new Set(accounts.filter(a=>allowed.has(a.id)).flatMap(a=>a.group_ids));
+  groups=groups.filter(g=>groupIds.has(g.id)&&g.status==='active');
+  const selected=new Set(groups.map(g=>g.id));
+  channels=channels.filter(c=>(c.group_ids??[]).some(id=>selected.has(id))).map(c=>({...c,group_ids:c.group_ids.filter(id=>selected.has(id))}));
  }
  const cache=new Map(),catalogues=new Map();
  const getBase=model=>{if(!cache.has(model))cache.set(model,read('/channels/model-pricing?model='+encodeURIComponent(model)));return cache.get(model);};
@@ -217,8 +223,8 @@ export function compareQuotes(row){
   return {...q,differences:requested.differences,unknown_components:requested.unknown,comparison_status:requested.differences.length?'different':q.status!=='quoted'||!row.measured_rates?'unverified':requested.unknown.length?'partially_equal':'equal'};
  });
 }
-export async function attachQuotes(out,vault,call=http){
- let local;try{local=await context(vault,call);}catch(e){out.gaps.push({supplier:'本站',reason:safe(e)});out.general_price_watch={checked_at:new Date().toISOString(),status:'unavailable',reason:safe(e),alerts:[],unverified:[]};return null;}
+export async function attachQuotes(out,vault,call=http,options={}){
+ let local;try{local=await context(vault,call,options);}catch(e){out.gaps.push({supplier:'本站',reason:safe(e)});out.general_price_watch={checked_at:new Date().toISOString(),status:'unavailable',reason:safe(e),alerts:[],unverified:[]};return null;}
  out.general_price_watch=local.generalWatch();
  out.general_preference_inventory=local.preferenceInventory();
  return row=>{try{

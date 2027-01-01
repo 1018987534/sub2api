@@ -1,6 +1,8 @@
 {
   "version": 1,
   "timezone": "Asia/Shanghai",
+  "account_scope": "enabled_customer_routable",
+  "pricing_evidence": "actual_bills_only",
   "active_supplier_ids": [1, 3, 6, 7, 11],
   "excluded_origins": ["https://aishenji.top", "https://aishenji.ai", "https://www.xiaobaishu.org", "https://tntapi.com"],
   "expected_suppliers": ["哈基米biu", "小白 API", "聪明 AI", "黄桃", "CCCX 中转站", "Qiao"],

@@ -32,7 +32,7 @@ export function catalogueResults(directories,probes=[],previous={},known=new Set
  const pending=new Map(probes.map(r=>[r.id,r]));
  return plannedModels(directories,new Set()).map(row=>{
   const saved=pending.get(row.id)??previous[row.id];
-  return saved?{...row,...saved,historical_billed:known.has(row.id)}:
+  return saved?{...row,...saved,local_accounts:row.local_accounts,local_groups:row.local_groups,historical_billed:known.has(row.id)}:
    {...row,status:known.has(row.id)?'historical_billed':'pending',historical_billed:known.has(row.id),
     novelty:known.has(row.id)?'previously_observed_billed':'unverified'};
  });
@@ -79,12 +79,15 @@ export async function run(input,{vault,execute=false,call=http,store=new Session
  const statePath=join(stateRoot,'verified-probes.json');
  const previous=existsSync(statePath)?JSON.parse(readFileSync(statePath)):{};
  const out={version:1,observed_at:new Date().toISOString(),historical_window:input.window,plaza:{},directories:[],probes:[],gaps:[],limits:{max_requests:Math.min(input.max_requests??20,20),max_output_tokens:128,observed_cost_stop_per_supplier:'0.05',note:'事后停止线，不是供应商硬支出上限；超时或结果未知不重发。'}};
- const checkpoint=()=>{out.catalogue_results=catalogueResults(out.directories,out.probes,previous,new Set(previous.__known_billed??[]));save(input.output,out);};
+ const checkpoint=()=>{out.catalogue_results=catalogueResults(out.directories,out.probes,previous,new Set(previous.__known_billed??[]));
+  if(input.actual_bills_only)for(const row of [...out.probes,...out.catalogue_results])for(const key of ['local_quotes','model_quotes','comparisons','effective_quotes','effective_billing_model'])delete row[key];
+  save(input.output,out);};
  try{
   try{out.plaza={status:'collected',observed_at:new Date().toISOString(),url:'https://xiaohondou.com/api/v1/custom-model-plaza',models:unwrap(call('https://xiaohondou.com','/api/v1/custom-model-plaza'))};}
   catch(e){out.plaza={status:'unverified',reason:safeReason(e)};}checkpoint();
   const scopes=new Map();
   for(const own of input.identity??[])for(const up of own.upstream??[]){
+   if(input.scope_account_ids&&!input.scope_account_ids.includes(own.account_id))continue;
    if(!['exact_origin_key','registered_gateway_key'].includes(own.match))continue;
    const k=JSON.stringify([up.origin,up.account_ref,up.key_id]);
    const entry=scopes.get(k)??{...up,local_accounts:[]};entry.local_accounts.push(own.account_id);scopes.set(k,entry);
@@ -122,9 +125,17 @@ export async function run(input,{vault,execute=false,call=http,store=new Session
   const known=new Set([...(previous.__known_billed??[]),...knownModels(input.providers)]);
   previous.__known_billed=[...known];
   const seen=previous.__catalogue_seen??{},bootstrapped=Boolean(previous.__catalogue_seen);
-  out.probes=plannedModels(out.directories,known).map(p=>{const first=seen[p.id]??out.observed_at;return previous[p.id]?{...p,...previous[p.id],reused:true}:{...p,first_seen:first,novelty:seen[p.id]?'unverified_backlog':bootstrapped?'new_since_previous_catalogue':'initial_inventory_unverified'};});
+  out.probes=plannedModels(out.directories,known).map(p=>{const first=seen[p.id]??out.observed_at;return previous[p.id]?{...p,...previous[p.id],local_accounts:p.local_accounts,local_groups:p.local_groups,reused:true}:{...p,first_seen:first,novelty:seen[p.id]?'unverified_backlog':bootstrapped?'new_since_previous_catalogue':'initial_inventory_unverified'};});
   for(const d of out.directories)for(const m of d.models)seen[identity(d.origin,d.group_id,m.id)]??=out.observed_at;
   previous.__catalogue_seen=seen;save(statePath,previous);checkpoint();
+  if(input.actual_bills_only){
+   // Configuration governance is separate from bill-derived unit-price checking.
+   // Do not invoke the returned quote attacher or issue any paid model probe.
+   await attachQuotes(out,vault,call,{accountIds:input.scope_account_ids??input.identity?.map(a=>a.account_id)??[]});
+   out.pricing_evidence='actual_bills_only';out.executed_requests=0;
+   out.status=out.gaps.length?'discovered_with_gaps':'discovered';
+   out.finished_at=new Date().toISOString();checkpoint();return out;
+  }
   if(!execute){out.status='discovered';checkpoint();return out;}
   const quote=await attachQuotes(out,vault,call);
   const shown=new Set((out.plaza.models??[]).map(m=>m.id));
