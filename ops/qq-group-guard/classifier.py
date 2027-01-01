@@ -20,7 +20,8 @@ AD_COMPONENT = re.compile(PROMOTION.pattern + r'|优惠券|折扣|限时特价|�
 SEXUAL_TEXT = re.compile(r'成人视频|色情|裸聊|约炮|福利姬|卖淫|援交|黄片|性交|做爱|口交|肛交|阴茎|阴道|自慰|porn|nudes|sex video', re.I)
 QUESTION = re.compile(r'请问|怎么|为什么|如何|是否|能否|吗[？?]?\s*$')
 FAST_OFFER = re.compile(r'(?:低价|特价|优惠|长期供应|全网最低).{0,8}(?:代充|代开|出售|售卖|出号|卖号|货源|批发)|(?:出售|售卖|出号|卖号|招代理|招募代理|货源批发)')
-FAST_CALL = re.compile(r'加我|联系我|私聊我|下单|扫码.{0,6}购买|扫码.{0,6}领取|进群|进频道')
+FAST_RESALE_OFFER = re.compile(r'(?:闲置|二手|转让|转卖).{1,64}(?:有需要|需要的|有意(?:向)?的?|想要的|感兴趣的?|有兴趣的?)')
+FAST_CALL = re.compile(r'加我|联系我|私聊我|下单|扫码.{0,6}购买|扫码.{0,6}领取|进群|进频道|(?:加|添加)(?:微信|vx|wx|qq)?[:：][a-z0-9][a-z0-9_-]{4,31}(?![a-z0-9_-])')
 FAST_CAMPAIGN = re.compile(r'限时特价|新客优惠券|优惠券.{0,6}领取|限量秒杀|买一送一|扫码下单购买')
 FAST_ADULT_OFFER = re.compile(r'(?:提供|出售|售卖).{0,8}(?:裸聊|成人视频|色情服务)|(?:裸聊|成人视频).{0,8}(?:服务|下单|加我|联系我)')
 NAME_EARN = re.compile(r'(?:0|零|无)(?:投[资資]|成本|门槛).{0,16}(?:日[结結]|兼职|兼職|返佣|赚钱|带单)|(?:日[结結]|兼职|兼職).{0,16}(?:0|零|无)(?:投[资資]|成本|门槛)')
@@ -67,13 +68,15 @@ def _quick_content_decision(media):
         if QUESTION.search(text) or re.search(r'不要|拒绝|禁止|不提供|不出售|不支持|不卖', text):
             continue
         adult = FAST_ADULT_OFFER.search(text)
-        offer, call = FAST_OFFER.search(text), FAST_CALL.search(text)
+        offer, resale = FAST_OFFER.search(text), FAST_RESALE_OFFER.search(text)
+        call = FAST_CALL.search(text)
         campaign = FAST_CAMPAIGN.search(text)
-        sale = bool(offer and (call or CONTACT.search(text) or PRICE.search(text)))
+        sale = bool((offer and (call or CONTACT.search(text) or PRICE.search(text)))
+                    or (resale and call))
         promotion = bool(campaign and (call or re.search(r'本店|新客|限量领取|免费试用|买一送一', text)))
         if not (adult or sale or promotion):
             continue
-        evidence = [match.group(0) for match in (adult, offer, call, campaign) if match]
+        evidence = [match.group(0) for match in (adult, offer or resale, call, campaign) if match]
         return {'verdict': 'ad', 'intent': 'adult' if adult else 'sale',
                 'reason': 'clear_sexual_offer_rule' if adult else 'clear_promotion_rule',
                 'evidence': list(dict.fromkeys(evidence))[:3],

@@ -134,12 +134,27 @@ class Cleanup:
         if (event.get('post_type') != 'notice' or event.get('notice_type') != 'group_recall'
                 or event.get('group_id') != self.group or not event.get('user_id')):
             return
+        try:
+            user, message = int(event['user_id']), int(event['message_id'])
+            when = int(event.get('time', self.now()))
+        except (KeyError, TypeError, ValueError):
+            return
+        if user <= 0 or user == self.self_id or message == 0 or when <= 0:
+            return
         with self.lock, self.db:
+            # Another administrator can recall the text before our decision.
+            # Retain that receipt even without a local claim, so subsequent
+            # punishment and picture cleanup never resend the same delete.
+            # A recall alone does not confirm a violation or schedule a ban.
+            self.db.execute("""INSERT OR IGNORE INTO recalls
+                (group_id,message_id,user_id,state,created_at,detail)
+                VALUES(?,?,?,'applied',?,'server_recall_notice')""",
+                (self.group, str(message), user, when))
             # A matching server event can resolve an uncertain write without
             # resending it. An unrelated recall cannot change our audit row.
             self.db.execute("""UPDATE recalls SET state='applied',detail='server_recall_notice'
                 WHERE group_id=? AND message_id=? AND user_id=?""",
-                (self.group, str(event.get('message_id')), int(event['user_id'])))
+                (self.group, str(message), user))
 
     def recall(self, event):
         if not self.valid(event):

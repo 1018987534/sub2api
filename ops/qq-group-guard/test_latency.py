@@ -19,6 +19,31 @@ ADVERTISEMENT = '长期低价代充，20元包月，加我微信spam123下单 ht
 
 
 class FastEvidenceTests(unittest.TestCase):
+    def test_explicit_resale_and_contact_skip_model(self):
+        for source in ('text', 'ocr'):
+            for text in ('闲置几台电脑，打印机，平板，有需要的加：seller_123',
+                         '二手手机转让，有意的添加：seller_234',
+                         '闲置显示器，想要的私聊我。',
+                         '转让几台设备，有兴趣的联系我'):
+                with self.subTest(source=source, text=text):
+                    detector = Detector({})
+                    detector._evaluate_one = Mock(side_effect=AssertionError('model must not run'))
+                    decision = detector.evaluate({source: text})
+                    self.assertEqual('ad', decision['verdict'])
+                    self.assertEqual(0, decision['model_duration_ms'])
+                    detector._evaluate_one.assert_not_called()
+
+    def test_idle_devices_and_resale_questions_are_not_fast_ads(self):
+        for text in ('我有几台闲置电脑，留着备用。',
+                     '请问有人转让闲置平板吗？',
+                     '电脑闲置，需要的话我拿来跑模型。',
+                     '闲置几台电脑，有需要的加速运行本地模型。',
+                     '二手电脑有需要优化的地方，微信和模型同时运行会卡。',
+                     '闲置电脑有需要更换的硬盘，预算20元。',
+                     '不要发闲置电脑，有需要的加：seller_123这种广告。'):
+            with self.subTest(text=text):
+                self.assertIsNone(quick_decision({'text': text}))
+
     def test_explicit_text_ocr_and_quoted_ads_skip_model(self):
         for source in ('text', 'ocr'):
             for text in (ADVERTISEMENT, '举报：有人发“' + ADVERTISEMENT + '”请管理员处理。',

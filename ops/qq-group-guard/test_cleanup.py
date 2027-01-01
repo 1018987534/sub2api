@@ -146,6 +146,49 @@ class CleanupTests(unittest.TestCase):
         self.flush()
         self.assertEqual([13], self.qq.deleted)
 
+    def test_resale_cleans_prior_picture_after_other_admin_recalls_text(self):
+        service = self.service()
+        image = self.message(11, when=9997)
+        image['message'] = [{'type': 'image', 'data': {}}]
+        text = self.message(12, when=9999)
+        text['message'] = [{'type': 'text', 'data': {
+            'text': '闲置几台电脑，打印机，平板，有需要的加：seller_123'}}]
+        notice = {'post_type': 'notice', 'notice_type': 'group_recall',
+                  'group_id': 123, 'message_id': 12, 'user_id': 7,
+                  'operator_id': 88, 'time': 10000}
+        with patch('service.time.time', return_value=self.now[0]):
+            service.ingest(image)
+            service.ingest(text)
+            service.ingest(notice)
+            self.assertIsNone(self.store.member(123, 7))
+            self.assertIsNone(self.cleanup.job(7))
+            self.assertIsNone(service.process_event(image, defer=True))
+            self.assertEqual('applied', service.process_event(text))
+        self.flush()
+        self.assertEqual([11], self.qq.deleted)
+        self.assertEqual(1, len(self.qq.bans))
+        self.assertEqual(1, self.store.member(123, 7)['permanent'])
+        self.assertEqual('applied', self.store.recall_state(image))
+        self.assertEqual('applied', self.store.recall_state(text))
+        service.detector.evaluate.assert_not_called()
+
+    def test_external_recall_notice_is_durable_without_triggering_punishment(self):
+        event = self.message(11)
+        notice = {'post_type': 'notice', 'notice_type': 'group_recall',
+                  'group_id': 123, 'message_id': 11, 'user_id': 7, 'time': 10000}
+        for change in ({'group_id': 321}, {'message_id': None}, {'message_id': 0},
+                       {'user_id': -1}, {'time': 'invalid'}):
+            self.cleanup.notice({**notice, **change})
+        self.assertIsNone(self.store.recall_state(event))
+        self.cleanup.notice(notice)
+        self.cleanup.notice(notice)
+        self.restart()
+        self.assertEqual('applied', self.store.recall_state(event))
+        self.assertIsNone(self.store.member(123, 7))
+        self.assertIsNone(self.cleanup.job(7))
+        self.assertFalse(self.qq.deleted)
+        self.assertFalse(self.qq.bans)
+
     def test_old_confirmed_action_seeds_once_without_another_ban(self):
         self.guard.cleanup = None
         self.punish()
