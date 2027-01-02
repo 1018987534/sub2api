@@ -18,7 +18,7 @@ import (
 )
 
 const geminiCacheHardeningPricing = `{
-	"gemini-3.8-flash":{"litellm_provider":"gemini","input_cost_per_token":0.00000075,"output_cost_per_token":0.00000375,
+	"gemini-3.8-flash":{"litellm_provider":"gemini","input_cost_per_token":0.0000015,"output_cost_per_token":0.0000075,
 		"cache_storage_cost_per_token_per_hour":0.0000005},
 	"gemini-2.5-pro":{"litellm_provider":"gemini","input_cost_per_token":0.00000125,"output_cost_per_token":0.00001,
 		"cache_storage_cost_per_token_per_hour":0.0000045}}`
@@ -49,7 +49,7 @@ func TestGeminiCachedContentStoragePriceFollowsBillingModel(t *testing.T) {
 		APIKey: apiKey, User: apiKey.User, Account: &Account{ID: 713, Platform: PlatformGemini},
 	}
 	require.True(t, svc.CacheStoragePriced(ctx, mapped))
-	want := (1000*0.00000075 + tokenHours*0.0000005) * 2
+	want := (1000*0.0000015 + tokenHours*0.0000005) * 2
 	require.InDelta(t, want, svc.QuoteUsageCost(ctx, mapped), 1e-12, "存储与 token 同按本站最终映射模型定价")
 	require.NoError(t, svc.RecordUsage(ctx, mapped))
 	require.InDelta(t, want, usageRepo.lastLog.ActualCost, 1e-12, "报价与实际计费同口径")

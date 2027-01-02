@@ -215,6 +215,7 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 			return nil, "", s.writeGoogleError(c, http.StatusBadGateway, "Gemini Interactions is temporarily unavailable")
 		}
 		requestIDHeader = idHeader
+		upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamProfile(upstreamReq.Context(), HTTPUpstreamProfileLongStream))
 
 		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		if err != nil {

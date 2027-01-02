@@ -486,13 +486,13 @@ func TestGeminiCachedContentStorageCostInAccountStats(t *testing.T) {
 		groupID     = int64(31)
 		inputTokens = 10000
 		storage     = 0.01
-		inputPrice  = 0.00000075
+		inputPrice  = 0.0000015
 		rulePrice   = 0.0000002
 	)
 	newPricing := func() *PricingService {
 		pricing := &PricingService{}
-		data, err := pricing.parsePricingData([]byte(`{"gemini-3.8-flash":{"litellm_provider":"gemini","input_cost_per_token":0.00000075,
-			"output_cost_per_token":0.00000375,"cache_storage_cost_per_token_per_hour":0.0000005}}`))
+		data, err := pricing.parsePricingData([]byte(`{"gemini-3.8-flash":{"litellm_provider":"gemini","input_cost_per_token":0.0000015,
+			"output_cost_per_token":0.0000075,"cache_storage_cost_per_token_per_hour":0.0000005}}`))
 		require.NoError(t, err)
 		pricing.pricingData = data
 		return pricing
